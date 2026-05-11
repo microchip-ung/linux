@@ -3,12 +3,15 @@
  * Copyright (c) 2020 Microsemi Corporation
  */
 
+#include <dt-bindings/gpio/gpio.h>
+
 / {
 	#address-cells = <1>;
 	#size-cells = <1>;
 	compatible = "mscc,jr2";
 
 	aliases {
+		spi0 = &spi0;
 		serial0 = &uart0;
 		serial1 = &uart2;
 		gpio0 = &gpio;
@@ -47,7 +50,12 @@
 		clock-mult = <1>;
 	};
 
-	ahb: ahb {
+	/* Satisfy the platforms need of at least one timer */
+	timer@0 {
+		compatible = "mchp,mips-timer";
+	};
+
+	ahb: ahb@70000000 {
 		compatible = "simple-bus";
 		#address-cells = <1>;
 		#size-cells = <1>;
@@ -56,7 +64,7 @@
 		interrupt-parent = <&intc>;
 
 		cpu_ctrl: syscon@70000000 {
-			compatible = "mscc,ocelot-cpu-syscon", "syscon";
+			compatible = "mscc,jaguar2-cpu-syscon", "syscon";
 			reg = <0x70000000 0x2c>;
 		};
 
@@ -95,12 +103,48 @@
 			status = "disabled";
 		};
 
-		gpio: pinctrl@71010038 {
+		spi0: spi@70101000 {
+			compatible = "mscc,jaguar2-spi";
+			#address-cells = <1>;
+			#size-cells = <0>;
+			reg = <0x70101000 0x100>, <0x7000003c 0x18>, <0x40000000 0x4000000>;
+			interrupts = <10>;
+			num-cs = <16>;
+			reg-io-width = <4>;
+			reg-shift = <2>;
+			clocks = <&ahb_clk>;
+
+			status = "disabled";
+		};
+
+		reset@71010008 {
+			compatible = "mscc,jaguar2-chip-reset";
+			reg = <0x71010008 0x4>, <0x70000000 0x2c>;
+			microchip,cpu-reset-only;
+			microchip,reset-switch-core;
+		};
+
+		gpio: pinctrl@71070038 {
 			compatible = "mscc,jaguar2-pinctrl";
 			reg = <0x71010038 0x90>;
 			gpio-controller;
 			#gpio-cells = <2>;
 			gpio-ranges = <&gpio 0 0 64>;
+
+			sgpio0_pins: sgpio0-pins {
+				pins = "GPIO_0", "GPIO_1", "GPIO_2", "GPIO_3";
+				function = "sg0";
+			};
+
+			sgpio1_pins: sgpio1-pins {
+				pins = "GPIO_4", "GPIO_5", "GPIO_12", "GPIO_13";
+				function = "sg1";
+			};
+
+			sgpio2_pins: sgpio2-pins {
+				pins = "GPIO_30", "GPIO_31", "GPIO_32", "GPIO_33";
+				function = "sg2";
+			};
 
 			uart_pins: uart-pins {
 				pins = "GPIO_10", "GPIO_11";
@@ -159,9 +203,127 @@
 			reg = <0x70100c00 0x100>;
 			#address-cells = <1>;
 			#size-cells = <0>;
-			interrupts = <8>;
+			interrupts = <9>;
 			clock-frequency = <100000>;
 			clocks = <&ahb_clk>;
 		};
+
+		sgpio0: gpio@71010150 {
+			#address-cells = <1>;
+			#size-cells = <0>;
+			compatible = "mscc,ocelot-sgpio";
+			status = "disabled";
+			clocks = <&ahb_clk>;
+			pinctrl-0 = <&sgpio0_pins>;
+			pinctrl-names = "default";
+			reg = <0x71010150 0x100>;
+			sgpio_in0: gpio@0 {
+				compatible = "microchip,ocelot-sgpio-bank";
+				reg = <0>;
+				gpio-controller;
+				#gpio-cells = <3>;
+				ngpios = <96>;
+			};
+			sgpio_out0: gpio@1 {
+				compatible = "microchip,ocelot-sgpio-bank";
+				reg = <1>;
+				gpio-controller;
+				#gpio-cells = <3>;
+				ngpios = <96>;
+			};
+		};
+
+		sgpio1: gpio@7101025c {
+			#address-cells = <1>;
+			#size-cells = <0>;
+			compatible = "mscc,ocelot-sgpio";
+			status = "disabled";
+			clocks = <&ahb_clk>;
+			pinctrl-0 = <&sgpio1_pins>;
+			pinctrl-names = "default";
+			reg = <0x7101025c 0x100>;
+			sgpio_in1: gpio@0 {
+				compatible = "microchip,ocelot-sgpio-bank";
+				reg = <0>;
+				gpio-controller;
+				#gpio-cells = <3>;
+				ngpios = <96>;
+			};
+			sgpio_out1: gpio@1 {
+				compatible = "microchip,ocelot-sgpio-bank";
+				reg = <1>;
+				gpio-controller;
+				#gpio-cells = <3>;
+				ngpios = <96>;
+			};
+		};
+
+		sgpio2: gpio@71010368 {
+			compatible = "mscc,ocelot-sgpio";
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+			clocks = <&ahb_clk>;
+			pinctrl-0 = <&sgpio2_pins>;
+			pinctrl-names = "default";
+			reg = <0x71010368 0x100>;
+			sgpio_in2: gpio@0 {
+				compatible = "microchip,ocelot-sgpio-bank";
+				reg = <0>;
+				gpio-controller;
+				#gpio-cells = <3>;
+				ngpios = <96>;
+			};
+			sgpio_out2: gpio@1 {
+				compatible = "microchip,ocelot-sgpio-bank";
+				reg = <1>;
+				gpio-controller;
+				#gpio-cells = <3>;
+				ngpios = <96>;
+			};
+		};
+
+		uio0: vcoreiii_switch@70000000 {
+			compatible = "mscc,uio_jaguar2_irqmux";
+			reg = <0x70000000 0x02000000>;
+			reg-names = "origin1_2";
+			interrupt-parent = <&intc>;
+			interrupts = <11>, // VCore SW0
+				     <0>,
+				     <13>,<14>,<15>,
+				     <22>,<23>,<28>,
+				     <16>;
+			interrupt-names = "master",
+					  "dev_all",
+					  "sgpio0", "sgpio1", "sgpio2",
+					  "ptp_rdy", "ptp_sync", "oam_vop",
+					  "gpio";
+			status = "disabled";
+		};
+
+		fdma: fdma@0 {
+			compatible = "mscc,jaguar2-fdma";
+			reg = <0x70000000 0x00200000>, <0x71000000 0x01000000>;
+			interrupts = <20>;
+		};
+
+		ifmux: ifmux@0 {
+			compatible = "mscc,jaguar2-ifmux";
+		};
+
+		vcfw_uio@8ec00000 {
+			/* Firmware ramload memory */
+			compatible = "mscc,vcfw_uio";
+			reg = <0x8ec00000 0x1000000>;
+		};
+
+	};
+
+	pi_nand: nand@50000000 {
+		compatible = "mscc,jaguar2-nand";
+		status = "disabled";
+		reg = <0x50000000 0x100>, <0x70000030 4>;
+		nand-use-soft-ecc-engine;
+		nand-ecc-algo = "hamming";
 	};
 };

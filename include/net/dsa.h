@@ -21,6 +21,8 @@
 #include <linux/phylink.h>
 #include <net/devlink.h>
 #include <net/switchdev.h>
+#include <net/pkt_cls.h>
+#include <linux/dcbnl.h>
 
 struct dsa_8021q_context;
 struct tc_action;
@@ -55,6 +57,7 @@ struct tc_action;
 #define DSA_TAG_PROTO_LAN937X_VALUE		27
 #define DSA_TAG_PROTO_VSC73XX_8021Q_VALUE	28
 #define DSA_TAG_PROTO_BRCM_LEGACY_FCS_VALUE	29
+#define DSA_TAG_PROTO_LAN9645X_VALUE		30
 
 enum dsa_tag_protocol {
 	DSA_TAG_PROTO_NONE		= DSA_TAG_PROTO_NONE_VALUE,
@@ -87,6 +90,7 @@ enum dsa_tag_protocol {
 	DSA_TAG_PROTO_RZN1_A5PSW	= DSA_TAG_PROTO_RZN1_A5PSW_VALUE,
 	DSA_TAG_PROTO_LAN937X		= DSA_TAG_PROTO_LAN937X_VALUE,
 	DSA_TAG_PROTO_VSC73XX_8021Q	= DSA_TAG_PROTO_VSC73XX_8021Q_VALUE,
+	DSA_TAG_PROTO_LAN9645X		= DSA_TAG_PROTO_LAN9645X_VALUE,
 };
 
 struct dsa_switch;
@@ -233,6 +237,7 @@ struct dsa_bridge {
 	struct net_device *dev;
 	unsigned int num;
 	bool tx_fwd_offload;
+	bool mrouter;
 	refcount_t refcount;
 };
 
@@ -958,6 +963,16 @@ struct dsa_switch_ops {
 				     const u8 *sel, int nsel);
 	int	(*port_get_apptrust)(struct dsa_switch *ds, int port, u8 *sel,
 				     int *nsel);
+	int	(*port_get_pcp_dei_prio)(struct dsa_switch *ds, int port,
+					 u8 pcp, u8 dei);
+	int	(*port_add_pcp_dei_prio)(struct dsa_switch *ds, int port,
+					 u8 pcp, u8 dei, u8 prio);
+	int	(*port_del_pcp_dei_prio)(struct dsa_switch *ds, int port,
+					 u8 pcp, u8 dei, u8 prio);
+	int	(*port_getpfc)(struct dsa_switch *ds, int port,
+			       struct ieee_pfc *pfc);
+	int	(*port_setpfc)(struct dsa_switch *ds, int port,
+			       struct ieee_pfc *pfc);
 
 	/*
 	 * Suspend and resume
@@ -1083,6 +1098,11 @@ struct dsa_switch_ops {
 	int	(*port_mdb_del)(struct dsa_switch *ds, int port,
 				const struct switchdev_obj_port_mdb *mdb,
 				struct dsa_db db);
+	int	(*port_mrouter_set)(struct dsa_switch *ds, int port,
+				    bool mrouter, struct dsa_db db);
+	int	(*port_mc_disabled_set)(struct dsa_switch *ds, int port,
+				       bool mc_disabled, struct dsa_db db);
+
 	/*
 	 * RXNFC
 	 */
@@ -1110,6 +1130,11 @@ struct dsa_switch_ops {
 	void	(*port_policer_del)(struct dsa_switch *ds, int port);
 	int	(*port_setup_tc)(struct dsa_switch *ds, int port,
 				 enum tc_setup_type type, void *type_data);
+	int (*cls_matchall_goto_add)(struct dsa_switch *ds, int port,
+				     struct tc_cls_matchall_offload *cls,
+				     bool ingress);
+	void (*cls_matchall_goto_del)(struct dsa_switch *ds, int port,
+				      struct tc_cls_matchall_offload *cls);
 
 	/*
 	 * Cross-chip operations
@@ -1142,6 +1167,8 @@ struct dsa_switch_ops {
 				 struct sk_buff *skb);
 	bool	(*port_rxtstamp)(struct dsa_switch *ds, int port,
 				 struct sk_buff *skb, unsigned int type);
+	bool	(*port_rxtstamp_all)(struct dsa_switch *ds, int port,
+				     struct sk_buff *skb, unsigned int type);
 
 	/* Devlink parameters, etc */
 	int	(*devlink_param_get)(struct dsa_switch *ds, u32 id,
@@ -1215,10 +1242,16 @@ struct dsa_switch_ops {
 				 struct netlink_ext_ack *extack);
 	int	(*port_hsr_leave)(struct dsa_switch *ds, int port,
 				  struct net_device *hsr);
+	int	(*port_hsr_dan_node_add)(struct dsa_switch *ds, int port,
+					 const struct switchdev_obj_node_hsr *hsr_node);
+	int	(*port_hsr_dan_node_del)(struct dsa_switch *ds, int port,
+					 const struct switchdev_obj_node_hsr *hsr_node);
 
 	/*
 	 * MRP integration
 	 */
+	void	(*port_mrp_update_br_mac)(struct dsa_switch *ds, int port,
+					  const unsigned char *addr);
 	int	(*port_mrp_add)(struct dsa_switch *ds, int port,
 				const struct switchdev_obj_mrp *mrp);
 	int	(*port_mrp_del)(struct dsa_switch *ds, int port,
@@ -1227,6 +1260,23 @@ struct dsa_switch_ops {
 					  const struct switchdev_obj_ring_role_mrp *mrp);
 	int	(*port_mrp_del_ring_role)(struct dsa_switch *ds, int port,
 					  const struct switchdev_obj_ring_role_mrp *mrp);
+	int	(*port_mrp_role)(struct dsa_switch *ds, int port, u8 mrp_port_role);
+	int	(*port_mrp_add_ring_test)(struct dsa_switch *ds, int port,
+					  const struct switchdev_obj_ring_test_mrp *mrp);
+	int	(*port_mrp_del_ring_test)(struct dsa_switch *ds, int port,
+					  const struct switchdev_obj_ring_test_mrp *mrp);
+	int	(*port_mrp_add_ring_state)(struct dsa_switch *ds, int port,
+					   const struct switchdev_obj_ring_state_mrp *mrp);
+	int	(*port_mrp_add_in_ring_test)(struct dsa_switch *ds, int port,
+					     const struct switchdev_obj_in_test_mrp *mrp);
+	int	(*port_mrp_del_in_ring_test)(struct dsa_switch *ds, int port,
+					     const struct switchdev_obj_in_test_mrp *mrp);
+	int	(*port_mrp_add_in_ring_role)(struct dsa_switch *ds, int port,
+					     const struct switchdev_obj_in_role_mrp *mrp);
+	int	(*port_mrp_del_in_ring_role)(struct dsa_switch *ds, int port,
+					     const struct switchdev_obj_in_role_mrp *mrp);
+	int	(*port_mrp_add_in_ring_state)(struct dsa_switch *ds, int port,
+					      const struct switchdev_obj_in_state_mrp *mrp);
 
 	/*
 	 * tag_8021q operations

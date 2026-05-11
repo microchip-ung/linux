@@ -963,6 +963,74 @@ int dsa_port_vlan_msti(struct dsa_port *dp,
 	return ds->ops->vlan_msti_set(ds, *dp->bridge, msti);
 }
 
+int dsa_port_mrouter(struct dsa_port *dp, bool mrouter)
+{
+	struct dsa_notifier_mrouter_info info = {
+		.dp = dp,
+		.mrouter = mrouter,
+		.db = {
+			.type = DSA_DB_BRIDGE,
+			.bridge = *dp->bridge,
+		},
+	};
+
+	return dsa_port_notify(dp, DSA_NOTIFIER_MROUTER, &info);
+}
+
+int dsa_port_bridge_mrouter(struct dsa_port *dp, bool mrouter)
+{
+	struct dsa_notifier_mrouter_info info = {
+		.dp = dp,
+		.mrouter = mrouter,
+		.db = {
+			.type = DSA_DB_BRIDGE,
+			.bridge = *dp->bridge,
+		},
+	};
+
+	if (!dp->bridge || dp->bridge->mrouter == mrouter)
+		return 0;
+
+	dp->bridge->mrouter = mrouter;
+
+	return dsa_port_notify(dp, DSA_NOTIFIER_BRIDGE_MROUTER, &info);
+}
+
+int dsa_port_bridge_mc_disabled(struct dsa_port *dp, bool mc_disabled)
+{
+	struct dsa_notifier_mc_disabled_info info = {
+		.dp = dp,
+		.mc_disabled = mc_disabled,
+		.db = {
+			.type = DSA_DB_BRIDGE,
+			.bridge = *dp->bridge,
+		},
+	};
+
+	return dsa_port_notify(dp, DSA_NOTIFIER_BRIDGE_MC_DISABLED, &info);
+}
+
+int dsa_port_mrp_role(struct dsa_port *dp, u8 mrp_port_role)
+{
+	struct dsa_switch *ds = dp->ds;
+
+	if (!ds->ops->port_mrp_role)
+		return -EOPNOTSUPP;
+
+	return ds->ops->port_mrp_role(ds, dp->index, mrp_port_role);
+}
+
+void dsa_port_mrp_update_mrp_br_mac(struct dsa_port *dp,
+				    const unsigned char *br_addr)
+{
+	struct dsa_switch *ds = dp->ds;
+
+	if (!ds->ops->port_mrp_update_br_mac)
+		return;
+
+	return ds->ops->port_mrp_update_br_mac(ds, dp->index, br_addr);
+}
+
 int dsa_port_mtu_change(struct dsa_port *dp, int new_mtu)
 {
 	struct dsa_notifier_mtu_info info = {
@@ -1392,6 +1460,116 @@ int dsa_port_mrp_del_ring_role(const struct dsa_port *dp,
 		return -EOPNOTSUPP;
 
 	return ds->ops->port_mrp_del_ring_role(ds, dp->index, mrp);
+}
+
+int dsa_port_mrp_add_ring_test(const struct dsa_port *dp,
+			       const struct switchdev_obj_ring_test_mrp *mrp)
+{
+	struct dsa_switch *ds = dp->ds;
+
+	if (!ds->ops->port_mrp_add_ring_test)
+		return -EOPNOTSUPP;
+
+	return ds->ops->port_mrp_add_ring_test(ds, dp->index, mrp);
+}
+
+int dsa_port_mrp_del_ring_test(const struct dsa_port *dp,
+			       const struct switchdev_obj_ring_test_mrp *mrp)
+{
+	struct dsa_switch *ds = dp->ds;
+
+	if (!ds->ops->port_mrp_del_ring_test)
+		return -EOPNOTSUPP;
+
+	return ds->ops->port_mrp_del_ring_test(ds, dp->index, mrp);
+}
+
+int dsa_port_mrp_add_ring_state(const struct dsa_port *dp,
+				const struct switchdev_obj_ring_state_mrp *mrp)
+{
+	struct dsa_switch *ds = dp->ds;
+
+	if (!ds->ops->port_mrp_add_ring_state)
+		return -EOPNOTSUPP;
+
+	return ds->ops->port_mrp_add_ring_state(ds, dp->index, mrp);
+}
+
+int dsa_port_mrp_add_in_ring_test(const struct dsa_port *dp,
+				  const struct switchdev_obj_in_test_mrp *mrp)
+{
+	struct dsa_switch *ds = dp->ds;
+
+	if (!ds->ops->port_mrp_add_in_ring_test)
+		return -EOPNOTSUPP;
+
+	return ds->ops->port_mrp_add_in_ring_test(ds, dp->index, mrp);
+}
+
+int dsa_port_mrp_del_in_ring_test(const struct dsa_port *dp,
+				  const struct switchdev_obj_in_test_mrp *mrp)
+{
+	struct dsa_switch *ds = dp->ds;
+
+	if (!ds->ops->port_mrp_del_in_ring_test)
+		return -EOPNOTSUPP;
+
+	return ds->ops->port_mrp_del_in_ring_test(ds, dp->index, mrp);
+}
+
+int dsa_port_mrp_add_in_ring_role(const struct dsa_port *dp,
+				  const struct switchdev_obj_in_role_mrp *mrp)
+{
+	struct dsa_switch *ds = dp->ds;
+
+	if (!ds->ops->port_mrp_add_in_ring_role)
+		return -EOPNOTSUPP;
+
+	return ds->ops->port_mrp_add_in_ring_role(ds, dp->index, mrp);
+}
+
+int dsa_port_mrp_del_in_ring_role(const struct dsa_port *dp,
+				  const struct switchdev_obj_in_role_mrp *mrp)
+{
+	struct dsa_switch *ds = dp->ds;
+
+	if (!ds->ops->port_mrp_del_in_ring_role)
+		return -EOPNOTSUPP;
+
+	return ds->ops->port_mrp_del_in_ring_role(ds, dp->index, mrp);
+}
+
+int dsa_port_mrp_add_in_ring_state(const struct dsa_port *dp,
+				   const struct switchdev_obj_in_state_mrp *mrp)
+{
+	struct dsa_switch *ds = dp->ds;
+
+	if (!ds->ops->port_mrp_add_in_ring_state)
+		return -EOPNOTSUPP;
+
+	return ds->ops->port_mrp_add_in_ring_state(ds, dp->index, mrp);
+}
+
+int dsa_port_hsr_dan_node_add(const struct dsa_port *dp,
+			      const struct switchdev_obj_node_hsr *hsr_node)
+{
+	struct dsa_switch *ds = dp->ds;
+
+	if (!ds->ops->port_hsr_dan_node_add)
+		return -EOPNOTSUPP;
+
+	return ds->ops->port_hsr_dan_node_add(ds, dp->index, hsr_node);
+}
+
+int dsa_port_hsr_dan_node_del(const struct dsa_port *dp,
+			      const struct switchdev_obj_node_hsr *hsr_node)
+{
+	struct dsa_switch *ds = dp->ds;
+
+	if (!ds->ops->port_hsr_dan_node_del)
+		return -EOPNOTSUPP;
+
+	return ds->ops->port_hsr_dan_node_del(ds, dp->index, hsr_node);
 }
 
 static int dsa_port_assign_conduit(struct dsa_port *dp,

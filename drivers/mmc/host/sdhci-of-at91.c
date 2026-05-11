@@ -73,6 +73,8 @@ struct sdhci_at91_soc_data {
 	bool cal_disabled;
 	bool needs_cal;
 	u32 quirks2;
+	bool hs200_broken;
+	bool sdr104_broken;
 };
 
 struct sdhci_at91_priv {
@@ -356,6 +358,9 @@ static void sdhci_at91_reset(struct sdhci_host *host, u8 mask)
 	struct sdhci_at91_priv *priv = sdhci_pltfm_priv(pltfm_host);
 	unsigned int tmp;
 	u16 clk = sdhci_readw(host, SDHCI_CLOCK_CONTROL);
+	struct device *dev = host->mmc->parent;
+	unsigned int edbgr, txphtr;
+	u32 tx_phase;
 
 	/* SDCLK must be disabled while resetting the HW block */
 	if (clk & SDHCI_CLOCK_CARD_EN)
@@ -373,6 +378,47 @@ static void sdhci_at91_reset(struct sdhci_host *host, u8 mask)
 	if ((host->mmc->caps & MMC_CAP_NONREMOVABLE)
 	    || mmc_gpio_get_cd(host->mmc) >= 0)
 		sdhci_at91_set_force_card_detect(host);
+
+	/* Enhanced Debug and Tx Phase Tuning Register Configurations */
+	if (!device_property_read_u32(dev, "tx-phase", &tx_phase)) {
+		if ((tx_phase == 0) || (tx_phase == 4) || (tx_phase == 8) ||
+		    (tx_phase == 12)) {
+			edbgr = readl(host->ioaddr + SDHCI_EDBGR);
+			edbgr &= ~(SDHCI_EDBGR_KEY_MASK | SDHCI_EDBGR_TXPHWEN);
+			edbgr |= FIELD_PREP(SDHCI_EDBGR_KEY_MASK, 0x46);
+			edbgr |= FIELD_PREP(SDHCI_EDBGR_TXPHWEN, 0x1);
+			writel(edbgr, host->ioaddr + SDHCI_EDBGR);
+
+			txphtr = readl(host->ioaddr + SDHCI_TXPHTR);
+			switch (host->timing) {
+			case MMC_TIMING_UHS_SDR25:
+				txphtr &= ~(SDHCI_TXPHTR_PH25EN | SDHCI_TXPHTR_PH25);
+				txphtr |= FIELD_PREP(SDHCI_TXPHTR_PH25, tx_phase);
+				txphtr |= FIELD_PREP(SDHCI_TXPHTR_PH25EN, 0x1);
+				break;
+			case MMC_TIMING_UHS_SDR50:
+				txphtr &= ~(SDHCI_TXPHTR_PH50EN | SDHCI_TXPHTR_PH50);
+				txphtr |= FIELD_PREP(SDHCI_TXPHTR_PH50, tx_phase);
+				txphtr |= FIELD_PREP(SDHCI_TXPHTR_PH50EN, 0x1);
+				break;
+			case MMC_TIMING_UHS_SDR104:
+				txphtr &= ~(SDHCI_TXPHTR_PH104EN | SDHCI_TXPHTR_PH104);
+				txphtr |= FIELD_PREP(SDHCI_TXPHTR_PH104, tx_phase);
+				txphtr |= FIELD_PREP(SDHCI_TXPHTR_PH104EN, 0x1);
+				break;
+			case MMC_TIMING_MMC_HS:
+			case MMC_TIMING_SD_HS:
+				txphtr &= ~(SDHCI_TXPHTR_PHHSEN | SDHCI_TXPHTR_PHHS);
+				txphtr |= FIELD_PREP(SDHCI_TXPHTR_PHHS, tx_phase);
+				txphtr |= FIELD_PREP(SDHCI_TXPHTR_PHHSEN, 0x1);
+				break;
+			}
+			writel(txphtr, host->ioaddr + SDHCI_TXPHTR);
+		} else {
+			pr_err("%s: Invalid phase shift value : %u\n",
+				mmc_hostname(host->mmc), tx_phase);
+		}
+	}
 
 	if (priv->cal_always_on && (mask & SDHCI_RESET_ALL)) {
 		u32 calcr = sdhci_readl(host, SDMMC_CALCR);
@@ -395,7 +441,7 @@ static void sdhci_at91_hw_reset(struct sdhci_host *host)
 	mc1r |= SDMMC_MC1R_RSTN;
 	writeb(mc1r, host->ioaddr + SDMMC_MC1R);
 
-	fsleep(10);
+	udelay(10);
 
 	mc1r &= ~SDMMC_MC1R_RSTN;
 	writeb(mc1r, host->ioaddr + SDMMC_MC1R);
@@ -427,6 +473,8 @@ static const struct sdhci_at91_soc_data soc_data_sama5d2 = {
 	.final_tun_brdrdy_masked = true,
 	.cal_disabled = true,
 	.quirks2 = SDHCI_QUIRK2_BROKEN_HS200,
+	.hs200_broken = true,
+	.pm_runtime_disable_clks = true,
 };
 
 static const struct sdhci_at91_soc_data soc_data_sam9x60 = {
@@ -445,10 +493,27 @@ static const struct sdhci_at91_soc_data soc_data_sama7g5 = {
 	.quirks2 = SDHCI_QUIRK2_AT91_HS400_PRESET,
 };
 
+static const struct sdhci_at91_soc_data soc_data_lan966x = {
+	.pdata = &sdhci_sama5d2_pdata,
+	.baseclk_is_generated_internally = true,
+	.divider_for_baseclk = 2,
+	.hs200_broken = true,
+	.sdr104_broken = true,
+};
+
+static const struct sdhci_at91_soc_data soc_data_lan969x = {
+	.pdata = &sdhci_sama5d2_pdata,
+	.max_sdr104_clk = 100000000,
+	.baseclk_is_generated_internally = true,
+	.divider_for_baseclk = 2,
+};
+
 static const struct of_device_id sdhci_at91_dt_match[] = {
 	{ .compatible = "atmel,sama5d2-sdhci", .data = &soc_data_sama5d2 },
 	{ .compatible = "microchip,sam9x60-sdhci", .data = &soc_data_sam9x60 },
 	{ .compatible = "microchip,sama7g5-sdhci", .data = &soc_data_sama7g5 },
+	{ .compatible = "microchip,lan966x-sdhci", .data = &soc_data_lan966x },
+	{ .compatible = "microchip,lan969x-sdhci", .data = &soc_data_lan969x },
 	{}
 };
 MODULE_DEVICE_TABLE(of, sdhci_at91_dt_match);
@@ -748,6 +813,17 @@ static int sdhci_at91_probe(struct platform_device *pdev)
 	if (priv->soc_data->needs_cal)
 		host->mmc_host_ops.start_signal_voltage_switch =
 			sdhci_at91_start_signal_voltage_switch;
+
+	/* check if HS200 is broken on this platform */
+	if (priv->soc_data->hs200_broken)
+		host->quirks2 |= SDHCI_QUIRK2_BROKEN_HS200;
+
+	/* Read caps to possibly mask SDR104 */
+	sdhci_read_caps(host);
+
+	/* check if sdr104 speed mode is supported */
+	if (priv->soc_data->sdr104_broken)
+		host->caps1 &= ~SDHCI_SUPPORT_SDR104;
 
 	ret = sdhci_add_host(host);
 	if (ret)

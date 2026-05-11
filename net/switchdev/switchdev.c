@@ -18,12 +18,14 @@
 #include <linux/if_vlan.h>
 #include <linux/rtnetlink.h>
 #include <net/switchdev.h>
+#include <net/dsa.h>
 
 static bool switchdev_obj_eq(const struct switchdev_obj *a,
 			     const struct switchdev_obj *b)
 {
 	const struct switchdev_obj_port_vlan *va, *vb;
 	const struct switchdev_obj_port_mdb *ma, *mb;
+	const struct switchdev_obj_node_hsr *ha, *hb;
 
 	if (a->id != b->id || a->orig_dev != b->orig_dev)
 		return false;
@@ -41,6 +43,11 @@ static bool switchdev_obj_eq(const struct switchdev_obj *a,
 		mb = SWITCHDEV_OBJ_PORT_MDB(b);
 		return ma->vid == mb->vid &&
 			ether_addr_equal(ma->addr, mb->addr);
+	case SWITCHDEV_OBJ_ID_NODE_HSR:
+		ha = SWITCHDEV_OBJ_NODE_HSR(a);
+		hb = SWITCHDEV_OBJ_NODE_HSR(b);
+		return ha->hsr == hb->hsr &&
+		       ether_addr_equal(ha->addr_A, hb->addr_A);
 	default:
 		break;
 	}
@@ -155,6 +162,20 @@ static int switchdev_port_attr_notify(enum switchdev_notifier_type nt,
 	return 0;
 }
 
+static int switchdev_port_attr_get_now(struct net_device *dev,
+				       const struct switchdev_attr *attr,
+				       struct netlink_ext_ack *extack)
+{
+	int err;
+
+	err = switchdev_port_attr_notify(SWITCHDEV_PORT_ATTR_GET, dev, attr,
+					 extack);
+	WARN(err, "%s: Commit of attribute (id=%d) failed.\n",
+	     dev->name, attr->id);
+
+	return err;
+}
+
 static int switchdev_port_attr_set_now(struct net_device *dev,
 				       const struct switchdev_attr *attr,
 				       struct netlink_ext_ack *extack)
@@ -205,6 +226,15 @@ int switchdev_port_attr_set(struct net_device *dev,
 }
 EXPORT_SYMBOL_GPL(switchdev_port_attr_set);
 
+int switchdev_port_attr_get(struct net_device *dev,
+			    const struct switchdev_attr *attr,
+			    struct netlink_ext_ack *extack)
+{
+	ASSERT_RTNL();
+	return switchdev_port_attr_get_now(dev, attr, extack);
+}
+EXPORT_SYMBOL_GPL(switchdev_port_attr_get);
+
 static size_t switchdev_obj_size(const struct switchdev_obj *obj)
 {
 	switch (obj->id) {
@@ -214,6 +244,8 @@ static size_t switchdev_obj_size(const struct switchdev_obj *obj)
 		return sizeof(struct switchdev_obj_port_mdb);
 	case SWITCHDEV_OBJ_ID_HOST_MDB:
 		return sizeof(struct switchdev_obj_port_mdb);
+	case SWITCHDEV_OBJ_ID_NODE_HSR:
+		return sizeof(struct switchdev_obj_node_hsr);
 	default:
 		BUG();
 	}
@@ -707,6 +739,26 @@ int switchdev_handle_fdb_event_to_device(struct net_device *dev, unsigned long e
 }
 EXPORT_SYMBOL_GPL(switchdev_handle_fdb_event_to_device);
 
+static bool switchdev_lower_is_dsa_conduit(struct net_device *dev,
+					   struct net_device *lower_dev)
+{
+#if IS_ENABLED(CONFIG_NET_DSA)
+	struct dsa_port *dp;
+
+	if (!netdev_uses_dsa(lower_dev))
+		return false;
+
+	dp = dsa_port_from_netdev(dev);
+
+	if (IS_ERR_OR_NULL(dp))
+		return false;
+
+	return dsa_port_to_conduit(dp) == lower_dev;
+#else
+	return false;
+#endif
+}
+
 static int __switchdev_handle_port_obj_add(struct net_device *dev,
 			struct switchdev_notifier_port_obj_info *port_obj_info,
 			bool (*check_cb)(const struct net_device *dev),
@@ -740,6 +792,9 @@ static int __switchdev_handle_port_obj_add(struct net_device *dev,
 	 */
 	netdev_for_each_lower_dev(dev, lower_dev, iter) {
 		if (netif_is_bridge_master(lower_dev))
+			continue;
+
+		if (switchdev_lower_is_dsa_conduit(dev, lower_dev))
 			continue;
 
 		/* When searching for switchdev interfaces that are neighbors
@@ -853,6 +908,9 @@ static int __switchdev_handle_port_obj_del(struct net_device *dev,
 		if (netif_is_bridge_master(lower_dev))
 			continue;
 
+		if (switchdev_lower_is_dsa_conduit(dev, lower_dev))
+			continue;
+
 		/* When searching for switchdev interfaces that are neighbors
 		 * of foreign ones, and @dev is a bridge, do not recurse on the
 		 * foreign interface again, it was already visited.
@@ -964,6 +1022,9 @@ static int __switchdev_handle_port_attr_set(struct net_device *dev,
 		if (netif_is_bridge_master(lower_dev))
 			continue;
 
+		if (switchdev_lower_is_dsa_conduit(dev, lower_dev))
+			continue;
+
 		err = __switchdev_handle_port_attr_set(lower_dev, port_attr_info,
 						       check_cb, set_cb);
 		if (err && err != -EOPNOTSUPP)
@@ -1062,3 +1123,63 @@ int switchdev_bridge_port_replay(struct net_device *brport_dev,
 	return notifier_to_errno(err);
 }
 EXPORT_SYMBOL_GPL(switchdev_bridge_port_replay);
+
+static int __switchdev_handle_port_attr_get(struct net_device *dev,
+					    struct switchdev_notifier_port_attr_info *port_attr_info,
+					    bool (*check_cb)(const struct net_device *dev),
+					    int (*set_cb)(struct net_device *dev, const void *ctx,
+						          const struct switchdev_attr *attr,
+						          struct netlink_ext_ack *extack))
+{
+	struct switchdev_notifier_info *info = &port_attr_info->info;
+	struct netlink_ext_ack *extack;
+	struct net_device *lower_dev;
+	struct list_head *iter;
+	int err = -EOPNOTSUPP;
+
+	extack = switchdev_notifier_info_to_extack(info);
+
+	if (check_cb(dev)) {
+		port_attr_info->handled = true;
+		return set_cb(dev, info->ctx, port_attr_info->attr, extack);
+	}
+
+	/* Switch ports might be stacked under e.g. a LAG. Ignore the
+	 * unsupported devices, another driver might be able to handle them. But
+	 * propagate to the callers any hard errors.
+	 *
+	 * If the driver does its own bookkeeping of stacked ports, it's not
+	 * necessary to go through this helper.
+	 */
+	netdev_for_each_lower_dev(dev, lower_dev, iter) {
+		if (netif_is_bridge_master(lower_dev))
+			continue;
+
+		if (switchdev_lower_is_dsa_conduit(dev, lower_dev))
+			continue;
+
+		err = __switchdev_handle_port_attr_get(lower_dev, port_attr_info,
+						       check_cb, set_cb);
+		if (err && err != -EOPNOTSUPP)
+			return err;
+	}
+
+	return err;
+}
+
+int switchdev_handle_port_attr_get(struct net_device *dev,
+				   struct switchdev_notifier_port_attr_info *port_attr_info,
+				   bool (*check_cb)(const struct net_device *dev),
+				   int (*set_cb)(struct net_device *dev, const void *ctx,
+				                 const struct switchdev_attr *attr,
+				                 struct netlink_ext_ack *extack))
+{
+	int err;
+
+	err = __switchdev_handle_port_attr_get(dev, port_attr_info, check_cb,
+					       set_cb);
+	if (err == -EOPNOTSUPP)
+		err = 0;
+	return err;
+}
+EXPORT_SYMBOL_GPL(switchdev_handle_port_attr_get);

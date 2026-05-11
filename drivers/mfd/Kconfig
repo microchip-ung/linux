@@ -139,7 +139,7 @@ config MFD_AAT2870_CORE
 config MFD_AT91_USART
 	tristate "AT91 USART Driver"
 	select MFD_CORE
-	depends on ARCH_MICROCHIP || COMPILE_TEST
+	depends on ARCH_AT91 || ARCH_LAN969X || COMPILE_TEST
 	help
 	  Select this to get support for AT91 USART IP. This is a wrapper
 	  over at91-usart-serial driver and usart-spi-driver. Only one function
@@ -1182,6 +1182,35 @@ config MFD_OCELOT
 
 	  If unsure, say N.
 
+config MFD_MSCC_JAGUAR2_PCI
+	tristate "Microsemi Jaguar2"
+	depends on PCI
+	select MFD_CORE
+	select PINCTRL
+	select UIO
+	select GENERIC_IRQ_CHIP
+	help
+	  This MFD provides support for a Jaguar2 SoC connected as a PCI device
+	  on a host. It splits all the SoC devices to their respective drivers.
+
+config MFD_MSCC_SPARX5_PCI
+	tristate "Microsemi Sparx5"
+	depends on PCI && UIO && PINCTRL
+	select MFD_CORE
+	select GENERIC_IRQ_CHIP
+	help
+	  This MFD provides support for a Sparx5 SoC connected as a PCI device
+	  on a host. It splits all the SoC devices to their respective drivers.
+
+config MFD_MSCC_OCELOT_PCI
+	tristate "Microsemi Ocelot"
+	depends on PCI && UIO
+	select MFD_CORE
+	select GENERIC_IRQ_CHIP
+	help
+	  This MFD provides support for a Ocelot SoC connected as a PCI device
+	  on a host. It splits all the SoC devices to their respective drivers.
+
 config EZX_PCAP
 	bool "Motorola EZXPCAP Support"
 	depends on SPI_MASTER
@@ -1200,6 +1229,24 @@ config MFD_CPCAP
 	  Say yes here if you want to include driver for CPCAP.
 	  It is used on many Motorola phones and tablets as a PMIC.
 	  At least Motorola Droid 4 is known to use CPCAP.
+
+config MFD_LAN966X_PCI
+	tristate "Microchip LAN966X Support"
+	depends on PCI
+	select GENERIC_IRQ_CHIP
+	select FDMA_PCI
+	help
+	  This enables the pci for multifunction driver. This is used
+	  when an external CPU is connected to LAN966X.
+
+config MFD_LAN969X_PCI
+	tristate "Microchip LAN969X Support"
+	depends on PCI
+	select GENERIC_IRQ_CHIP
+	select FDMA_PCI
+	help
+	  This enables the pci for multifunction driver. This is used
+	  when an external CPU is connected to LAN969X.
 
 config MFD_VIPERBOARD
 	tristate "Nano River Technologies Viperboard"
@@ -2570,6 +2617,37 @@ config MFD_MAX7360
 	  This driver provides common support for accessing the device;
 	  additional drivers must be enabled in order to use the functionality
 	  of the device.
+
+config MFD_MICROCHIP_DPLL_SPI
+	tristate "Microchip DPLL with SPI"
+	depends on SPI && OF
+	select MFD_CORE
+	select REGMAP_SPI
+	help
+	  This driver provides common support for accessing the device.
+	  Additional drivers must be enabled in order to use the functionality
+	  of the device.
+
+config MFD_MICROCHIP_DPLL_I2C
+	tristate "Microchip DPLL with I2C"
+	depends on I2C && OF
+	select MFD_CORE
+	select REGMAP_I2C
+	help
+	  This driver provides common support for accessing the device.
+	  Additional drivers must be enabled in order to use the functionality
+	  of the device.
+
+config MFD_MICROCHIP_LAN9645X_SPI
+	tristate "Microchip LAN9645X with SPI"
+	depends on SPI && OF
+	select MFD_CORE
+	select REGMAP_SPI
+	help
+	  This driver provides common support for accessing the device.
+	  Additional drivers must be enabled in order to use the functionality
+	  of the device.
+
 
 endmenu
 endif

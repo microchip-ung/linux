@@ -10,6 +10,7 @@
 #include <linux/netdevice.h>
 #include <linux/skbuff.h>
 #include <linux/etherdevice.h>
+#include <linux/ethtool.h>
 #include <linux/rtnetlink.h>
 #include <linux/pkt_sched.h>
 #include "hsr_device.h"
@@ -302,6 +303,9 @@ static void send_hsr_supervision_frame(struct hsr_port *port,
 	struct sk_buff *skb;
 	int extra = 0;
 
+	if (!hsr->enable_spv_frame)
+		return;
+
 	*interval = msecs_to_jiffies(HSR_LIFE_CHECK_INTERVAL);
 	if (hsr->announce_count < 3 && hsr->prot_version == 0) {
 		type = HSR_TLV_ANNOUNCE;
@@ -374,6 +378,9 @@ static void send_prp_supervision_frame(struct hsr_port *master,
 	struct hsr_sup_payload *hsr_sp;
 	struct hsr_sup_tag *hsr_stag;
 	struct sk_buff *skb;
+
+	if (!hsr->enable_spv_frame)
+		return;
 
 	skb = hsr_init_skb(master, 0);
 	if (!skb) {
@@ -600,6 +607,103 @@ static int hsr_ndo_vlan_rx_kill_vid(struct net_device *dev,
 	return 0;
 }
 
+static int hsr_get_ts_info(struct net_device *dev,
+			   struct kernel_ethtool_ts_info *info)
+{
+	struct hsr_priv *hsr = netdev_priv(dev);
+	struct net_device *real_dev = dev;
+	struct hsr_port *port;
+
+	/* Pick the first slave (e.g. Slave A). */
+	hsr_for_each_port(hsr, port) {
+		if ((port->type == HSR_PT_SLAVE_A ||
+		     port->type == HSR_PT_SLAVE_B) &&
+		    port->dev) {
+			real_dev = port->dev;
+			break;
+		}
+	}
+
+	if (!real_dev || !real_dev->ethtool_ops ||
+	    !real_dev->ethtool_ops->get_link_ksettings)
+		return -EOPNOTSUPP;
+
+	return ethtool_get_ts_info_by_layer(real_dev, info);
+}
+
+static int hsr_hwtstamp_set(struct net_device *dev,
+			    struct kernel_hwtstamp_config *cfg,
+			    struct netlink_ext_ack *extack)
+{
+	struct hsr_priv *hsr = netdev_priv(dev);
+	struct hsr_port *port;
+	int ret = -EINVAL;
+
+	/* Set for both slaves. */
+	hsr_for_each_port(hsr, port) {
+		if ((port->type == HSR_PT_SLAVE_A ||
+		     port->type == HSR_PT_SLAVE_B) &&
+		     port->dev) {
+			ret = generic_hwtstamp_set_lower(port->dev, cfg,
+							 extack);
+			if (ret)
+				break;
+		}
+	}
+
+	return ret;
+}
+
+static int hsr_hwtstamp_get(struct net_device *dev,
+			    struct kernel_hwtstamp_config *cfg)
+{
+	struct hsr_priv *hsr = netdev_priv(dev);
+	struct hsr_port *port;
+	int ret = -EINVAL;
+
+	/* Pick the first slave (e.g. Slave A). */
+	hsr_for_each_port(hsr, port) {
+		if ((port->type == HSR_PT_SLAVE_A ||
+		     port->type == HSR_PT_SLAVE_B) &&
+		     port->dev) {
+			ret = generic_hwtstamp_get_lower(port->dev, cfg);
+			if (ret)
+				break;
+		}
+	}
+
+	return ret;
+}
+
+static int hsr_get_link_ksettings(struct net_device *dev,
+				  struct ethtool_link_ksettings *cmd)
+{
+	struct hsr_priv *hsr = netdev_priv(dev);
+	struct net_device *real_dev = dev;
+	struct hsr_port *p;
+
+	/* Pick the first slave (e.g. Slave A). */
+	hsr_for_each_port(hsr, p) {
+		if ((p->type == HSR_PT_SLAVE_A ||
+		     p->type == HSR_PT_SLAVE_B) && p->dev) {
+			real_dev = p->dev;
+			break;
+		}
+	}
+
+	if (!real_dev || !real_dev->ethtool_ops ||
+	    !real_dev->ethtool_ops->get_link_ksettings)
+		return -EOPNOTSUPP;
+
+	return real_dev->ethtool_ops->get_link_ksettings(real_dev, cmd);
+}
+
+static const struct ethtool_ops hsr_ethtool_ops = {
+	.get_ts_info = hsr_get_ts_info,
+	.get_link           = ethtool_op_get_link,
+	.get_link_ksettings = hsr_get_link_ksettings,
+};
+
 static const struct net_device_ops hsr_device_ops = {
 	.ndo_change_mtu = hsr_dev_change_mtu,
 	.ndo_open = hsr_dev_open,
@@ -610,6 +714,8 @@ static const struct net_device_ops hsr_device_ops = {
 	.ndo_set_rx_mode = hsr_set_rx_mode,
 	.ndo_vlan_rx_add_vid = hsr_ndo_vlan_rx_add_vid,
 	.ndo_vlan_rx_kill_vid = hsr_ndo_vlan_rx_kill_vid,
+	.ndo_hwtstamp_set = hsr_hwtstamp_set,
+	.ndo_hwtstamp_get = hsr_hwtstamp_get,
 };
 
 static const struct device_type hsr_type = {
@@ -662,6 +768,13 @@ void hsr_dev_setup(struct net_device *dev)
 			   NETIF_F_HW_VLAN_CTAG_FILTER;
 
 	dev->features = dev->hw_features;
+
+	/* VLAN on top of HSR needs testing and probably some work on
+	 * hsr_header_create() etc.
+	 */
+	dev->features |= NETIF_F_VLAN_CHALLENGED;
+
+	dev->ethtool_ops = &hsr_ethtool_ops;
 }
 
 /* Return true if dev is a HSR master; return false otherwise.
@@ -727,6 +840,7 @@ int hsr_dev_finalize(struct net_device *hsr_dev, struct net_device *slave[2],
 	INIT_LIST_HEAD(&hsr->ports);
 	INIT_LIST_HEAD(&hsr->node_db);
 	INIT_LIST_HEAD(&hsr->proxy_node_db);
+	hsr->enable_spv_frame = true;
 	spin_lock_init(&hsr->list_lock);
 
 	eth_hw_addr_set(hsr_dev, slave[0]->dev_addr);
@@ -785,6 +899,11 @@ int hsr_dev_finalize(struct net_device *hsr_dev, struct net_device *slave[2],
 
 	unregister = true;
 
+	/* We need to know up-front, before adding ports, if we are to be
+	 * expecting two or three ports (i.e. DANH, DANP or Redbox) */
+	if (interlink)
+		hsr->redbox = true;
+
 	res = hsr_add_port(hsr, slave[0], HSR_PT_SLAVE_A, extack);
 	if (res)
 		goto err_unregister;
@@ -798,12 +917,11 @@ int hsr_dev_finalize(struct net_device *hsr_dev, struct net_device *slave[2],
 		call_netdevice_notifiers(NETDEV_CHANGEADDR, slave[1]);
 	}
 
-	if (interlink) {
+	if (hsr->redbox) {
 		res = hsr_add_port(hsr, interlink, HSR_PT_INTERLINK, extack);
 		if (res)
 			goto err_unregister;
 
-		hsr->redbox = true;
 		ether_addr_copy(hsr->macaddress_redbox, interlink->dev_addr);
 		mod_timer(&hsr->prune_proxy_timer,
 			  jiffies + msecs_to_jiffies(PRUNE_PROXY_PERIOD));

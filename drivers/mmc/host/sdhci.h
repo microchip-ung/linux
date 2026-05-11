@@ -341,6 +341,23 @@
 #define   SDHCI_SPEC_410	4
 #define   SDHCI_SPEC_420	5
 
+#define SDHCI_EDBGR                     0x238
+#define SDHCI_EDBGR_KEY_MASK            GENMASK(31, 24)
+#define SDHCI_EDBGR_INU                 BIT(3)
+#define SDHCI_EDBGR_CEFEN               BIT(2)
+#define SDHCI_EDBGR_TIMWEN              BIT(1)
+#define SDHCI_EDBGR_TXPHWEN             BIT(0)
+
+#define SDHCI_TXPHTR                    0x270
+#define SDHCI_TXPHTR_PH104EN            BIT(28)
+#define SDHCI_TXPHTR_PH104              GENMASK(27, 24)
+#define SDHCI_TXPHTR_PH50EN             BIT(20)
+#define SDHCI_TXPHTR_PH50               GENMASK(19, 16)
+#define SDHCI_TXPHTR_PH25EN             BIT(12)
+#define SDHCI_TXPHTR_PH25               GENMASK(11, 8)
+#define SDHCI_TXPHTR_PHHSEN             BIT(4)
+#define SDHCI_TXPHTR_PHHS               GENMASK(3, 0)
+
 /*
  * End of controller registers.
  */

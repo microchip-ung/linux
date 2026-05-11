@@ -12,6 +12,7 @@
 #include <linux/skbuff.h>
 #include <linux/etherdevice.h>
 #include <linux/if_vlan.h>
+#include <net/sock.h>
 #include "hsr_main.h"
 #include "hsr_framereg.h"
 
@@ -314,7 +315,11 @@ static struct sk_buff *hsr_fill_tag(struct sk_buff *skb,
 	else
 		hsr_ethhdr = (struct hsr_ethhdr *)pc;
 
-	hsr_set_path_id(frame, hsr_ethhdr, port);
+	if (REDINFO_T(skb) == DIRECTED_TX)
+		set_hsr_tag_path(&hsr_ethhdr->hsr_tag, REDINFO_PATHID(skb));
+	else
+		hsr_set_path_id(frame, hsr_ethhdr, port);
+
 	set_hsr_tag_LSDU_size(&hsr_ethhdr->hsr_tag, lsdu_size);
 	hsr_ethhdr->hsr_tag.sequence_nr = htons(frame->sequence_nr);
 	hsr_ethhdr->hsr_tag.encap_proto = hsr_ethhdr->ethhdr.h_proto;
@@ -323,6 +328,21 @@ static struct sk_buff *hsr_fill_tag(struct sk_buff *skb,
 	skb->protocol = hsr_ethhdr->ethhdr.h_proto;
 
 	return skb;
+}
+
+static struct sk_buff *hsr_skb_clone(struct sk_buff *skb)
+{
+	struct sk_buff *skb_new;
+
+	skb_new = skb_clone(skb, GFP_ATOMIC);
+
+	/* Preserve the socket reference. This is required when handing TX
+	 * timestamps to the stack.
+	 */
+	if (skb_new && skb->sk)
+		skb_set_owner_w(skb_new, skb->sk);
+
+	return skb_new;
 }
 
 /* If the original frame was an HSR tagged frame, just clone it to be sent
@@ -339,11 +359,13 @@ struct sk_buff *hsr_create_tagged_frame(struct hsr_frame_info *frame,
 		struct hsr_ethhdr *hsr_ethhdr =
 			(struct hsr_ethhdr *)skb_mac_header(frame->skb_hsr);
 
-		/* set the lane id properly */
-		hsr_set_path_id(frame, hsr_ethhdr, port);
-		return skb_clone(frame->skb_hsr, GFP_ATOMIC);
+		/* set the lane id properly, except when forwarding frames. */
+		if (!prp_drop_frame(frame, port))
+			hsr_set_path_id(frame, hsr_ethhdr, port);
+
+		return hsr_skb_clone(frame->skb_hsr);
 	} else if (port->dev->features & NETIF_F_HW_HSR_TAG_INS) {
-		return skb_clone(frame->skb_std, GFP_ATOMIC);
+		return hsr_skb_clone(frame->skb_std);
 	}
 
 	/* Create the new skb with enough headroom to fit the HSR tag */
@@ -368,7 +390,34 @@ struct sk_buff *hsr_create_tagged_frame(struct hsr_frame_info *frame,
 	/* skb_put_padto free skb on error and hsr_fill_tag returns NULL in
 	 * that case
 	 */
-	return hsr_fill_tag(skb, frame, port, port->hsr->prot_version);
+	skb = hsr_fill_tag(skb, frame, port, port->hsr->prot_version);
+
+	if (REDINFO_T(skb) == DIRECTED_TX)
+		return skb;
+
+	skb_shinfo(skb)->tx_flags = skb_shinfo(frame->skb_std)->tx_flags;
+	skb->sk = frame->skb_std->sk;
+
+	if (REDINFO_T(skb)) {
+		/* The HSR tag is already filled, now fill the redundancy
+		 * information based on that.
+		 */
+		struct skb_redundancy_info *sred;
+		struct hsr_ethhdr *hsr_ethhdr;
+		u16 s;
+
+		sred = skb_redinfo(skb);
+
+		hsr_ethhdr = (struct hsr_ethhdr *)skb_mac_header(skb);
+		sred->ethertype = ntohs(hsr_ethhdr->ethhdr.h_proto);
+		s = ntohs(hsr_ethhdr->hsr_tag.path_and_LSDU_size);
+		sred->lsdu_size = s & 0xfff;
+		sred->io_port   |= (PTP_EVT_OUT | BIT(port->type - 1));
+		sred->pathid    = (port->type == HSR_PT_SLAVE_A) ? 0 : 1;
+		sred->seqnr = hsr_get_skb_sequence_nr(skb);
+	}
+
+	return skb;
 }
 
 struct sk_buff *prp_create_tagged_frame(struct hsr_frame_info *frame,
@@ -504,6 +553,56 @@ bool hsr_drop_frame(struct hsr_frame_info *frame, struct hsr_port *port)
 	return false;
 }
 
+static void stripped_skb_set_shared_info(struct hsr_port *port,
+					 struct sk_buff *skb_stripped,
+					 struct hsr_frame_info *frame)
+{
+	struct hsr_port *port_rcv = frame->port_rcv;
+	struct skb_redundancy_info *sred;
+	struct sk_buff *skb_hsr, *skb;
+	struct hsr_ethhdr *hsr_ethhdr;
+	u16 s;
+
+	/* It is the responsibility of the MAC driver to fill the redundancy
+	 * info, in case tag removal is offloaded; so bail out.
+	 */
+	if (port->dev->features & NETIF_F_HW_HSR_TAG_RM)
+		return;
+
+	if (!frame->skb_hsr)
+		return;
+
+	skb_hsr = frame->skb_hsr;
+	skb = skb_stripped;
+
+	if (REDINFO_T(skb_hsr)) {
+		sred = skb_redinfo(skb);
+		/* assumes no vlan */
+		hsr_ethhdr = (struct hsr_ethhdr *)skb_mac_header(skb_hsr);
+		sred->io_port = (PTP_MSG_IN | BIT(port_rcv->type - 1));
+		sred->ethertype = ntohs(hsr_ethhdr->ethhdr.h_proto);
+		s = ntohs(hsr_ethhdr->hsr_tag.path_and_LSDU_size);
+		sred->lsdu_size = s & 0xfff;
+		sred->pathid = (s >> 12) & 0xf;
+		sred->seqnr = frame->sequence_nr;
+	}
+}
+
+static bool hsr_skip_directed_tx_port(struct hsr_frame_info *frame,
+				      struct hsr_port *port)
+{
+	if (!frame->skb_std)
+		return false;
+
+	if (port->type != HSR_PT_SLAVE_A && port->type != HSR_PT_SLAVE_B)
+		return false;
+
+	if (REDINFO_T(frame->skb_std) != DIRECTED_TX)
+		return false;
+
+	return !(REDINFO_PORTS(frame->skb_std) & BIT(port->type - 1));
+}
+
 /* Forward the frame through all devices except:
  * - Back through the receiving device
  * - If it's a HSR frame: through a device where it has passed before
@@ -563,11 +662,22 @@ static void hsr_forward_do(struct hsr_frame_info *frame)
 		    hsr->proto_ops->drop_frame(frame, port))
 			continue;
 
+		/* For DIRECTED_TX, only forward to ports whose bit is set. */
+		if (hsr_skip_directed_tx_port(frame, port))
+			continue;
+
 		if (port->type == HSR_PT_SLAVE_A ||
-		    port->type == HSR_PT_SLAVE_B)
+		    port->type == HSR_PT_SLAVE_B) {
 			skb = hsr->proto_ops->create_tagged_frame(frame, port);
-		else
+		} else {
 			skb = hsr->proto_ops->get_untagged_frame(frame, port);
+
+			/* Make sure the Redundant info from the original HSR
+			 * tag is copied to the stripped skb (including
+			 * timestamp.)
+			 */
+			stripped_skb_set_shared_info(port, skb, frame);
+		}
 
 		if (!skb) {
 			frame->port_rcv->dev->stats.rx_dropped++;

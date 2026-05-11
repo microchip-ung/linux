@@ -164,7 +164,7 @@ config SPI_ASPEED_SMC
 
 config SPI_ATMEL
 	tristate "Atmel SPI Controller"
-	depends on ARCH_MICROCHIP || COMPILE_TEST
+	depends on ARCH_AT91 || ARCH_LAN969X || COMPILE_TEST
 	depends on OF
 	help
 	  This selects a driver for the Atmel SPI Controller, present on
@@ -180,7 +180,7 @@ config SPI_AT91_USART
 
 config SPI_ATMEL_QUADSPI
 	tristate "Atmel Quad SPI Controller"
-	depends on ARCH_AT91 || COMPILE_TEST
+	depends on ARCH_AT91 || ARCH_LAN969X || COMPILE_TEST
 	depends on OF && HAS_IOMEM
 	help
 	  This enables support for the Quad SPI controller in master mode.
@@ -576,6 +576,12 @@ config SPI_KSPI2
 
 	  This driver can also be built as a module. If so, the module
 	  will be called spi-kspi2.
+	  
+config SPI_LAN966X_RTE
+	tristate "LAN966X SPI RTE"
+	depends on OF
+	help
+	  This sets the QSPI 0 in master mode for RTE usage
 
 config SPI_LM70_LLP
 	tristate "Parallel port adapter for LM70 eval board (DEVELOPMENT)"
@@ -1262,6 +1268,12 @@ config SPI_XCOMM
 	help
 	  Support for the SPI-I2C bridge found on the Analog Devices
 	  AD-FMCOMMS1-EBZ board.
+
+config SPI_VCOREIII_BB
+	tristate "VCore-III SPI controller (DT)"
+	depends on OF
+	help
+	  SPI driver for VCore-III using bitbanging.
 
 config SPI_XILINX
 	tristate "Xilinx SPI controller common module"

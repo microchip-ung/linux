@@ -18,6 +18,7 @@
 #include "hsr_main.h"
 #include "hsr_framereg.h"
 #include "hsr_netlink.h"
+#include "hsr_switchdev.h"
 
 /* seq_nr_after(a, b) - return true if a is after (higher in sequence than) b,
  * false otherwise.
@@ -252,11 +253,20 @@ struct hsr_node *hsr_get_node(struct hsr_port *port, struct list_head *node_db,
 		}
 	}
 
+	/* Subtract 1 to avoid first frame to an unknown
+	 * node being filtered by duplicate discard
+	 * check in hsr_register_frame_out
+	 */
+	seq_out = HSR_SEQNR_START - 1;
+
 	/* Everyone may create a node entry, connected node to a HSR/PRP
 	 * device.
 	 */
-	if (ethhdr->h_proto == htons(ETH_P_PRP) ||
-	    ethhdr->h_proto == htons(ETH_P_HSR)) {
+	if (port->dev->features & NETIF_F_HW_HSR_TAG_RM)
+		return hsr_add_node(hsr, node_db, ethhdr->h_source, seq_out,
+				    san, rx_port);
+
+	if (ethhdr->h_proto == htons(ETH_P_HSR)) {
 		/* Check if skb contains hsr_ethhdr */
 		if (skb->mac_len < sizeof(struct hsr_ethhdr))
 			return NULL;
@@ -272,7 +282,6 @@ struct hsr_node *hsr_get_node(struct hsr_port *port, struct list_head *node_db,
 		} else {
 			if (rx_port != HSR_PT_MASTER)
 				san = true;
-			seq_out = HSR_SEQNR_START;
 		}
 	}
 
@@ -344,6 +353,10 @@ void hsr_handle_sup_frame(struct hsr_frame_info *frame)
 					 port_rcv->type);
 	if (!node_real)
 		goto done; /* No mem */
+	if (!node_real->spv_node) {
+		node_real->spv_node = true;
+		hsr_node_switchdev_add(hsr, node_real);
+	}
 	if (node_real == node_curr)
 		/* Node has already been merged */
 		goto done;
@@ -668,6 +681,7 @@ void hsr_prune_nodes(struct timer_list *t)
 		if (time_is_before_jiffies(timestamp +
 				msecs_to_jiffies(HSR_NODE_FORGET_TIME))) {
 			hsr_nl_nodedown(hsr, node->macaddress_A);
+			hsr_node_switchdev_del(hsr, node);
 			if (!node->removed) {
 				list_del_rcu(&node->mac_list);
 				node->removed = true;

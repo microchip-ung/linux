@@ -14,6 +14,7 @@ properties:
   compatible:
     oneOf:
       - enum:
+          - microchip,lan9645x-pinctrl
           - microchip,lan966x-pinctrl
           - microchip,lan9691-pinctrl
           - microchip,sparx5-pinctrl
@@ -36,6 +37,12 @@ properties:
       - description: Base address
       - description: Extended pin configuration registers
     minItems: 1
+
+  reg-names:
+    minItems: 1
+    items:
+      - description: Base address
+      - description: Extended pin configuration registers
 
   gpio-controller: true
 

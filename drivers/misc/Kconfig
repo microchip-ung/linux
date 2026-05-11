@@ -629,11 +629,21 @@ config MARVELL_CN10K_DPI
 	  To compile this driver as a module, choose M here: the module
 	  will be called mrvl_cn10k_dpi.
 
+config MCHP_TFA_CTL
+	tristate
+	default SOC_LAN966 || COMPILE_TEST
+	select ARM_PSCI
+	select CRYPTO_SHA256
+	help
+	  This will enable an interface for functions supplied by the
+	  Microchip LAN966X SoC secure firmware.
+
 config MCHP_LAN966X_PCI
 	tristate "Microchip LAN966x PCIe Support"
 	depends on PCI
 	depends on OF_OVERLAY
 	select IRQ_DOMAIN
+	select FDMA_PCI
 	help
 	  This enables the support for the LAN966x PCIe device.
 
@@ -651,6 +661,12 @@ config MCHP_LAN966X_PCI
 	    - lan966x-serdes (PHY_LAN966X_SERDES)
 	    - lan966x-miim (MDIO_MSCC_MIIM)
 	    - lan966x-switch (LAN966X_SWITCH)
+
+config SPARX5_SYMREG
+	tristate "Microchip Sparx5 Ethernet Switch Symreg Support"
+	depends on DEBUG_FS
+	help
+	  This enables the support for symbolic register access on Microchip Ethernet switches
 
 source "drivers/misc/c2port/Kconfig"
 source "drivers/misc/eeprom/Kconfig"

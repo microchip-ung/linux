@@ -65,6 +65,7 @@
 #define SAMA7G5_QSPI0_MAX_SPEED_HZ	200000000
 #define SAMA7G5_QSPI1_SDR_MAX_SPEED_HZ	133000000
 #define SAM9X7_QSPI_MAX_SPEED_HZ	100000000
+#define LAN966x_QSPI0_MAX_SPEED_HZ      100000000
 
 /* Bitfields in QSPI_CR (Control Register) */
 #define QSPI_CR_QSPIEN                  BIT(0)
@@ -123,6 +124,12 @@
 #define QSPI_SCR_SCBR(n)                (((n) << 8) & QSPI_SCR_SCBR_MASK)
 #define QSPI_SCR_DLYBS_MASK             GENMASK(23, 16)
 #define QSPI_SCR_DLYBS(n)               (((n) << 16) & QSPI_SCR_DLYBS_MASK)
+
+/*
+ * LAN966x qspi flash require some delay between asserting
+ * the chip select and the first clock edge.
+ */
+#define LAN966x_QSPI_SCR_DLYBS		2
 
 /* Bitfields in QSPI_SR2 (SAMA7G5 Status Register) */
 #define QSPI_SR2_SYNCBSY		BIT(0)
@@ -232,6 +239,10 @@
 #define QSPI_DLLCFG_THRESHOLD_FREQ	90000000U
 #define QSPI_CALIB_TIME			2000	/* 2 us */
 
+#define QSPI_DLYBS			0x2
+#define QSPI_DLYCS			0x7
+#define QSPI_WPKEY			0x515350
+
 /* Use PIO for small transfers. */
 #define ATMEL_QSPI_DMA_MIN_BYTES	0
 /**
@@ -267,6 +278,8 @@ struct atmel_qspi_caps {
 	bool has_2xgclk;
 	bool has_padcalib;
 	bool has_dllon;
+	bool fpga;
+	bool has_lan966x;
 };
 
 struct atmel_qspi_ops;
@@ -582,7 +595,7 @@ static int atmel_qspi_set_cfg(struct atmel_qspi *aq,
 			iar = op->addr.val & 0x7ffffff;
 			break;
 		default:
-			return -ENOTSUPP;
+			return -EOPNOTSUPP;
 		}
 	}
 
@@ -617,6 +630,7 @@ static int atmel_qspi_set_cfg(struct atmel_qspi *aq,
 			atmel_qspi_write(icr, aq, QSPI_RICR);
 		else
 			atmel_qspi_write(icr, aq, QSPI_WICR);
+		atmel_qspi_write(ifr, aq, QSPI_IFR);
 	} else {
 		if (op->data.nbytes && op->data.dir == SPI_MEM_DATA_OUT)
 			ifr |= QSPI_IFR_SAMA5D2_WRITE_TRSFR;
@@ -655,9 +669,9 @@ static int atmel_qspi_wait_for_completion(struct atmel_qspi *aq, u32 irq_mask)
 static int atmel_qspi_transfer(struct spi_mem *mem,
 			       const struct spi_mem_op *op, u32 offset)
 {
-	struct atmel_qspi *aq = spi_controller_get_devdata(mem->spi->controller);
+	struct atmel_qspi *aq =
+		spi_controller_get_devdata(mem->spi->controller);
 
-	/* Skip to the final steps if there is no data */
 	if (!op->data.nbytes)
 		return atmel_qspi_wait_for_completion(aq,
 						      QSPI_SR_CMD_COMPLETED);
@@ -965,6 +979,9 @@ static int atmel_qspi_exec_op(struct spi_mem *mem, const struct spi_mem_op *op)
 	if (err < 0)
 		return err;
 
+	if (op->addr.nbytes > 4)
+		return -EOPNOTSUPP;
+
 	err = aq->ops->set_cfg(aq, op, &offset);
 	if (err)
 		goto pm_runtime_put;
@@ -972,6 +989,7 @@ static int atmel_qspi_exec_op(struct spi_mem *mem, const struct spi_mem_op *op)
 	err = aq->ops->transfer(mem, op, offset);
 
 pm_runtime_put:
+	pm_runtime_mark_last_busy(&aq->pdev->dev);
 	pm_runtime_put_autosuspend(&aq->pdev->dev);
 	return err;
 }
@@ -1132,6 +1150,8 @@ static int atmel_qspi_sama7g5_init(struct atmel_qspi *aq)
 					  ATMEL_QSPI_TIMEOUT);
 	}
 
+	atmel_qspi_write(QSPI_SCR_DLYBS(LAN966x_QSPI_SCR_DLYBS), aq, QSPI_SCR);
+
 	/* Set the QSPI controller by default in Serial Memory Mode */
 	aq->mr |= QSPI_MR_DQSDLYEN;
 	ret = atmel_qspi_set_serial_memory_mode(aq);
@@ -1139,6 +1159,9 @@ static int atmel_qspi_sama7g5_init(struct atmel_qspi *aq)
 		goto pm_runtime_put;
 
 	/* Enable the QSPI controller. */
+	ret = atmel_qspi_reg_sync(aq);
+	if (ret)
+		return ret;
 	atmel_qspi_write(QSPI_CR_QSPIEN, aq, QSPI_CR);
 	ret = readl_poll_timeout(aq->regs + QSPI_SR2, val,
 				 val & QSPI_SR2_QSPIENS, 40,
@@ -1153,10 +1176,113 @@ static int atmel_qspi_sama7g5_init(struct atmel_qspi *aq)
 	}
 
 	atmel_qspi_write(QSPI_TOUT_TCNTM, aq, QSPI_TOUT);
+	return ret;
 
 pm_runtime_put:
 	pm_runtime_put_autosuspend(&aq->pdev->dev);
 	return ret;
+}
+
+static int atmel_qspi_poll_sr2_clear(struct atmel_qspi *aq, u32 mask)
+{
+	u32 val;
+
+	return readl_poll_timeout(aq->regs + QSPI_SR2, val,
+				  !(val & mask), 40,
+				  ATMEL_QSPI_TIMEOUT);
+}
+
+static int atmel_qspi_poll_sr2_set(struct atmel_qspi *aq, u32 mask)
+{
+	u32 val;
+
+	return readl_poll_timeout(aq->regs + QSPI_SR2, val,
+				  (val & mask), 40,
+				  ATMEL_QSPI_TIMEOUT);
+}
+
+static int lan966x_qspi_init(struct atmel_qspi *aq)
+{
+	u32 wpkey = QSPI_WPKEY;
+	int ret;
+
+	atmel_qspi_write(QSPI_CR_DLLOFF, aq, QSPI_CR);
+
+	if (!aq->caps->fpga &&
+	    (ret = atmel_qspi_poll_sr2_clear(aq, QSPI_SR2_DLOCK))) {
+		dev_err(&aq->pdev->dev, "QSPI_SR2_DLOCK not cleared\n");
+		return ret;
+	}
+
+	ret = clk_set_rate(aq->gclk, aq->target_max_speed_hz);
+	if (ret) {
+		dev_err(&aq->pdev->dev, "Failed to set generic clock rate.\n");
+		return ret;
+	}
+
+	/* Enable the QSPI generic clock */
+	ret = clk_prepare_enable(aq->gclk);
+	if (ret)
+		dev_err(&aq->pdev->dev, "Failed to enable generic clock.\n");
+
+	/* Set DLLON and STPCAL register */
+	atmel_qspi_write(QSPI_CR_DLLON | QSPI_CR_STPCAL, aq, QSPI_CR);
+
+	if (!aq->caps->fpga &&
+	    (ret = atmel_qspi_poll_sr2_set(aq, QSPI_SR2_DLOCK))) {
+		dev_err(&aq->pdev->dev, "QSPI_SR2_DLOCK not set\n");
+		return ret;
+	}
+
+	/* Disable QSPI controller */
+	atmel_qspi_write(QSPI_CR_QSPIDIS, aq, QSPI_CR);
+
+	/* Synchronize configuration */
+	ret = atmel_qspi_reg_sync(aq);
+	if (ret)
+		return ret;
+
+	/* Reset the QSPI controller */
+	atmel_qspi_write(QSPI_CR_SWRST, aq, QSPI_CR);
+
+	/* Synchronize configuration */
+	ret = atmel_qspi_reg_sync(aq);
+	if (ret)
+		return ret;
+
+	/* Disable write protection */
+	atmel_qspi_write(QSPI_WPMR_WPKEY(wpkey), aq, QSPI_WPMR);
+
+	/* Set DLLON and STPCAL register */
+	atmel_qspi_write(QSPI_CR_DLLON | QSPI_CR_STPCAL, aq, QSPI_CR);
+
+	if (!aq->caps->fpga &&
+	    (ret = atmel_qspi_poll_sr2_set(aq, QSPI_SR2_DLOCK))) {
+		dev_err(&aq->pdev->dev, "QSPI_SR2_DLOCK not set\n");
+		return ret;
+	}
+
+	/* Set the QSPI controller by default in Serial Memory Mode */
+	atmel_qspi_write(QSPI_MR_SMM | QSPI_MR_DLYCS(QSPI_DLYCS), aq, QSPI_MR);
+	aq->mr = QSPI_MR_SMM;
+
+	/* Set DLYBS */
+	atmel_qspi_write(QSPI_SCR_DLYBS(QSPI_DLYBS), aq, QSPI_SCR);
+
+	/* Synchronize configuration */
+	ret = atmel_qspi_update_config(aq);
+
+	/* Enable the QSPI controller */
+	atmel_qspi_write(QSPI_CR_QSPIEN, aq, QSPI_CR);
+
+	/* Wait effective enable */
+	ret = atmel_qspi_poll_sr2_set(aq, QSPI_SR2_QSPIENS);
+	if (ret) {
+		dev_err(&aq->pdev->dev, "SR2_QSPIENS not set\n");
+		return ret;
+	}
+
+	return 0;
 }
 
 static int atmel_qspi_sama7g5_setup(struct spi_device *spi)
@@ -1166,7 +1292,10 @@ static int atmel_qspi_sama7g5_setup(struct spi_device *spi)
 	/* The controller can communicate with a single peripheral device (target). */
 	aq->target_max_speed_hz = spi->max_speed_hz;
 
-	return atmel_qspi_sama7g5_init(aq);
+	if (aq->caps->has_lan966x)
+		return lan966x_qspi_init(aq);
+	else
+		return atmel_qspi_sama7g5_init(aq);
 }
 
 static int atmel_qspi_setup(struct spi_device *spi)
@@ -1203,6 +1332,7 @@ static int atmel_qspi_setup(struct spi_device *spi)
 	aq->scr |= QSPI_SCR_SCBR(scbr);
 	atmel_qspi_write(aq->scr, aq, QSPI_SCR);
 
+	pm_runtime_mark_last_busy(ctrl->dev.parent);
 	pm_runtime_put_autosuspend(ctrl->dev.parent);
 
 	return 0;
@@ -1218,6 +1348,10 @@ static int atmel_qspi_set_cs_timing(struct spi_device *spi)
 	u32 cs_hold;
 	int delay;
 	int ret;
+
+	delay = spi_delay_to_ns(&spi->cs_setup, NULL);
+	if (delay <= 0)
+		return delay;
 
 	clk_rate = clk_get_rate(aq->pclk);
 	if (!clk_rate)
@@ -1264,6 +1398,7 @@ static int atmel_qspi_set_cs_timing(struct spi_device *spi)
 	aq->mr |= QSPI_MR_DLYBCT(cs_hold) | QSPI_MR_DLYCS(cs_inactive);
 	atmel_qspi_write(aq->mr, aq, QSPI_MR);
 
+	pm_runtime_mark_last_busy(ctrl->dev.parent);
 	pm_runtime_put_autosuspend(ctrl->dev.parent);
 
 	return 0;
@@ -1412,30 +1547,50 @@ static int atmel_qspi_probe(struct platform_device *pdev)
 	aq->mmap_phys_base = (dma_addr_t)res->start;
 
 	/* Get the peripheral clock */
-	aq->pclk = devm_clk_get_enabled(&pdev->dev, "pclk");
+	aq->pclk = devm_clk_get(&pdev->dev, "pclk");
 	if (IS_ERR(aq->pclk))
-		aq->pclk = devm_clk_get_enabled(&pdev->dev, NULL);
+		aq->pclk = devm_clk_get(&pdev->dev, NULL);
 
 	if (IS_ERR(aq->pclk))
 		return dev_err_probe(&pdev->dev, PTR_ERR(aq->pclk),
 				     "missing peripheral clock\n");
 
+	/* Enable the peripheral clock */
+	err = clk_prepare_enable(aq->pclk);
+	if (err)
+		return dev_err_probe(&pdev->dev, err,
+				     "failed to enable the peripheral clock\n");
+
+	aq->caps = of_device_get_match_data(&pdev->dev);
+	if (!aq->caps) {
+		dev_err(&pdev->dev, "Could not retrieve QSPI caps\n");
+		err = -EINVAL;
+		goto disable_pclk;
+	}
+
 	if (aq->caps->has_qspick) {
 		/* Get the QSPI system clock */
-		aq->qspick = devm_clk_get_enabled(&pdev->dev, "qspick");
+		aq->qspick = devm_clk_get(&pdev->dev, "qspick");
 		if (IS_ERR(aq->qspick)) {
 			dev_err(&pdev->dev, "missing system clock\n");
 			err = PTR_ERR(aq->qspick);
-			return err;
+			goto disable_pclk;
 		}
 
+		/* Enable the QSPI system clock */
+		err = clk_prepare_enable(aq->qspick);
+		if (err) {
+			dev_err(&pdev->dev,
+				"failed to enable the QSPI system clock\n");
+			goto disable_pclk;
+		}
 	} else if (aq->caps->has_gclk) {
 		/* Get the QSPI generic clock */
 		aq->gclk = devm_clk_get(&pdev->dev, "gclk");
 		if (IS_ERR(aq->gclk)) {
 			dev_err(&pdev->dev, "missing Generic clock\n");
 			err = PTR_ERR(aq->gclk);
-			return err;
+			goto disable_pclk;
 		}
 	}
 
@@ -1447,30 +1602,49 @@ static int atmel_qspi_probe(struct platform_device *pdev)
 
 	/* Request the IRQ */
 	irq = platform_get_irq(pdev, 0);
-	if (irq < 0)
-		return irq;
-
+	if (irq < 0) {
+		err = irq;
+		goto disable_qspick;
+	}
 	err = devm_request_irq(&pdev->dev, irq, atmel_qspi_interrupt,
 			       0, dev_name(&pdev->dev), aq);
 	if (err)
-		return err;
+		goto disable_qspick;
 
 	pm_runtime_set_autosuspend_delay(&pdev->dev, 500);
 	pm_runtime_use_autosuspend(&pdev->dev);
-	devm_pm_runtime_set_active_enabled(&pdev->dev);
-	devm_pm_runtime_get_noresume(&pdev->dev);
+	pm_runtime_set_active(&pdev->dev);
+	pm_runtime_enable(&pdev->dev);
+	pm_runtime_get_noresume(&pdev->dev);
 
-	err = atmel_qspi_init(aq);
-	if (err)
-		return err;
+	if (aq->caps->has_gclk) {
+		err = atmel_qspi_reg_sync(aq);
+		if (err)
+			goto disable_qspick;
+		atmel_qspi_write(QSPI_CR_SWRST, aq, QSPI_CR);
+	} else {
+		atmel_qspi_init(aq);
+	}
 
 	err = spi_register_controller(ctrl);
-	if (err)
-		return err;
-
+	if (err) {
+		pm_runtime_put_noidle(&pdev->dev);
+		pm_runtime_disable(&pdev->dev);
+		pm_runtime_set_suspended(&pdev->dev);
+		pm_runtime_dont_use_autosuspend(&pdev->dev);
+		goto disable_qspick;
+	}
+	pm_runtime_mark_last_busy(&pdev->dev);
 	pm_runtime_put_autosuspend(&pdev->dev);
 
 	return 0;
+
+disable_qspick:
+	clk_disable_unprepare(aq->qspick);
+disable_pclk:
+	clk_disable_unprepare(aq->pclk);
+
+	return err;
 }
 
 static int atmel_qspi_sama7g5_suspend(struct atmel_qspi *aq)
@@ -1494,19 +1668,21 @@ static int atmel_qspi_sama7g5_suspend(struct atmel_qspi *aq)
 
 	clk_disable_unprepare(aq->gclk);
 
-	if (aq->caps->has_dllon) {
-		atmel_qspi_write(QSPI_CR_DLLOFF, aq, QSPI_CR);
-		ret = readl_poll_timeout(aq->regs + QSPI_SR2, val,
-					 !(val & QSPI_SR2_DLOCK), 40,
-					 ATMEL_QSPI_TIMEOUT);
-		if (ret)
-			return ret;
-	}
+	atmel_qspi_write(QSPI_CR_DLLOFF, aq, QSPI_CR);
+	ret = readl_poll_timeout(aq->regs + QSPI_SR2, val,
+				 !(val & QSPI_SR2_DLOCK), 40,
+				 ATMEL_QSPI_TIMEOUT);
+	if (ret)
+		return ret;
 
-	if (aq->caps->has_padcalib)
-		return readl_poll_timeout(aq->regs + QSPI_SR2, val,
-					  !(val & QSPI_SR2_CALBSY), 40,
-					  ATMEL_QSPI_TIMEOUT);
+	ret = readl_poll_timeout(aq->regs + QSPI_SR2, val,
+				 !(val & QSPI_SR2_CALBSY), 40,
+				 ATMEL_QSPI_TIMEOUT);
+	if (ret)
+		return ret;
+
+	clk_disable_unprepare(aq->pclk);
+
 	return 0;
 }
 
@@ -1518,16 +1694,16 @@ static void atmel_qspi_remove(struct platform_device *pdev)
 
 	spi_unregister_controller(ctrl);
 
+	if (aq->caps->has_gclk) {
+		atmel_qspi_sama7g5_suspend(aq);
+		return;
+	}
+
 	ret = pm_runtime_get_sync(&pdev->dev);
 	if (ret >= 0) {
-		if (aq->caps->has_gclk) {
-			ret = atmel_qspi_sama7g5_suspend(aq);
-			if (ret)
-				dev_warn(&pdev->dev, "Failed to de-init device on remove: %d\n", ret);
-			return;
-		}
-
 		atmel_qspi_write(QSPI_CR_QSPIDIS, aq, QSPI_CR);
+		clk_disable(aq->qspick);
+		clk_disable(aq->pclk);
 	} else {
 		/*
 		 * atmel_qspi_runtime_{suspend,resume} just disable and enable
@@ -1536,6 +1712,13 @@ static void atmel_qspi_remove(struct platform_device *pdev)
 		 */
 		dev_warn(&pdev->dev, "Failed to resume device on remove\n");
 	}
+
+	clk_unprepare(aq->qspick);
+	clk_unprepare(aq->pclk);
+
+	pm_runtime_disable(&pdev->dev);
+	pm_runtime_dont_use_autosuspend(&pdev->dev);
+	pm_runtime_put_noidle(&pdev->dev);
 }
 
 static int __maybe_unused atmel_qspi_suspend(struct device *dev)
@@ -1582,6 +1765,9 @@ static int __maybe_unused atmel_qspi_resume(struct device *dev)
 		}
 	}
 
+	if (aq->caps->has_gclk)
+		return atmel_qspi_sama7g5_suspend(aq);
+
 	ret = pm_runtime_force_resume(dev);
 	if (ret < 0)
 		return ret;
@@ -1593,6 +1779,7 @@ static int __maybe_unused atmel_qspi_resume(struct device *dev)
 		atmel_qspi_write(aq->scr, aq, QSPI_SCR);
 	}
 
+	pm_runtime_mark_last_busy(dev);
 	pm_runtime_put_autosuspend(dev);
 
 	return ret;
@@ -1685,6 +1872,22 @@ static const struct atmel_qspi_caps atmel_sama7g5_qspi_caps = {
 	.has_dllon = true,
 };
 
+static const struct atmel_qspi_caps atmel_lan966x_qspi_caps = {
+	.max_speed_hz = LAN966x_QSPI0_MAX_SPEED_HZ,
+	.has_gclk = true,
+	.has_lan966x = true,
+	.has_dllon = true,
+	.has_2xgclk = false,
+	.has_padcalib = true,
+};
+
+static const struct atmel_qspi_caps atmel_sunrise_qspi_caps = {
+	.max_speed_hz = LAN966x_QSPI0_MAX_SPEED_HZ,
+	.has_gclk = true,
+	.has_lan966x = true,
+	.fpga = true,
+};
+
 static const struct of_device_id atmel_qspi_dt_ids[] = {
 	{
 		.compatible = "atmel,sama5d2-qspi",
@@ -1714,7 +1917,14 @@ static const struct of_device_id atmel_qspi_dt_ids[] = {
 		.compatible = "microchip,sama7d65-qspi",
 		.data = &atmel_sama7d65_qspi_caps,
 	},
-
+	{
+		.compatible = "microchip,lan966x-qspi",
+		.data = &atmel_lan966x_qspi_caps,
+	},
+	{
+		.compatible = "microchip,sunrise-qspi",
+		.data = &atmel_sunrise_qspi_caps,
+	},
 
 	{ /* sentinel */ }
 };
