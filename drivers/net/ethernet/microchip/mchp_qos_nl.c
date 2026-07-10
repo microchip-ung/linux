@@ -78,6 +78,18 @@ static struct nla_policy mchp_genl_policy[MCHP_GENL_ATTR_END] = {
 		.len = sizeof(struct mchp_qos_fp_port_status),
 	},
 
+	/* FRER */
+	[MCHP_FRER_ATTR_ID] = { .type = NLA_U32 },
+	[MCHP_FRER_ATTR_DEV1] = { .type = NLA_U32 },
+	[MCHP_FRER_ATTR_DEV2] = { .type = NLA_U32 },
+	[MCHP_FRER_ATTR_STREAM_CFG] =
+		NLA_POLICY_EXACT_LEN(sizeof(struct mchp_frer_stream_cfg)),
+	[MCHP_FRER_ATTR_STREAM_CNT] =
+		NLA_POLICY_EXACT_LEN(sizeof(struct mchp_frer_cnt)),
+	[MCHP_FRER_ATTR_IFLOW_CFG] =
+		NLA_POLICY_EXACT_LEN(sizeof(struct mchp_iflow_cfg)),
+	[MCHP_FRER_ATTR_VLAN_CFG] =
+		NLA_POLICY_EXACT_LEN(sizeof(struct mchp_frer_vlan_cfg)),
 };
 
 static struct mchp_qos_platform *mchp_qos_by_name(const char *name)
@@ -466,6 +478,629 @@ err_free:
 	return err;
 }
 
+/* FRER helpers */
+
+static struct net_device *mchp_frer_dev_from_info(struct genl_info *info,
+						  int nr)
+{
+	int attr = nr == 2 ? MCHP_FRER_ATTR_DEV2 : MCHP_FRER_ATTR_DEV1;
+	struct net *net = genl_info_net(info);
+	u32 ifindex;
+
+	if (!info->attrs[attr])
+		return NULL;
+
+	ifindex = nla_get_u32(info->attrs[attr]);
+	if (!ifindex)
+		return NULL;
+
+	return __dev_get_by_index(net, ifindex) ?: ERR_PTR(-ENODEV);
+}
+
+/* Shortcut: reply with a u32 id (used by the FRER _ALLOC commands that
+ * return ms_id / isdx).
+ */
+static int mchp_frer_reply_id(struct genl_info *info, u8 cmd, u32 id)
+{
+	struct sk_buff *msg;
+	void *hdr;
+	int err;
+
+	msg = genlmsg_new(NLMSG_DEFAULT_SIZE, GFP_KERNEL);
+	if (!msg)
+		return -ENOMEM;
+
+	hdr = genlmsg_put(msg, info->snd_portid, info->snd_seq,
+			  &mchp_qos_genl_family, 0, cmd);
+	if (!hdr) {
+		err = -EMSGSIZE;
+		goto err_free;
+	}
+
+	if (nla_put_u32(msg, MCHP_FRER_ATTR_ID, id)) {
+		err = -EMSGSIZE;
+		goto err_cancel;
+	}
+
+	genlmsg_end(msg, hdr);
+	return genlmsg_reply(msg, info);
+
+err_cancel:
+	genlmsg_cancel(msg, hdr);
+err_free:
+	nlmsg_free(msg);
+	return err;
+}
+
+/* Same helper, but for a binary attribute payload. Used by the
+ * FRER _CFG_GET / _CNT_GET handlers.
+ */
+static int mchp_frer_reply_blob(struct genl_info *info, u8 cmd, int attr,
+				const void *data, size_t size)
+{
+	struct sk_buff *msg;
+	void *hdr;
+	int err;
+
+	msg = genlmsg_new(NLMSG_DEFAULT_SIZE, GFP_KERNEL);
+	if (!msg)
+		return -ENOMEM;
+
+	hdr = genlmsg_put(msg, info->snd_portid, info->snd_seq,
+			  &mchp_qos_genl_family, 0, cmd);
+	if (!hdr) {
+		err = -EMSGSIZE;
+		goto err_free;
+	}
+
+	if (nla_put(msg, attr, size, data)) {
+		err = -EMSGSIZE;
+		goto err_cancel;
+	}
+
+	genlmsg_end(msg, hdr);
+	return genlmsg_reply(msg, info);
+
+err_cancel:
+	genlmsg_cancel(msg, hdr);
+err_free:
+	nlmsg_free(msg);
+	return err;
+}
+
+static int mchp_qos_genl_frer_cs_cfg_set(struct sk_buff *skb,
+					 struct genl_info *info)
+{
+	struct mchp_frer_stream_cfg cfg = {};
+	struct mchp_qos_platform *p;
+	u32 cs_id;
+	int err;
+
+	if (!info->attrs[MCHP_FRER_ATTR_ID]) {
+		pr_err("MCHP_FRER_ATTR_ID is missing\n");
+		return -EINVAL;
+	}
+	if (!info->attrs[MCHP_FRER_ATTR_STREAM_CFG]) {
+		pr_err("MCHP_FRER_ATTR_STREAM_CFG is missing\n");
+		return -EINVAL;
+	}
+
+	cs_id = nla_get_u32(info->attrs[MCHP_FRER_ATTR_ID]);
+	if (cs_id > U16_MAX)
+		return -ERANGE;
+	nla_memcpy(&cfg, info->attrs[MCHP_FRER_ATTR_STREAM_CFG],
+		   nla_len(info->attrs[MCHP_FRER_ATTR_STREAM_CFG]));
+
+	rtnl_lock();
+	p = mchp_qos_get(info);
+	if (!p || !p->ops->frer_cs_cfg_set) {
+		rtnl_unlock();
+		return -ENODEV;
+	}
+	err = p->ops->frer_cs_cfg_set(p->priv, cs_id, &cfg);
+	rtnl_unlock();
+	return err;
+}
+
+static int mchp_qos_genl_frer_cs_cfg_get(struct sk_buff *skb,
+					 struct genl_info *info)
+{
+	struct mchp_frer_stream_cfg cfg = {};
+	struct mchp_qos_platform *p;
+	u32 cs_id;
+	int err;
+
+	if (!info->attrs[MCHP_FRER_ATTR_ID]) {
+		pr_err("MCHP_FRER_ATTR_ID is missing\n");
+		return -EINVAL;
+	}
+	cs_id = nla_get_u32(info->attrs[MCHP_FRER_ATTR_ID]);
+	if (cs_id > U16_MAX)
+		return -ERANGE;
+
+	rtnl_lock();
+	p = mchp_qos_get(info);
+	if (!p || !p->ops->frer_cs_cfg_get) {
+		rtnl_unlock();
+		return -ENODEV;
+	}
+	err = p->ops->frer_cs_cfg_get(p->priv, cs_id, &cfg);
+	rtnl_unlock();
+	if (err)
+		return err;
+
+	return mchp_frer_reply_blob(info, MCHP_FRER_GENL_CS_CFG_GET,
+				    MCHP_FRER_ATTR_STREAM_CFG,
+				    &cfg, sizeof(cfg));
+}
+
+static int mchp_qos_genl_frer_cs_cnt_get(struct sk_buff *skb,
+					 struct genl_info *info)
+{
+	struct mchp_frer_cnt cnt = {};
+	struct mchp_qos_platform *p;
+	u32 cs_id;
+	int err;
+
+	if (!info->attrs[MCHP_FRER_ATTR_ID]) {
+		pr_err("MCHP_FRER_ATTR_ID is missing\n");
+		return -EINVAL;
+	}
+	cs_id = nla_get_u32(info->attrs[MCHP_FRER_ATTR_ID]);
+	if (cs_id > U16_MAX)
+		return -ERANGE;
+
+	rtnl_lock();
+	p = mchp_qos_get(info);
+	if (!p || !p->ops->frer_cs_cnt_get) {
+		rtnl_unlock();
+		return -ENODEV;
+	}
+	err = p->ops->frer_cs_cnt_get(p->priv, cs_id, &cnt);
+	rtnl_unlock();
+	if (err)
+		return err;
+
+	return mchp_frer_reply_blob(info, MCHP_FRER_GENL_CS_CNT_GET,
+				    MCHP_FRER_ATTR_STREAM_CNT,
+				    &cnt, sizeof(cnt));
+}
+
+static int mchp_qos_genl_frer_cs_cnt_clr(struct sk_buff *skb,
+					 struct genl_info *info)
+{
+	struct mchp_qos_platform *p;
+	u32 cs_id;
+	int err;
+
+	if (!info->attrs[MCHP_FRER_ATTR_ID]) {
+		pr_err("MCHP_FRER_ATTR_ID is missing\n");
+		return -EINVAL;
+	}
+	cs_id = nla_get_u32(info->attrs[MCHP_FRER_ATTR_ID]);
+	if (cs_id > U16_MAX)
+		return -ERANGE;
+
+	rtnl_lock();
+	p = mchp_qos_get(info);
+	if (!p || !p->ops->frer_cs_cnt_clear) {
+		rtnl_unlock();
+		return -ENODEV;
+	}
+	err = p->ops->frer_cs_cnt_clear(p->priv, cs_id);
+	rtnl_unlock();
+	return err;
+}
+
+static int mchp_qos_genl_frer_ms_alloc(struct sk_buff *skb,
+				       struct genl_info *info)
+{
+	struct net_device *dev1, *dev2;
+	struct mchp_qos_platform *p;
+	u16 ms_id = 0;
+	int err;
+
+	rtnl_lock();
+	dev1 = mchp_frer_dev_from_info(info, 1);
+	if (IS_ERR_OR_NULL(dev1)) {
+		rtnl_unlock();
+		if (!dev1)
+			pr_err("MCHP_FRER_ATTR_DEV1 is missing\n");
+		return dev1 ? PTR_ERR(dev1) : -EINVAL;
+	}
+	dev2 = mchp_frer_dev_from_info(info, 2); /* optional */
+	if (IS_ERR(dev2)) {
+		rtnl_unlock();
+		return PTR_ERR(dev2);
+	}
+
+	p = mchp_qos_get(info);
+	if (!p || !p->ops->frer_ms_alloc) {
+		rtnl_unlock();
+		return -ENODEV;
+	}
+	err = p->ops->frer_ms_alloc(p->priv, dev1, dev2, &ms_id);
+	if (err) {
+		rtnl_unlock();
+		return err;
+	}
+
+	err = mchp_frer_reply_id(info, MCHP_FRER_GENL_MS_ALLOC, ms_id);
+	if (err && p->ops->frer_ms_free)
+		p->ops->frer_ms_free(p->priv, ms_id);
+	rtnl_unlock();
+	return err;
+}
+
+static int mchp_qos_genl_frer_ms_free(struct sk_buff *skb,
+				      struct genl_info *info)
+{
+	struct mchp_qos_platform *p;
+	u32 ms_id;
+	int err;
+
+	if (!info->attrs[MCHP_FRER_ATTR_ID])
+		return -EINVAL;
+	ms_id = nla_get_u32(info->attrs[MCHP_FRER_ATTR_ID]);
+	if (ms_id > U16_MAX)
+		return -ERANGE;
+
+	rtnl_lock();
+	p = mchp_qos_get(info);
+	if (!p || !p->ops->frer_ms_free) {
+		rtnl_unlock();
+		return -ENODEV;
+	}
+	err = p->ops->frer_ms_free(p->priv, ms_id);
+	rtnl_unlock();
+	return err;
+}
+
+static int mchp_qos_genl_frer_ms_cfg_set(struct sk_buff *skb,
+					 struct genl_info *info)
+{
+	struct mchp_frer_stream_cfg cfg = {};
+	struct mchp_qos_platform *p;
+	struct net_device *dev;
+	u32 ms_id;
+	int err;
+
+	if (!info->attrs[MCHP_FRER_ATTR_ID] ||
+	    !info->attrs[MCHP_FRER_ATTR_STREAM_CFG])
+		return -EINVAL;
+
+	ms_id = nla_get_u32(info->attrs[MCHP_FRER_ATTR_ID]);
+	if (ms_id > U16_MAX)
+		return -ERANGE;
+	nla_memcpy(&cfg, info->attrs[MCHP_FRER_ATTR_STREAM_CFG],
+		   nla_len(info->attrs[MCHP_FRER_ATTR_STREAM_CFG]));
+
+	rtnl_lock();
+	dev = mchp_frer_dev_from_info(info, 1);
+	if (IS_ERR_OR_NULL(dev)) {
+		rtnl_unlock();
+		return dev ? PTR_ERR(dev) : -EINVAL;
+	}
+	p = mchp_qos_get(info);
+	if (!p || !p->ops->frer_ms_cfg_set) {
+		rtnl_unlock();
+		return -ENODEV;
+	}
+	err = p->ops->frer_ms_cfg_set(p->priv, dev, ms_id, &cfg);
+	rtnl_unlock();
+	return err;
+}
+
+static int mchp_qos_genl_frer_ms_cfg_get(struct sk_buff *skb,
+					 struct genl_info *info)
+{
+	struct mchp_frer_stream_cfg cfg = {};
+	struct mchp_qos_platform *p;
+	struct net_device *dev;
+	u32 ms_id;
+	int err;
+
+	if (!info->attrs[MCHP_FRER_ATTR_ID])
+		return -EINVAL;
+	ms_id = nla_get_u32(info->attrs[MCHP_FRER_ATTR_ID]);
+	if (ms_id > U16_MAX)
+		return -ERANGE;
+
+	rtnl_lock();
+	dev = mchp_frer_dev_from_info(info, 1);
+	if (IS_ERR_OR_NULL(dev)) {
+		rtnl_unlock();
+		return dev ? PTR_ERR(dev) : -EINVAL;
+	}
+	p = mchp_qos_get(info);
+	if (!p || !p->ops->frer_ms_cfg_get) {
+		rtnl_unlock();
+		return -ENODEV;
+	}
+	err = p->ops->frer_ms_cfg_get(p->priv, dev, ms_id, &cfg);
+	rtnl_unlock();
+	if (err)
+		return err;
+
+	return mchp_frer_reply_blob(info, MCHP_FRER_GENL_MS_CFG_GET,
+				    MCHP_FRER_ATTR_STREAM_CFG,
+				    &cfg, sizeof(cfg));
+}
+
+static int mchp_qos_genl_frer_ms_cnt_get(struct sk_buff *skb,
+					 struct genl_info *info)
+{
+	struct mchp_frer_cnt cnt = {};
+	struct mchp_qos_platform *p;
+	struct net_device *dev;
+	u32 ms_id;
+	int err;
+
+	if (!info->attrs[MCHP_FRER_ATTR_ID])
+		return -EINVAL;
+	ms_id = nla_get_u32(info->attrs[MCHP_FRER_ATTR_ID]);
+	if (ms_id > U16_MAX)
+		return -ERANGE;
+
+	rtnl_lock();
+	dev = mchp_frer_dev_from_info(info, 1);
+	if (IS_ERR_OR_NULL(dev)) {
+		rtnl_unlock();
+		return dev ? PTR_ERR(dev) : -EINVAL;
+	}
+	p = mchp_qos_get(info);
+	if (!p || !p->ops->frer_ms_cnt_get) {
+		rtnl_unlock();
+		return -ENODEV;
+	}
+	err = p->ops->frer_ms_cnt_get(p->priv, dev, ms_id, &cnt);
+	rtnl_unlock();
+	if (err)
+		return err;
+
+	return mchp_frer_reply_blob(info, MCHP_FRER_GENL_MS_CNT_GET,
+				    MCHP_FRER_ATTR_STREAM_CNT,
+				    &cnt, sizeof(cnt));
+}
+
+static int mchp_qos_genl_frer_ms_cnt_clr(struct sk_buff *skb,
+					 struct genl_info *info)
+{
+	struct mchp_qos_platform *p;
+	struct net_device *dev;
+	u32 ms_id;
+	int err;
+
+	if (!info->attrs[MCHP_FRER_ATTR_ID])
+		return -EINVAL;
+	ms_id = nla_get_u32(info->attrs[MCHP_FRER_ATTR_ID]);
+	if (ms_id > U16_MAX)
+		return -ERANGE;
+
+	rtnl_lock();
+	dev = mchp_frer_dev_from_info(info, 1);
+	if (IS_ERR_OR_NULL(dev)) {
+		rtnl_unlock();
+		return dev ? PTR_ERR(dev) : -EINVAL;
+	}
+	p = mchp_qos_get(info);
+	if (!p || !p->ops->frer_ms_cnt_clear) {
+		rtnl_unlock();
+		return -ENODEV;
+	}
+	err = p->ops->frer_ms_cnt_clear(p->priv, dev, ms_id);
+	rtnl_unlock();
+	return err;
+}
+
+static int mchp_qos_genl_frer_iflow_cfg_set(struct sk_buff *skb,
+					    struct genl_info *info)
+{
+	struct mchp_iflow_cfg cfg = {};
+	struct net_device *dev1, *dev2;
+	struct mchp_qos_platform *p;
+	u32 isdx;
+	int err;
+
+	if (!info->attrs[MCHP_FRER_ATTR_ID] ||
+	    !info->attrs[MCHP_FRER_ATTR_IFLOW_CFG])
+		return -EINVAL;
+
+	isdx = nla_get_u32(info->attrs[MCHP_FRER_ATTR_ID]);
+	if (isdx > U16_MAX)
+		return -ERANGE;
+	nla_memcpy(&cfg, info->attrs[MCHP_FRER_ATTR_IFLOW_CFG],
+		   nla_len(info->attrs[MCHP_FRER_ATTR_IFLOW_CFG]));
+
+	rtnl_lock();
+	dev1 = mchp_frer_dev_from_info(info, 1); /* optional */
+	dev2 = mchp_frer_dev_from_info(info, 2); /* optional */
+	if (IS_ERR(dev1) || IS_ERR(dev2)) {
+		rtnl_unlock();
+		return IS_ERR(dev1) ? PTR_ERR(dev1) : PTR_ERR(dev2);
+	}
+
+	p = mchp_qos_get(info);
+	if (!p || !p->ops->frer_iflow_cfg_set) {
+		rtnl_unlock();
+		return -ENODEV;
+	}
+	err = p->ops->frer_iflow_cfg_set(p->priv, dev1, dev2, isdx, &cfg);
+	rtnl_unlock();
+	return err;
+}
+
+static int mchp_qos_genl_frer_iflow_cfg_get(struct sk_buff *skb,
+					    struct genl_info *info)
+{
+	u32 dev1_ifindex = 0, dev2_ifindex = 0;
+	struct mchp_iflow_cfg cfg = {};
+	struct mchp_qos_platform *p;
+	struct sk_buff *msg;
+	void *hdr;
+	u32 isdx;
+	int err;
+
+	if (!info->attrs[MCHP_FRER_ATTR_ID])
+		return -EINVAL;
+	isdx = nla_get_u32(info->attrs[MCHP_FRER_ATTR_ID]);
+	if (isdx > U16_MAX)
+		return -ERANGE;
+
+	rtnl_lock();
+	p = mchp_qos_get(info);
+	if (!p || !p->ops->frer_iflow_cfg_get) {
+		rtnl_unlock();
+		return -ENODEV;
+	}
+	/* Backend snapshots the ifindexes while rtnl is held; we only
+	 * ship plain u32s through the reply, so dropping rtnl here is
+	 * safe even if the underlying netdev unregisters afterwards.
+	 */
+	err = p->ops->frer_iflow_cfg_get(p->priv, isdx, &cfg,
+					 &dev1_ifindex, &dev2_ifindex);
+	rtnl_unlock();
+	if (err)
+		return err;
+
+	msg = genlmsg_new(NLMSG_DEFAULT_SIZE, GFP_KERNEL);
+	if (!msg)
+		return -ENOMEM;
+
+	hdr = genlmsg_put(msg, info->snd_portid, info->snd_seq,
+			  &mchp_qos_genl_family, 0,
+			  MCHP_FRER_GENL_IFLOW_CFG_GET);
+	if (!hdr) {
+		err = -EMSGSIZE;
+		goto err_free;
+	}
+
+	if (nla_put(msg, MCHP_FRER_ATTR_IFLOW_CFG, sizeof(cfg), &cfg) ||
+	    nla_put_u32(msg, MCHP_FRER_ATTR_DEV1, dev1_ifindex) ||
+	    nla_put_u32(msg, MCHP_FRER_ATTR_DEV2, dev2_ifindex)) {
+		err = -EMSGSIZE;
+		goto err_cancel;
+	}
+
+	genlmsg_end(msg, hdr);
+	return genlmsg_reply(msg, info);
+
+err_cancel:
+	genlmsg_cancel(msg, hdr);
+err_free:
+	nlmsg_free(msg);
+	return err;
+}
+
+static int mchp_qos_genl_frer_vlan_cfg_set(struct sk_buff *skb,
+					   struct genl_info *info)
+{
+	struct mchp_frer_vlan_cfg cfg = {};
+	struct mchp_qos_platform *p;
+	u32 vid;
+	int err;
+
+	if (!info->attrs[MCHP_FRER_ATTR_ID] ||
+	    !info->attrs[MCHP_FRER_ATTR_VLAN_CFG])
+		return -EINVAL;
+
+	vid = nla_get_u32(info->attrs[MCHP_FRER_ATTR_ID]);
+	if (vid > U16_MAX)
+		return -ERANGE;
+	nla_memcpy(&cfg, info->attrs[MCHP_FRER_ATTR_VLAN_CFG],
+		   nla_len(info->attrs[MCHP_FRER_ATTR_VLAN_CFG]));
+
+	rtnl_lock();
+	p = mchp_qos_get(info);
+	if (!p || !p->ops->frer_vlan_cfg_set) {
+		rtnl_unlock();
+		return -ENODEV;
+	}
+	err = p->ops->frer_vlan_cfg_set(p->priv, vid, &cfg);
+	rtnl_unlock();
+	return err;
+}
+
+static int mchp_qos_genl_frer_vlan_cfg_get(struct sk_buff *skb,
+					   struct genl_info *info)
+{
+	struct mchp_frer_vlan_cfg cfg = {};
+	struct mchp_qos_platform *p;
+	u32 vid;
+	int err;
+
+	if (!info->attrs[MCHP_FRER_ATTR_ID])
+		return -EINVAL;
+	vid = nla_get_u32(info->attrs[MCHP_FRER_ATTR_ID]);
+	if (vid > U16_MAX)
+		return -ERANGE;
+
+	rtnl_lock();
+	p = mchp_qos_get(info);
+	if (!p || !p->ops->frer_vlan_cfg_get) {
+		rtnl_unlock();
+		return -ENODEV;
+	}
+	err = p->ops->frer_vlan_cfg_get(p->priv, vid, &cfg);
+	rtnl_unlock();
+	if (err)
+		return err;
+
+	return mchp_frer_reply_blob(info, MCHP_FRER_GENL_VLAN_CFG_GET,
+				    MCHP_FRER_ATTR_VLAN_CFG,
+				    &cfg, sizeof(cfg));
+}
+
+static int mchp_qos_genl_frer_isdx_alloc(struct sk_buff *skb,
+					 struct genl_info *info)
+{
+	struct mchp_qos_platform *p;
+	u32 isdx = 0;
+	int err;
+
+	rtnl_lock();
+	p = mchp_qos_get(info);
+	if (!p || !p->ops->frer_isdx_alloc) {
+		rtnl_unlock();
+		return -ENODEV;
+	}
+	err = p->ops->frer_isdx_alloc(p->priv, &isdx);
+	if (err) {
+		rtnl_unlock();
+		return err;
+	}
+
+	err = mchp_frer_reply_id(info, MCHP_FRER_GENL_ISDX_ALLOC, isdx);
+	if (err && p->ops->frer_isdx_free)
+		p->ops->frer_isdx_free(p->priv, isdx);
+	rtnl_unlock();
+	return err;
+}
+
+static int mchp_qos_genl_frer_isdx_free(struct sk_buff *skb,
+					struct genl_info *info)
+{
+	struct mchp_qos_platform *p;
+	u32 isdx;
+	int err;
+
+	if (!info->attrs[MCHP_FRER_ATTR_ID])
+		return -EINVAL;
+	isdx = nla_get_u32(info->attrs[MCHP_FRER_ATTR_ID]);
+	if (isdx > U16_MAX)
+		return -ERANGE;
+
+	rtnl_lock();
+	p = mchp_qos_get(info);
+	if (!p || !p->ops->frer_isdx_free) {
+		rtnl_unlock();
+		return -ENODEV;
+	}
+	err = p->ops->frer_isdx_free(p->priv, isdx);
+	rtnl_unlock();
+	return err;
+}
+
 /* Move the named platform to the head of the list, which is where
  * mchp_qos_get() falls back to when MCHP_GENL_ATTR_PLATFORM_NAME is
  * absent. Mirrors vcap_netlink.c's VCAP_GENL_CMD_SET_DEFAULT_PLATFORM.
@@ -589,6 +1224,31 @@ static const struct genl_ops mchp_qos_genl_ops[] = {
 		.validate = GENL_DONT_VALIDATE_STRICT | GENL_DONT_VALIDATE_DUMP,
 		.flags = GENL_ADMIN_PERM,
 	},
+#define FRER_DOIT(_cmd, _fn)						\
+	{								\
+		.cmd = _cmd,						\
+		.doit = _fn,						\
+		.validate = GENL_DONT_VALIDATE_STRICT |			\
+			    GENL_DONT_VALIDATE_DUMP,			\
+		.flags = GENL_ADMIN_PERM,				\
+	}
+	FRER_DOIT(MCHP_FRER_GENL_CS_CFG_SET, mchp_qos_genl_frer_cs_cfg_set),
+	FRER_DOIT(MCHP_FRER_GENL_CS_CFG_GET, mchp_qos_genl_frer_cs_cfg_get),
+	FRER_DOIT(MCHP_FRER_GENL_CS_CNT_GET, mchp_qos_genl_frer_cs_cnt_get),
+	FRER_DOIT(MCHP_FRER_GENL_CS_CNT_CLR, mchp_qos_genl_frer_cs_cnt_clr),
+	FRER_DOIT(MCHP_FRER_GENL_MS_ALLOC,   mchp_qos_genl_frer_ms_alloc),
+	FRER_DOIT(MCHP_FRER_GENL_MS_FREE,    mchp_qos_genl_frer_ms_free),
+	FRER_DOIT(MCHP_FRER_GENL_MS_CFG_SET, mchp_qos_genl_frer_ms_cfg_set),
+	FRER_DOIT(MCHP_FRER_GENL_MS_CFG_GET, mchp_qos_genl_frer_ms_cfg_get),
+	FRER_DOIT(MCHP_FRER_GENL_MS_CNT_GET, mchp_qos_genl_frer_ms_cnt_get),
+	FRER_DOIT(MCHP_FRER_GENL_MS_CNT_CLR, mchp_qos_genl_frer_ms_cnt_clr),
+	FRER_DOIT(MCHP_FRER_GENL_IFLOW_CFG_SET, mchp_qos_genl_frer_iflow_cfg_set),
+	FRER_DOIT(MCHP_FRER_GENL_IFLOW_CFG_GET, mchp_qos_genl_frer_iflow_cfg_get),
+	FRER_DOIT(MCHP_FRER_GENL_VLAN_CFG_SET, mchp_qos_genl_frer_vlan_cfg_set),
+	FRER_DOIT(MCHP_FRER_GENL_VLAN_CFG_GET, mchp_qos_genl_frer_vlan_cfg_get),
+	FRER_DOIT(MCHP_FRER_GENL_ISDX_ALLOC, mchp_qos_genl_frer_isdx_alloc),
+	FRER_DOIT(MCHP_FRER_GENL_ISDX_FREE,  mchp_qos_genl_frer_isdx_free),
+#undef FRER_DOIT
 	{
 		.cmd = MCHP_GENL_GET_PLATFORMS,
 		.doit = mchp_qos_genl_get_platforms,
