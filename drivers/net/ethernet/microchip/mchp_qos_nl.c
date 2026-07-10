@@ -67,6 +67,17 @@ static struct nla_policy mchp_genl_policy[MCHP_GENL_ATTR_END] = {
 		.len = sizeof(struct mchp_qos_dscp_prio_dpl),
 	},
 
+	/* FP */
+	[MCHP_QOS_FP_PORT_ATTR_IDX] = { .type = NLA_U32 },
+	[MCHP_QOS_FP_PORT_ATTR_CONF] = {
+		.type = NLA_BINARY,
+		.len = sizeof(struct mchp_qos_fp_port_conf),
+	},
+	[MCHP_QOS_FP_PORT_ATTR_STATUS] = {
+		.type = NLA_BINARY,
+		.len = sizeof(struct mchp_qos_fp_port_status),
+	},
+
 };
 
 static struct mchp_qos_platform *mchp_qos_by_name(const char *name)
@@ -297,6 +308,164 @@ err_free:
 	return err;
 }
 
+static struct net_device *mchp_fp_dev_from_info(struct genl_info *info)
+{
+	struct net *net = genl_info_net(info);
+	u32 ifindex;
+
+	if (!info->attrs[MCHP_QOS_FP_PORT_ATTR_IDX])
+		return NULL;
+
+	ifindex = nla_get_u32(info->attrs[MCHP_QOS_FP_PORT_ATTR_IDX]);
+	return __dev_get_by_index(net, ifindex);
+}
+
+static int mchp_qos_genl_fp_port_conf_set(struct sk_buff *skb,
+					  struct genl_info *info)
+{
+	struct mchp_qos_fp_port_conf conf = {};
+	struct mchp_qos_platform *p;
+	struct net_device *dev;
+	int err;
+
+	if (!info->attrs[MCHP_QOS_FP_PORT_ATTR_CONF]) {
+		pr_err("MCHP_QOS_FP_PORT_ATTR_CONF is missing\n");
+		return -EINVAL;
+	}
+
+	nla_memcpy(&conf, info->attrs[MCHP_QOS_FP_PORT_ATTR_CONF],
+		   nla_len(info->attrs[MCHP_QOS_FP_PORT_ATTR_CONF]));
+
+	rtnl_lock();
+	dev = mchp_fp_dev_from_info(info);
+	if (!dev) {
+		err = -EINVAL;
+		goto out;
+	}
+
+	p = mchp_qos_get(info);
+	if (!p || !p->ops->fp_port_conf_set) {
+		err = -ENODEV;
+		goto out;
+	}
+
+	err = p->ops->fp_port_conf_set(p->priv, dev, &conf);
+out:
+	rtnl_unlock();
+	return err;
+}
+
+static int mchp_qos_genl_fp_port_conf_get(struct sk_buff *skb,
+					  struct genl_info *info)
+{
+	struct mchp_qos_fp_port_conf conf = {};
+	struct mchp_qos_platform *p;
+	struct net_device *dev;
+	struct sk_buff *msg;
+	void *hdr;
+	int err;
+
+	rtnl_lock();
+	dev = mchp_fp_dev_from_info(info);
+	if (!dev) {
+		rtnl_unlock();
+		return -EINVAL;
+	}
+
+	p = mchp_qos_get(info);
+	if (!p || !p->ops->fp_port_conf_get) {
+		rtnl_unlock();
+		return -ENODEV;
+	}
+
+	err = p->ops->fp_port_conf_get(p->priv, dev, &conf);
+	rtnl_unlock();
+	if (err)
+		return err;
+
+	msg = genlmsg_new(NLMSG_DEFAULT_SIZE, GFP_KERNEL);
+	if (!msg)
+		return -ENOMEM;
+
+	hdr = genlmsg_put(msg, info->snd_portid, info->snd_seq,
+			  &mchp_qos_genl_family, 0,
+			  MCHP_QOS_FP_PORT_GENL_CONF_GET);
+	if (!hdr) {
+		err = -EMSGSIZE;
+		goto err_free;
+	}
+
+	if (nla_put(msg, MCHP_QOS_FP_PORT_ATTR_CONF, sizeof(conf), &conf)) {
+		err = -EMSGSIZE;
+		goto err_cancel;
+	}
+
+	genlmsg_end(msg, hdr);
+	return genlmsg_reply(msg, info);
+
+err_cancel:
+	genlmsg_cancel(msg, hdr);
+err_free:
+	nlmsg_free(msg);
+	return err;
+}
+
+static int mchp_qos_genl_fp_port_status_get(struct sk_buff *skb,
+					    struct genl_info *info)
+{
+	struct mchp_qos_fp_port_status status = {};
+	struct mchp_qos_platform *p;
+	struct net_device *dev;
+	struct sk_buff *msg;
+	void *hdr;
+	int err;
+
+	rtnl_lock();
+	dev = mchp_fp_dev_from_info(info);
+	if (!dev) {
+		rtnl_unlock();
+		return -EINVAL;
+	}
+
+	p = mchp_qos_get(info);
+	if (!p || !p->ops->fp_port_status_get) {
+		rtnl_unlock();
+		return -ENODEV;
+	}
+
+	err = p->ops->fp_port_status_get(p->priv, dev, &status);
+	rtnl_unlock();
+	if (err)
+		return err;
+
+	msg = genlmsg_new(NLMSG_DEFAULT_SIZE, GFP_KERNEL);
+	if (!msg)
+		return -ENOMEM;
+
+	hdr = genlmsg_put(msg, info->snd_portid, info->snd_seq,
+			  &mchp_qos_genl_family, 0,
+			  MCHP_QOS_FP_PORT_GENL_STATUS_GET);
+	if (!hdr) {
+		err = -EMSGSIZE;
+		goto err_free;
+	}
+
+	if (nla_put(msg, MCHP_QOS_FP_PORT_ATTR_STATUS, sizeof(status),
+		    &status)) {
+		err = -EMSGSIZE;
+		goto err_cancel;
+	}
+
+	genlmsg_end(msg, hdr);
+	return genlmsg_reply(msg, info);
+
+err_cancel:
+	genlmsg_cancel(msg, hdr);
+err_free:
+	nlmsg_free(msg);
+	return err;
+}
+
 /* Move the named platform to the head of the list, which is where
  * mchp_qos_get() falls back to when MCHP_GENL_ATTR_PLATFORM_NAME is
  * absent. Mirrors vcap_netlink.c's VCAP_GENL_CMD_SET_DEFAULT_PLATFORM.
@@ -399,6 +568,24 @@ static const struct genl_ops mchp_qos_genl_ops[] = {
 	{
 		.cmd = MCHP_QOS_GENL_DSCP_PRIO_DPL_GET,
 		.doit = mchp_qos_genl_dscp_prio_dpl_get,
+		.validate = GENL_DONT_VALIDATE_STRICT | GENL_DONT_VALIDATE_DUMP,
+		.flags = GENL_ADMIN_PERM,
+	},
+	{
+		.cmd = MCHP_QOS_FP_PORT_GENL_CONF_SET,
+		.doit = mchp_qos_genl_fp_port_conf_set,
+		.validate = GENL_DONT_VALIDATE_STRICT | GENL_DONT_VALIDATE_DUMP,
+		.flags = GENL_ADMIN_PERM,
+	},
+	{
+		.cmd = MCHP_QOS_FP_PORT_GENL_CONF_GET,
+		.doit = mchp_qos_genl_fp_port_conf_get,
+		.validate = GENL_DONT_VALIDATE_STRICT | GENL_DONT_VALIDATE_DUMP,
+		.flags = GENL_ADMIN_PERM,
+	},
+	{
+		.cmd = MCHP_QOS_FP_PORT_GENL_STATUS_GET,
+		.doit = mchp_qos_genl_fp_port_status_get,
 		.validate = GENL_DONT_VALIDATE_STRICT | GENL_DONT_VALIDATE_DUMP,
 		.flags = GENL_ADMIN_PERM,
 	},
