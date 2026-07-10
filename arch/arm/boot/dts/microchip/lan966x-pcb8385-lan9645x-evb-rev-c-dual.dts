@@ -1,0 +1,1003 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * lan966x-pcb8385-lan9645x-evb-rev-c-dual.dts - Device Tree file for
+ * LAN966X-PCB8385 board driving two Lan9645x EVB Rev C.
+ *
+ * PHY PORT 1: FLEXCOM4 chip select 0 on GPIO 49, conduit port2.
+ * PHY PORT 2: FLEXCOM4 chip select 1 on GPIO 54, conduit port3.
+ * The INT# of both slots is one net on GPIO 24.
+ *
+ * Copyright (C) 2026 Microchip Technology Inc. and its subsidiaries
+ */
+/dts-v1/;
+
+#include "lan966x.dtsi"
+#include "dt-bindings/phy/phy-lan966x-serdes.h"
+#include "dt-bindings/phy/phy-lan9645x-serdes.h"
+
+/ {
+	model = "Microchip EDS - LAN9668 (dual lan9645x)";
+	compatible = "microchip,lan9668-pcb8385", "microchip,lan9668", "microchip,lan966";
+
+	lan9645x_clock: lan9645x-clock {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <165625000>;
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+	};
+
+	aliases {
+		serial0 = &usart3;
+		serial1 = &usart2;
+		i2c_sfp0 = &i2c_sfp0_a;
+		i2c_sfp1 = &i2c_sfp1_a;
+	};
+
+	leds {
+		compatible = "gpio-leds";
+
+		led-p1-green {
+			label = "cu0:green";
+			gpios = <&sgpio_out 2 0 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+			linux,default-trigger = "e200413c.mdio-mii:01:link";
+		};
+
+		led-p1-yellow {
+			label = "cu0:yellow";
+			gpios = <&sgpio_out 2 1 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+
+		led-p2-green {
+			label = "cu1:green";
+			gpios = <&sgpio_out 3 0 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+			linux,default-trigger = "e200413c.mdio-mii:02:link";
+		};
+
+		led-p2-yellow {
+			label = "cu1:yellow";
+			gpios = <&sgpio_out 3 1 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+	};
+
+	gpio-restart {
+		compatible = "gpio-restart";
+		gpios = <&gpio 59 GPIO_ACTIVE_LOW>;
+		open-source;
+		priority = <200>;
+	};
+};
+
+&aes {
+	status = "disabled"; /* Reserved by secure OS */
+};
+
+&gpio {
+	pinctrl-0 = <&lan9645x_int_pins>;
+	pinctrl-names = "default";
+
+	emmc_sd_pins: emmc-sd-pins {
+		pins = "GPIO_67", "GPIO_68", "GPIO_69", "GPIO_70",
+			"GPIO_71", "GPIO_72", "GPIO_77";
+		function = "emmc_sd";
+	};
+
+	emmc_pins: emmc-pins {
+		pins = "GPIO_73", "GPIO_74", "GPIO_75", "GPIO_76";
+		function = "emmc";
+	};
+
+	fc0_b_pins: fc0-b-pins {
+		pins = "GPIO_25", "GPIO_26";
+		function = "fc0_b";
+	};
+
+	fc1_c_pins: fc1-c-pins {
+		pins = "GPIO_47", "GPIO_48";
+		function = "fc1_c";
+	};
+
+	fc2_b_pins: fc2-b-pins {
+		pins = "GPIO_44", "GPIO_45";
+		function = "fc2_b";
+	};
+
+	fc3_b_pins: fc3-b-pins {
+		pins = "GPIO_52", "GPIO_53";
+		function = "fc3_b";
+	};
+
+	fc4_b_pins: fc4-b-pins {
+		pins = "GPIO_56", "GPIO_57", "GPIO_58";
+		function = "fc4_b";
+	};
+
+	fc_shrd7_pins: fc-shrd7-pins {
+		pins = "GPIO_49";
+		function = "fc_shrd7";
+	};
+
+	fc_shrd8_pins: fc-shrd8-pins {
+		pins = "GPIO_54";
+		function = "fc_shrd8";
+	};
+
+	lan9645x_int_pins: lan9645x-int-pins {
+		pins = "GPIO_24";
+		bias-pull-up;
+	};
+
+	sgpio_a_pins: sgpio-a-pins {
+		pins = "GPIO_32", "GPIO_33", "GPIO_34", "GPIO_35";
+		function = "sgpio_a";
+	};
+
+	usb_host_a_pins: usb-host-a-pins {
+		pins = "GPIO_65", "GPIO_66";
+		function = "usb_host_a";
+	};
+
+	miim_a_pins: mdio-pins {
+		pins =  "GPIO_28", "GPIO_29";
+		function = "miim_a";
+	};
+};
+
+&flx0 {
+	atmel,flexcom-mode = <ATMEL_FLEXCOM_MODE_TWI>;
+	status = "okay";
+
+	i2c0: i2c@600 {
+		pinctrl-0 = <&fc0_b_pins>;
+		pinctrl-names = "default";
+		dmas = <0>, <0>;
+		i2c-analog-filter;
+		i2c-digital-filter;
+		i2c-digital-filter-width-ns = <35>;
+		i2c-sda-hold-time-ns = <1500>;
+		status = "okay";
+	};
+};
+
+&flx1 {
+	atmel,flexcom-mode = <ATMEL_FLEXCOM_MODE_TWI>;
+	status = "okay";
+
+	i2c1: i2c@600 {
+		pinctrl-0 = <&fc1_c_pins>;
+		pinctrl-names = "default";
+		dmas = <0>, <0>;
+		i2c-analog-filter;
+		i2c-digital-filter;
+		i2c-digital-filter-width-ns = <35>;
+		i2c-sda-hold-time-ns = <1500>;
+		status = "okay";
+	};
+};
+
+&flx2 {
+	atmel,flexcom-mode = <ATMEL_FLEXCOM_MODE_USART>;
+	status = "okay";
+
+	usart2: serial@200 {
+		pinctrl-0 = <&fc2_b_pins>;
+		pinctrl-names = "default";
+		status = "okay";
+	};
+};
+
+&flx3 {
+	atmel,flexcom-mode = <ATMEL_FLEXCOM_MODE_USART>;
+	status = "okay";
+
+	usart3: serial@200 {
+		pinctrl-0 = <&fc3_b_pins>;
+		pinctrl-names = "default";
+		status = "okay";
+	};
+};
+
+&flx4 {
+	compatible = "microchip,lan966x-flexcom";
+	reg = <0xe0070000 0x100>, <0xe2004188 0x8>;
+	atmel,flexcom-mode = <ATMEL_FLEXCOM_MODE_SPI>;
+	microchip,flx-shrd-pins = <7>, <8>;
+	microchip,flx-cs = <0>, <1>;
+	status = "okay";
+
+	spi4: spi@400 {
+		clock-names = "spi_clk";
+		pinctrl-0 = <&fc4_b_pins>, <&fc_shrd7_pins>, <&fc_shrd8_pins>;
+		pinctrl-names = "default";
+		dmas = <0>, <0>;
+		status = "okay";
+
+		lan9645x_soc_a: soc@0 {
+			compatible = "microchip,lan9645x-spi";
+			spi-max-frequency = <25000000>;
+			reg = <0>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			lan9645x_i2c0_a: i2c@4c0000 {
+				reg = <0>;
+				reg-names = "i2c";
+				compatible = "mchp,lan9645x-i2c";
+				pinctrl-0 = <&lan9645x_i2c0_sda_pins_a>;
+				pinctrl-names = "default";
+				#address-cells = <1>;
+				#size-cells = <0>;
+				interrupt-parent = <&lan9645x_irq_a>;
+				interrupts-extended = <&lan9645x_irq_a 9>;
+				i2c-sda-hold-time-ns = <300>;
+				clock-frequency = <100000>;
+				clocks = <&lan9645x_clock>;
+			};
+
+			i2cmux {
+				compatible = "i2c-mux-pinctrl";
+				#address-cells = <1>;
+				#size-cells = <0>;
+				i2c-parent = <&lan9645x_i2c0_a>;
+				pinctrl-names = "i2c_sfp0", "i2c_sfp1", "idle";
+				pinctrl-0 = <&lan9645x_i2c0_scl0_pins_a>;
+				pinctrl-1 = <&lan9645x_i2c0_scl1_pins_a>;
+				pinctrl-2 = <&lan9645x_i2cmux_pins_a>;
+
+				i2c_sfp0_a: i2c@0 {
+					reg = <0>;
+					#address-cells = <1>;
+					#size-cells = <0>;
+				};
+
+				i2c_sfp1_a: i2c@1 {
+					reg = <1>;
+					#address-cells = <1>;
+					#size-cells = <0>;
+				};
+			};
+
+			lan_sfp0_a: sfp0 {
+				compatible = "sff,sfp";
+				i2c-bus = <&i2c_sfp0_a>;
+				tx-disable-gpios   = <&gpio_lan9645x_a 11 GPIO_ACTIVE_HIGH>;
+				mod-def0-gpios     = <&gpio_lan9645x_a 29 GPIO_ACTIVE_LOW>;
+				los-gpios          = <&gpio_lan9645x_a 42 GPIO_ACTIVE_HIGH>;
+				rate-select0-gpios = <&gpio_lan9645x_a 39 GPIO_ACTIVE_HIGH>;
+			};
+
+			lan_sfp1_a: sfp1 {
+				compatible = "sff,sfp";
+				i2c-bus = <&i2c_sfp1_a>;
+				tx-disable-gpios   = <&gpio_lan9645x_a 44 GPIO_ACTIVE_HIGH>;
+				mod-def0-gpios     = <&gpio_lan9645x_a 12 GPIO_ACTIVE_LOW>;
+				los-gpios          = <&gpio_lan9645x_a 8 GPIO_ACTIVE_HIGH>;
+				rate-select0-gpios = <&gpio_lan9645x_a 45 GPIO_ACTIVE_LOW>;
+			};
+
+			mdio@4098 { // miim0
+				reg = <0x4098>;
+				reg-names = "gcb_miim0";
+				compatible = "microchip,lan966x-miim";
+				#address-cells = <1>;
+				#size-cells = <0>;
+				pinctrl-names = "default";
+				pinctrl-0 = <&rgmii0_pins_a>;
+
+				rgmii0_a: ethernet-phy@0 {
+					reg = <0>;
+					status = "disabled";
+				};
+
+				rgmii1_a: ethernet-phy@1 {
+					reg = <1>;
+					status = "disabled";
+				};
+			};
+
+			mdio@40bc { // miim1
+				reg = <0x40bc>, <0>;
+				reg-names = "gcb_miim1", "phy";
+				compatible = "microchip,lan966x-miim";
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				cuphy0_a: ethernet-phy@1 {
+					reg = <0x1>;
+					interrupts-extended = <&lan9645x_irq_a 12>;
+				};
+
+				cuphy1_a: ethernet-phy@2 {
+					reg = <0x2>;
+					interrupts-extended = <&lan9645x_irq_a 13>;
+				};
+
+				cuphy2_a: ethernet-phy@3 {
+					reg = <0x3>;
+					interrupts-extended = <&lan9645x_irq_a 14>;
+				};
+
+				cuphy3_a: ethernet-phy@4 {
+					reg = <0x4>;
+					interrupts-extended = <&lan9645x_irq_a 15>;
+				};
+
+				cuphy4_a: ethernet-phy@5 {
+					reg = <0x5>;
+					status = "disabled";
+					interrupts-extended = <&lan9645x_irq_a 16>;
+				};
+			};
+
+			lan9645x_irq_a: interrupt-controller@52001c {
+				compatible = "microchip,lan9645x-oic";
+				reg = <0>;
+				reg-names = "cpu_intr";
+				microchip,dst_target = <2>;
+				interrupt-controller;
+				#interrupt-cells = <1>;
+				interrupt-parent = <&gpio>;
+				interrupts-extended = <&gpio 24 IRQ_TYPE_LEVEL_LOW>;
+				interrupt-names = "external-irq";
+			};
+
+			lan9645x_a: ethernet-switch@1 {
+				compatible = "microchip,lan9645x-switch";
+				reg = <0>;
+				interrupts-extended = <&lan9645x_irq_a 27>, <&lan9645x_irq_a 26>, <&lan9645x_irq_a 17>;
+				interrupt-names = "lan9645x-ptp", "lan9645x-ptp-ext", "lan9645x-ana";
+				pinctrl-0 = <&lan9645x_leds_a>, <&lan9645x_ptp1_pins_a>, <&lan9645x_ptp2_pins_a>;
+				pinctrl-names = "default";
+				microchip,shadow-ports = <4 8>;
+				ethernet-ports {
+					#address-cells = <1>;
+					#size-cells = <0>;
+
+					lan0_a: port@0 {
+						reg = <0>;
+						label = "lan0";
+						phy-mode = "gmii";
+						phy-handle = <&cuphy0_a>;
+					};
+
+					lan1_a: port@1 {
+						reg = <1>;
+						label = "lan1";
+						phy-mode = "gmii";
+						phy-handle = <&cuphy1_a>;
+						microchip,led-drive-mode = <1 3>;
+					};
+
+					lan2_a: port@2 {
+						reg = <2>;
+						label = "lan2";
+						phy-mode = "gmii";
+						phy-handle = <&cuphy2_a>;
+					};
+
+					lan3_a: port@3 {
+						reg = <3>;
+						label = "lan3";
+						phy-mode = "gmii";
+						phy-handle = <&cuphy3_a>;
+					};
+
+					lan4_a: port@4 {
+						reg = <4>;
+						label = "lan4";
+						status = "disabled";
+						phy-mode = "gmii";
+						phy-handle = <&cuphy4_a>;
+					};
+
+					lan5_a: port@5 {
+						reg = <5>;
+						label = "lan5";
+						phys = <&lan9645x_serdes_a 5 LAN9645X_SERDES6G(0)>;
+						phy-mode = "sgmii";
+						managed = "in-band-status";
+						sfp = <&lan_sfp0_a>;
+					};
+
+					lan6_a: port@6 {
+						reg = <6>;
+						label = "lan6";
+						phy-mode = "sgmii";
+						managed = "in-band-status";
+						phys = <&lan9645x_serdes_a 6 LAN9645X_SERDES6G(1)>;
+						sfp = <&lan_sfp1_a>;
+					};
+
+					lan7_a: port@7 {
+						reg = <7>;
+						label = "lan7";
+						phy-mode = "rgmii-id";
+						status = "okay";
+						ethernet = <&port2>;
+						fixed-link {
+							speed = <1000>;
+							full-duplex;
+							pause;
+						};
+					};
+
+					lan8_a: port@8 {
+						reg = <8>;
+						label = "lan8";
+						phy-handle = <&rgmii1_a>;
+						phy-mode = "rgmii-id";
+						status = "disabled";
+					};
+				};
+			};
+
+			gpio_lan9645x_a: pinctrl@4028 {
+				compatible = "microchip,lan9645x-pinctrl";
+				reg = <0>;
+				reg-names = "gcb_gpio";
+				gpio-controller;
+				#gpio-cells = <2>;
+				interrupts-extended = <&lan9645x_irq_a 18>;
+				interrupt-controller;
+				#interrupt-cells = <2>;
+				pinctrl-names = "default";
+				pinctrl-0 = <&irq_pins_a>;
+				gpio-ranges = <&gpio_lan9645x_a 0 0 51>;
+
+				irq_pins_a: irq-pins {
+					pins = "GPIO_33";
+					function = "irq0";
+				};
+
+				rgmii0_pins_a: rgmii0-pins {
+					pins = "GPIO_16","GPIO_17","GPIO_18","GPIO_19","GPIO_20",
+					       "GPIO_21","GPIO_22","GPIO_23","GPIO_24","GPIO_25",
+					       "GPIO_26","GPIO_27";
+					function = "rgmii";
+				};
+
+				lan9645x_i2c0_sda_pins_a: lan9645x-i2c0-sda-pins {
+					pins = "GPIO_30";
+					function = "i2c";
+				};
+
+				lan9645x_i2c0_scl0_pins_a: lan9645x-i2c0-scl0-pins {
+					pins = "GPIO_31";
+					function = "twi_scl_m";
+					output-high;
+				};
+
+				lan9645x_i2c0_scl1_pins_a: lan9645x-i2c0-scl1-pins {
+					pins = "GPIO_32";
+					function = "twi_scl_m";
+					output-high;
+				};
+
+				lan9645x_i2cmux_pins_a: lan9645x-i2cmux-pins {
+					pins = "GPIO_31","GPIO_32";
+					function = "gpio";
+					output-low;
+				};
+
+				lan9645x_leds_a: lan9645x-leds-pins {
+					pins = "GPIO_49", "GPIO_43", "GPIO_47", "GPIO_48", "GPIO_46", "GPIO_38", "GPIO_37", "GPIO_36";
+					function = "phy_led";
+				};
+
+				lan9645x_ptp1_pins_a: lan9645x-ptp1-pins {
+					pins = "GPIO_13";
+					function = "ptp1";
+				};
+
+				lan9645x_ptp2_pins_a: lan9645x-ptp2-pins {
+					pins = "GPIO_14";
+					function = "ptp2";
+				};
+			};
+
+			lan9645x_sgpio_a: gpio@40e0 {
+				compatible = "microchip,lan9645x-sgpio";
+				reg = <0>;
+				reg-names = "gcb_sio";
+				#address-cells = <1>;
+				#size-cells = <0>;
+				clocks = <&lan9645x_clock>;
+				status = "disabled";
+				microchip,sgpio-port-ranges = <5 6>;
+				bus-frequency = <1000000>;
+
+				sgpio_lan9645x_in_a: gpio@0 {
+					compatible = "microchip,sparx5-sgpio-bank";
+					reg = <0>;
+					gpio-controller;
+					#gpio-cells = <3>;
+					ngpios = <128>;
+				};
+
+				sgpio_lan9645x_out_a: gpio@1 {
+					compatible = "microchip,sparx5-sgpio-bank";
+					reg = <1>;
+					gpio-controller;
+					#gpio-cells = <3>;
+					ngpios = <128>;
+				};
+			};
+
+			lan9645x_serdes_a: serdes@b0000 {
+				compatible = "microchip,lan9645x-serdes";
+				reg = <0>, <0>;
+				reg-names = "hsio", "chip_top";
+				#phy-cells = <2>;
+				status = "okay";
+			};
+		};
+
+		lan9645x_soc_b: soc@1 {
+			compatible = "microchip,lan9645x-spi";
+			spi-max-frequency = <25000000>;
+			reg = <1>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			lan9645x_i2c0_b: i2c@4c0000 {
+				reg = <0>;
+				reg-names = "i2c";
+				compatible = "mchp,lan9645x-i2c";
+				pinctrl-0 = <&lan9645x_i2c0_sda_pins_b>;
+				pinctrl-names = "default";
+				#address-cells = <1>;
+				#size-cells = <0>;
+				interrupt-parent = <&lan9645x_irq_b>;
+				interrupts-extended = <&lan9645x_irq_b 9>;
+				i2c-sda-hold-time-ns = <300>;
+				clock-frequency = <100000>;
+				clocks = <&lan9645x_clock>;
+			};
+
+			i2cmux_b {
+				compatible = "i2c-mux-pinctrl";
+				#address-cells = <1>;
+				#size-cells = <0>;
+				i2c-parent = <&lan9645x_i2c0_b>;
+				pinctrl-names = "i2c_sfp0", "i2c_sfp1", "idle";
+				pinctrl-0 = <&lan9645x_i2c0_scl0_pins_b>;
+				pinctrl-1 = <&lan9645x_i2c0_scl1_pins_b>;
+				pinctrl-2 = <&lan9645x_i2cmux_pins_b>;
+
+				i2c_sfp0_b: i2c@0 {
+					reg = <0>;
+					#address-cells = <1>;
+					#size-cells = <0>;
+				};
+
+				i2c_sfp1_b: i2c@1 {
+					reg = <1>;
+					#address-cells = <1>;
+					#size-cells = <0>;
+				};
+			};
+
+			lan_sfp0_b: sfp0 {
+				compatible = "sff,sfp";
+				i2c-bus = <&i2c_sfp0_b>;
+				tx-disable-gpios   = <&gpio_lan9645x_b 11 GPIO_ACTIVE_HIGH>;
+				mod-def0-gpios     = <&gpio_lan9645x_b 29 GPIO_ACTIVE_LOW>;
+				los-gpios          = <&gpio_lan9645x_b 42 GPIO_ACTIVE_HIGH>;
+				rate-select0-gpios = <&gpio_lan9645x_b 39 GPIO_ACTIVE_HIGH>;
+			};
+
+			lan_sfp1_b: sfp1 {
+				compatible = "sff,sfp";
+				i2c-bus = <&i2c_sfp1_b>;
+				tx-disable-gpios   = <&gpio_lan9645x_b 44 GPIO_ACTIVE_HIGH>;
+				mod-def0-gpios     = <&gpio_lan9645x_b 12 GPIO_ACTIVE_LOW>;
+				los-gpios          = <&gpio_lan9645x_b 8 GPIO_ACTIVE_HIGH>;
+				rate-select0-gpios = <&gpio_lan9645x_b 45 GPIO_ACTIVE_LOW>;
+			};
+
+			mdio@4098 { // miim0
+				reg = <0x4098>;
+				reg-names = "gcb_miim0";
+				compatible = "microchip,lan966x-miim";
+				#address-cells = <1>;
+				#size-cells = <0>;
+				pinctrl-names = "default";
+				pinctrl-0 = <&rgmii0_pins_b>;
+
+				rgmii0_b: ethernet-phy@0 {
+					reg = <0>;
+					status = "disabled";
+				};
+
+				rgmii1_b: ethernet-phy@1 {
+					reg = <1>;
+					status = "disabled";
+				};
+			};
+
+			mdio@40bc { // miim1
+				reg = <0x40bc>, <0>;
+				reg-names = "gcb_miim1", "phy";
+				compatible = "microchip,lan966x-miim";
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				cuphy0_b: ethernet-phy@1 {
+					reg = <0x1>;
+					interrupts-extended = <&lan9645x_irq_b 12>;
+				};
+
+				cuphy1_b: ethernet-phy@2 {
+					reg = <0x2>;
+					interrupts-extended = <&lan9645x_irq_b 13>;
+				};
+
+				cuphy2_b: ethernet-phy@3 {
+					reg = <0x3>;
+					interrupts-extended = <&lan9645x_irq_b 14>;
+				};
+
+				cuphy3_b: ethernet-phy@4 {
+					reg = <0x4>;
+					interrupts-extended = <&lan9645x_irq_b 15>;
+				};
+
+				cuphy4_b: ethernet-phy@5 {
+					reg = <0x5>;
+					status = "disabled";
+					interrupts-extended = <&lan9645x_irq_b 16>;
+				};
+			};
+
+			lan9645x_irq_b: interrupt-controller@52001c {
+				compatible = "microchip,lan9645x-oic";
+				reg = <0>;
+				reg-names = "cpu_intr";
+				microchip,dst_target = <2>;
+				interrupt-controller;
+				#interrupt-cells = <1>;
+				interrupt-parent = <&gpio>;
+				interrupts-extended = <&gpio 24 IRQ_TYPE_LEVEL_LOW>;
+				interrupt-names = "external-irq";
+			};
+
+			lan9645x_b: ethernet-switch@1 {
+				compatible = "microchip,lan9645x-switch";
+				reg = <0>;
+				dsa,member = <1 0>;
+				interrupts-extended = <&lan9645x_irq_b 27>, <&lan9645x_irq_b 26>, <&lan9645x_irq_b 17>;
+				interrupt-names = "lan9645x-ptp", "lan9645x-ptp-ext", "lan9645x-ana";
+				pinctrl-0 = <&lan9645x_leds_b>, <&lan9645x_ptp1_pins_b>, <&lan9645x_ptp2_pins_b>;
+				pinctrl-names = "default";
+				microchip,shadow-ports = <4 8>;
+				ethernet-ports {
+					#address-cells = <1>;
+					#size-cells = <0>;
+
+					lan0_b: port@0 {
+						reg = <0>;
+						label = "lan0b";
+						phy-mode = "gmii";
+						phy-handle = <&cuphy0_b>;
+					};
+
+					lan1_b: port@1 {
+						reg = <1>;
+						label = "lan1b";
+						phy-mode = "gmii";
+						phy-handle = <&cuphy1_b>;
+						microchip,led-drive-mode = <1 3>;
+					};
+
+					lan2_b: port@2 {
+						reg = <2>;
+						label = "lan2b";
+						phy-mode = "gmii";
+						phy-handle = <&cuphy2_b>;
+					};
+
+					lan3_b: port@3 {
+						reg = <3>;
+						label = "lan3b";
+						phy-mode = "gmii";
+						phy-handle = <&cuphy3_b>;
+					};
+
+					lan4_b: port@4 {
+						reg = <4>;
+						label = "lan4b";
+						status = "disabled";
+						phy-mode = "gmii";
+						phy-handle = <&cuphy4_b>;
+					};
+
+					lan5_b: port@5 {
+						reg = <5>;
+						label = "lan5b";
+						phys = <&lan9645x_serdes_b 5 LAN9645X_SERDES6G(0)>;
+						phy-mode = "sgmii";
+						managed = "in-band-status";
+						sfp = <&lan_sfp0_b>;
+					};
+
+					lan6_b: port@6 {
+						reg = <6>;
+						label = "lan6b";
+						phy-mode = "sgmii";
+						managed = "in-band-status";
+						phys = <&lan9645x_serdes_b 6 LAN9645X_SERDES6G(1)>;
+						sfp = <&lan_sfp1_b>;
+					};
+
+					lan7_b: port@7 {
+						reg = <7>;
+						label = "lan7b";
+						phy-mode = "rgmii-id";
+						status = "okay";
+						ethernet = <&port3>;
+						fixed-link {
+							speed = <1000>;
+							full-duplex;
+							pause;
+						};
+					};
+
+					lan8_b: port@8 {
+						reg = <8>;
+						label = "lan8b";
+						phy-handle = <&rgmii1_b>;
+						phy-mode = "rgmii-id";
+						status = "disabled";
+					};
+				};
+			};
+
+			gpio_lan9645x_b: pinctrl@4028 {
+				compatible = "microchip,lan9645x-pinctrl";
+				reg = <0>;
+				reg-names = "gcb_gpio";
+				gpio-controller;
+				#gpio-cells = <2>;
+				interrupts-extended = <&lan9645x_irq_b 18>;
+				interrupt-controller;
+				#interrupt-cells = <2>;
+				pinctrl-names = "default";
+				pinctrl-0 = <&irq_pins_b>;
+				gpio-ranges = <&gpio_lan9645x_b 0 0 51>;
+
+				irq_pins_b: irq-pins {
+					pins = "GPIO_33";
+					function = "irq0";
+				};
+
+				rgmii0_pins_b: rgmii0-pins {
+					pins = "GPIO_16","GPIO_17","GPIO_18","GPIO_19","GPIO_20",
+					       "GPIO_21","GPIO_22","GPIO_23","GPIO_24","GPIO_25",
+					       "GPIO_26","GPIO_27";
+					function = "rgmii";
+				};
+
+				lan9645x_i2c0_sda_pins_b: lan9645x-i2c0-sda-pins {
+					pins = "GPIO_30";
+					function = "i2c";
+				};
+
+				lan9645x_i2c0_scl0_pins_b: lan9645x-i2c0-scl0-pins {
+					pins = "GPIO_31";
+					function = "twi_scl_m";
+					output-high;
+				};
+
+				lan9645x_i2c0_scl1_pins_b: lan9645x-i2c0-scl1-pins {
+					pins = "GPIO_32";
+					function = "twi_scl_m";
+					output-high;
+				};
+
+				lan9645x_i2cmux_pins_b: lan9645x-i2cmux-pins {
+					pins = "GPIO_31","GPIO_32";
+					function = "gpio";
+					output-low;
+				};
+
+				lan9645x_leds_b: lan9645x-leds-pins {
+					pins = "GPIO_49", "GPIO_43", "GPIO_47", "GPIO_48", "GPIO_46", "GPIO_38", "GPIO_37", "GPIO_36";
+					function = "phy_led";
+				};
+
+				lan9645x_ptp1_pins_b: lan9645x-ptp1-pins {
+					pins = "GPIO_13";
+					function = "ptp1";
+				};
+
+				lan9645x_ptp2_pins_b: lan9645x-ptp2-pins {
+					pins = "GPIO_14";
+					function = "ptp2";
+				};
+			};
+
+			lan9645x_sgpio_b: gpio@40e0 {
+				compatible = "microchip,lan9645x-sgpio";
+				reg = <0>;
+				reg-names = "gcb_sio";
+				#address-cells = <1>;
+				#size-cells = <0>;
+				clocks = <&lan9645x_clock>;
+				status = "disabled";
+				microchip,sgpio-port-ranges = <5 6>;
+				bus-frequency = <1000000>;
+
+				sgpio_lan9645x_in_b: gpio@0 {
+					compatible = "microchip,sparx5-sgpio-bank";
+					reg = <0>;
+					gpio-controller;
+					#gpio-cells = <3>;
+					ngpios = <128>;
+				};
+
+				sgpio_lan9645x_out_b: gpio@1 {
+					compatible = "microchip,sparx5-sgpio-bank";
+					reg = <1>;
+					gpio-controller;
+					#gpio-cells = <3>;
+					ngpios = <128>;
+				};
+			};
+
+			lan9645x_serdes_b: serdes@b0000 {
+				compatible = "microchip,lan9645x-serdes";
+				reg = <0>, <0>;
+				reg-names = "hsio", "chip_top";
+				#phy-cells = <2>;
+				status = "okay";
+			};
+		};
+	};
+};
+
+&i2c0 {
+	eeprom@54 {
+		compatible = "atmel,24c01";
+		reg = <0x54>;
+		status = "okay";
+	};
+
+	eeprom@55 {
+		compatible = "atmel,24c01";
+		reg = <0x55>;
+		status = "okay";
+	};
+
+	/* UCS2113 at 0x57 */
+};
+
+&qspi0 {
+	status = "okay";
+
+	spi-flash@0 {
+		compatible = "jedec,spi-nor";
+		reg = <0>;
+		spi-max-frequency = <20000000>;
+		#address-cells = <1>;
+		#size-cells = <1>;
+		spi-tx-bus-width = <4>;
+		spi-rx-bus-width = <4>;
+		m25p,fast-read;
+	};
+};
+
+&sdmmc0 {
+	bus-width = <8>;
+	cap-mmc-highspeed;
+	cap-mmc-hw-reset;
+	non-removable;
+	pinctrl-0 = <&emmc_sd_pins>, <&emmc_pins>;
+	pinctrl-names = "default";
+	no-1-8-v;
+	mmc-ddr-3_3v;
+	tx-phase = <0>; /* 180 degrees phase shift */
+	status = "okay";
+};
+
+&sgpio {
+	pinctrl-0 = <&sgpio_a_pins>;
+	pinctrl-names = "default";
+	microchip,sgpio-port-ranges = <0 3>;
+	status = "okay";
+
+	gpio@0 {
+		ngpios = <64>;
+	};
+	gpio@1 {
+		ngpios = <64>;
+	};
+};
+
+&usb {
+	dr_mode = "host";
+	pinctrl-0 = <&usb_host_a_pins>;
+	pinctrl-names = "default";
+	status = "okay";
+};
+
+&mdio0 {
+	pinctrl-0 = <&miim_a_pins>;
+	pinctrl-names = "default";
+	status = "disabled";
+};
+
+&mdio1 {
+	status = "okay";
+};
+
+&phy0 {
+	status = "okay";
+};
+
+&phy1 {
+	status = "okay";
+};
+
+&port0 {
+	phy-handle = <&phy0>;
+	phy-mode = "gmii";
+	phys = <&serdes 0 CU(0)>;
+	status = "okay";
+};
+
+&port1 {
+	phy-handle = <&phy1>;
+	phy-mode = "gmii";
+	phys = <&serdes 1 CU(1)>;
+	status = "okay";
+};
+
+&port2 {
+	reg = <2>;
+	status = "okay";
+	phy-mode = "rgmii";
+	phys = <&serdes 2 RGMII(0)>;
+
+	fixed-link {
+		speed = <1000>;
+		full-duplex;
+		pause;
+	};
+};
+
+&port3 {
+	reg = <3>;
+	status = "okay";
+	phy-mode = "rgmii";
+	phys = <&serdes 3 RGMII(1)>;
+
+	fixed-link {
+		speed = <1000>;
+		full-duplex;
+		pause;
+	};
+};
+
+&serdes {
+	status = "okay";
+};
+
+&switch {
+	status = "okay";
+};
+
+#define lan0 lan0_a
+#define lan1 lan1_a
+#define lan2 lan2_a
+#define lan3 lan3_a
+#include "lan9645x-port-delay-evb.dtsi"
+#undef lan0
+#undef lan1
+#undef lan2
+#undef lan3
