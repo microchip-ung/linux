@@ -138,21 +138,31 @@ static void lan9645x_free_irqs(struct lan9645x *lan9645x)
 static int lan9645x_request_irqs(struct lan9645x *lan9645x)
 {
 	struct device *dev = lan9645x->dev;
+	const char *name;
 	int err;
 
 	if (lan9645x->ptp) {
+		name = devm_kasprintf(dev, GFP_KERNEL, "lan9645x-%s-ptp",
+				      dev_name(dev->parent));
+		if (!name)
+			return -ENOMEM;
 		err = request_threaded_irq(lan9645x->ptp_irq, NULL,
 					   lan9645x_ptp_irq_handler,
-					   IRQF_ONESHOT, "lan9645x ptp irq",
-					   lan9645x);
+					   IRQF_ONESHOT, name, lan9645x);
 		if (err)
 			return dev_err_probe(dev, err, "Unable to use ptp irq");
 
 		if (lan9645x->ptp_ext_irq > 0) {
+			name = devm_kasprintf(dev, GFP_KERNEL,
+					      "lan9645x-%s-ptp-ext",
+					      dev_name(dev->parent));
+			if (!name) {
+				err = -ENOMEM;
+				goto err_free_ptp;
+			}
 			err = request_threaded_irq(lan9645x->ptp_ext_irq, NULL,
 						   lan9645x_ptp_ext_irq_handler,
-						   IRQF_ONESHOT,
-						   "lan9645x ptp-ext irq",
+						   IRQF_ONESHOT, name,
 						   lan9645x);
 			if (err) {
 				dev_err_probe(dev, err,
@@ -163,10 +173,15 @@ static int lan9645x_request_irqs(struct lan9645x *lan9645x)
 	}
 
 	if (lan9645x->ana_irq > 0) {
+		name = devm_kasprintf(dev, GFP_KERNEL, "lan9645x-%s-ana",
+				      dev_name(dev->parent));
+		if (!name) {
+			err = -ENOMEM;
+			goto err_free_ptp_ext;
+		}
 		err = request_threaded_irq(lan9645x->ana_irq, NULL,
 					   lan9645x_ana_irq_handler,
-					   IRQF_ONESHOT, "lan9645x ana irq",
-					   lan9645x);
+					   IRQF_ONESHOT, name, lan9645x);
 		if (err) {
 			dev_err_probe(dev, err, "Unable to use ana irq");
 			goto err_free_ptp_ext;
@@ -557,6 +572,7 @@ static int lan9645x_setup(struct dsa_switch *ds)
 	struct lan9645x *lan9645x = ds->priv;
 	struct device *dev = lan9645x->dev;
 	u32 all_phys_ports, all_ports;
+	const char *dbg_name;
 	struct dsa_port *dp;
 	int err = 0;
 
@@ -566,7 +582,11 @@ static int lan9645x_setup(struct dsa_switch *ds)
 
 	lan9645x_reset_switch(lan9645x);
 
-	lan9645x->debugfs_root = debugfs_create_dir("lan9645x_sw", NULL);
+	dbg_name = devm_kasprintf(dev, GFP_KERNEL, "lan9645x_sw-%s",
+				  dev_name(dev->parent));
+	if (!dbg_name)
+		return -ENOMEM;
+	lan9645x->debugfs_root = debugfs_create_dir(dbg_name, NULL);
 
 	lan9645x->ports = devm_kcalloc(lan9645x->dev, lan9645x->num_phys_ports,
 				       sizeof(struct lan9645x_port *),
