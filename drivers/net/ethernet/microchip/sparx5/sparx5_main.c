@@ -1227,18 +1227,10 @@ static int mchp_sparx5_probe(struct platform_device *pdev)
 		goto cleanup_qos;
 	}
 
-	err = sparx5_netlink_fp_init();
-	if (err)
-		goto cleanup_qos;
-
-	err = sparx5_netlink_qos_init(sparx5);
-	if (err)
-		goto cleanup_netlink_fp;
-
 	err = sparx5_ptp_init(sparx5);
 	if (err) {
 		dev_err(sparx5->dev, "Failed to initialize PTP\n");
-		goto cleanup_netlink;
+		goto cleanup_qos;
 	}
 
 	err = sparx5_afi_init(sparx5);
@@ -1271,19 +1263,16 @@ static int mchp_sparx5_probe(struct platform_device *pdev)
 			dev_err(sparx5->dev, "Failed to initialize FRER\n");
 			goto cleanup_vcap;
 		}
-
-		err = sparx5_netlink_frer_init(sparx5);
-		if (err) {
-			dev_err(sparx5->dev,
-				"Failed to initialize FRER netlink\n");
-			goto cleanup_frer;
-		}
 	}
+
+	err = sparx5_netlink_qos_init(sparx5);
+	if (err)
+		goto cleanup_vcap;
 
 	err = sparx5_stats_init(sparx5);
 	if (err) {
 		dev_err(sparx5->dev, "Failed to initialize stats\n");
-		goto cleanup_frer;
+		goto cleanup_netlink;
 	}
 
 	err = sparx5_rr_router_init(sparx5);
@@ -1327,8 +1316,8 @@ cleanup_router:
 	sparx5_rr_router_deinit(sparx5);
 cleanup_stats:
 	sparx5_stats_deinit(sparx5);
-cleanup_frer:
-	sparx5_netlink_frer_uninit(sparx5);
+cleanup_netlink:
+	sparx5_netlink_qos_uninit(sparx5);
 cleanup_vcap:
 	sparx5_vcap_destroy(sparx5);
 cleanup_mrp:
@@ -1339,10 +1328,6 @@ cleanup_afi:
 	sparx5_afi_deinit(sparx5);
 cleanup_ptp:
 	sparx5_ptp_deinit(sparx5);
-cleanup_netlink:
-	sparx5_netlink_qos_uninit();
-cleanup_netlink_fp:
-	sparx5_netlink_fp_uninit();
 cleanup_qos:
 	sparx5_fp_deinit(sparx5);
 cleanup_ports:
@@ -1358,9 +1343,6 @@ static void mchp_sparx5_remove(struct platform_device *pdev)
 {
 	struct sparx5 *sparx5 = platform_get_drvdata(pdev);
 	const struct sparx5_ops *ops = sparx5->data->ops;
-
-	if (sparx5_has_feature(sparx5, SPX5_FEATURE_FRER))
-		sparx5_netlink_frer_uninit(sparx5);
 
 	debugfs_remove_recursive(sparx5->debugfs_root);
 	if (sparx5->xtr_irq) {
@@ -1384,8 +1366,7 @@ static void mchp_sparx5_remove(struct platform_device *pdev)
 		sparx5->oam_vop_irq = -ENXIO;
 	}
 
-	sparx5_netlink_qos_uninit();
-	sparx5_netlink_fp_uninit();
+	sparx5_netlink_qos_uninit(sparx5);
 	sparx5_unregister_netdevs(sparx5);
 	sparx5_watchdog_deinit(sparx5);
 	sparx5_unregister_notifier_blocks(sparx5);

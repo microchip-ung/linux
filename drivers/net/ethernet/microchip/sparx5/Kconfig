@@ -14,6 +14,7 @@ config SPARX5_SWITCH
 	select PAGE_POOL
 	select AFI
 	select MCHP_MRP
+	select MCHP_QOS_NL
 	help
 	  This driver supports the Sparx5 network switch device.
 
