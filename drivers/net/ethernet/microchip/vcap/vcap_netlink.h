@@ -13,6 +13,7 @@ int vcap_netlink_init(struct vcap_control *ctrl, struct net_device *ndev);
 void vcap_netlink_uninit(struct vcap_control *ctrl);
 int vcap_netlink_init_from_priv(void *priv,
 				struct net_device *(*to_ndev)(void * priv),
-				struct vcap_control *ctrl);
+				struct vcap_control *ctrl,
+				const char *name);
 
 #endif /* __VCAP_NETLINK_H__ */

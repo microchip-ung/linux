@@ -1232,7 +1232,8 @@ int lan9645x_vcap_init(struct lan9645x *lan9645x)
 	}
 
 	/* Start the netlink service with any available port */
-	err = vcap_netlink_init_from_priv(lan9645x, nl_to_ndev, ctrl);
+	err = vcap_netlink_init_from_priv(lan9645x, nl_to_ndev, ctrl,
+					  dev_name(lan9645x->dev->parent));
 	if (err < 0)
 		goto err_free;
 
