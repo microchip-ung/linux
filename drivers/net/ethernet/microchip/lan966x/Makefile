@@ -27,8 +27,8 @@ ccflags-y += -I$(srctree)/drivers/net/ethernet/microchip/afi
 ccflags-y += -I$(srctree)/drivers/net/ethernet/microchip/mrp
 ccflags-y += -I$(srctree)/drivers/net/ethernet/microchip/mact
 
-lan966x-switch-objs +=  lan966x_afi.o lan966x_qos.o lan966x_netlink_fp.o \
-			lan966x_netlink_frer.o lan966x_netlink_qos.o \
+lan966x-switch-objs +=  lan966x_afi.o lan966x_qos.o \
+			lan966x_netlink_qos.o \
 			lan966x_mrp.o lan966x_vcap_utils.o lan966x_cfm.o \
 			lan966x_netlink_pmac.o lan966x_pmac.o
 

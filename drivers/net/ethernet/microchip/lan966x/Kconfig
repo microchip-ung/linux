@@ -12,6 +12,7 @@ config LAN966X_SWITCH
 	select AFI
 	select MCHP_MRP
 	select MCHP_MACT_DEBUGFS if DEBUG_FS
+	select MCHP_QOS_NL
 	help
 	  This driver supports the Lan966x network switch device.
 
