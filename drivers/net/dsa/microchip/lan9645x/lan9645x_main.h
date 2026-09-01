@@ -1053,6 +1053,10 @@ void lan9645x_migrate_lag_fdb(struct lan9645x *lan9645x,
 			      int new_lag_id);
 int lan9645x_mac_bc_flood_add(struct lan9645x *lan9645x, u16 vid);
 int lan9645x_mac_bc_flood_del(struct lan9645x *lan9645x, u16 vid);
+int lan9645x_mact_learn_cpu_copy(struct lan9645x *lan9645x, int port,
+				 const unsigned char *addr, u16 vid,
+				 enum macaccess_entry_type type, bool cpu_copy);
+int lan9645x_mac_wait_for_completion(struct lan9645x *lan9645x, u32 *maca);
 
 /* VLAN lan9645x_vlan.c */
 int lan9645x_vlan_init(struct lan9645x *lan9645x);
