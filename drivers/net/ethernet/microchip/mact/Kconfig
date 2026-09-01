@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Microchip MAC table debugfs configuration
+#
+
+if NET_VENDOR_MICROCHIP
+
+config MCHP_MACT_DEBUGFS
+	bool "MAC table debugfs library"
+	depends on DEBUG_FS
+	help
+	  Provides raw MAC table access over debugfs for multiple Microchip
+	  switchcores.
+
+	  The MAC table is reached through a single shared register window and
+	  the table walk is stateful, so userspace tools that poke those
+	  registers directly corrupt both their own scan and any driver command
+	  in flight. This library takes the register sequences from the driver,
+	  which runs them under the same lock as its own learn, forget and dump
+	  paths.
+
+	  Under the caller supplied debugfs directory, a file is created for
+	  each operation the driver supplies:
+
+	    mact/table  read: every valid entry, one per line
+	    mact/cmd    write: learn / forget, read: the accepted syntax
+
+	  A driver that already exposes its own table dump can supply only the
+	  command operations, and gets only the cmd file.
+
+	  The table dump decodes only the MAC address and the entry key. The
+	  per-entry attribute words are printed verbatim as hex, since their
+	  layout is switchcore specific and the kernel already has APIs for the
+	  abstracted view of the table.
+
+endif # NET_VENDOR_MICROCHIP
