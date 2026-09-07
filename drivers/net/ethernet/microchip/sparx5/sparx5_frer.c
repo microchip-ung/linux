@@ -8,6 +8,46 @@
 #include "sparx5_main.h"
 #include "../mchp_ui_qos.h"
 
+#define SPX5_FRER_ISDX_CNT 4096
+static struct mchp_iflow_cfg sparx5_frer_iflow_cfg[SPX5_FRER_ISDX_CNT];
+
+/* Enable the FRER sequence number generator for this ISDX. */
+static void sparx5_frer_gen_update(struct sparx5 *sparx5, u16 isdx, bool reset)
+{
+	bool gen = sparx5_frer_iflow_cfg[isdx].frer.generation;
+
+	spx5_wr(ANA_AC_FRER_GEN_RESET_SET(reset) |
+		ANA_AC_FRER_GEN_ENABLE_SET(gen),
+		sparx5, ANA_AC_FRER_GEN(isdx));
+}
+
+int sparx5_frer_iflow_cfg_get(struct sparx5 *sparx5, u16 id,
+			      struct mchp_iflow_cfg *cfg)
+{
+	if (id >= regs->gcnt[GC_ANA_AC_FRER_GEN])
+		return -EINVAL;
+
+	*cfg = sparx5_frer_iflow_cfg[id];
+
+	return 0;
+}
+
+int sparx5_frer_iflow_cfg_set(struct sparx5 *sparx5, u16 id,
+			      const struct mchp_iflow_cfg *cfg)
+{
+	bool was_gen;
+
+	if (id >= regs->gcnt[GC_ANA_AC_FRER_GEN])
+		return -EINVAL;
+
+	was_gen = sparx5_frer_iflow_cfg[id].frer.generation;
+
+	sparx5_frer_iflow_cfg[id] = *cfg;
+	sparx5_frer_gen_update(sparx5, id, was_gen != cfg->frer.generation);
+
+	return 0;
+}
+
 int sparx5_frer_vlan_cfg_set(struct sparx5 *sparx5, u16 vid,
 			     const struct mchp_frer_vlan_cfg *cfg)
 {

@@ -1073,6 +1073,11 @@ void sparx5_psfp_init(struct sparx5 *sparx5);
 
 /* sparx5_frer.c */
 int sparx5_frer_init(struct sparx5 *sparx5);
+int sparx5_frer_iflow_cfg_get(struct sparx5 *sparx5, u16 id,
+			      struct mchp_iflow_cfg *cfg);
+int sparx5_frer_iflow_cfg_set(struct sparx5 *sparx5, u16 id,
+			      const struct mchp_iflow_cfg *cfg);
+
 int sparx5_frer_vlan_cfg_set(struct sparx5 *sparx5, u16 vid,
 			     const struct mchp_frer_vlan_cfg *cfg);
 int sparx5_frer_vlan_cfg_get(struct sparx5 *sparx5, u16 vid,
