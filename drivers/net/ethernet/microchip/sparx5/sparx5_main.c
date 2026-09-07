@@ -241,42 +241,48 @@ static void sparx5_init_features(struct sparx5 *sparx5)
 	case SPX5_TARGET_CT_7552:
 	case SPX5_TARGET_CT_7556:
 	case SPX5_TARGET_CT_7558:
+		sparx5->features = (SPX5_FEATURE_PSFP | SPX5_FEATURE_PTP);
+		break;
 	case SPX5_TARGET_CT_7546TSN:
 	case SPX5_TARGET_CT_7549TSN:
 	case SPX5_TARGET_CT_7552TSN:
 	case SPX5_TARGET_CT_7556TSN:
 	case SPX5_TARGET_CT_7558TSN:
-		sparx5->features = (SPX5_FEATURE_PSFP | SPX5_FEATURE_PTP);
+		sparx5->features = (SPX5_FEATURE_PSFP | SPX5_FEATURE_PTP |
+				    SPX5_FEATURE_FRER);
 		break;
 	case SPX5_TARGET_CT_LAN9691VAO:
 		sparx5->features = (SPX5_FEATURE_PSFP | SPX5_FEATURE_PTP);
 		break;
 	case SPX5_TARGET_CT_LAN9694TSN:
-		sparx5->features = (SPX5_FEATURE_PSFP | SPX5_FEATURE_PTP);
+		sparx5->features = (SPX5_FEATURE_PSFP | SPX5_FEATURE_PTP |
+				    SPX5_FEATURE_FRER);
 		break;
 	case SPX5_TARGET_CT_LAN9694RED:
 		sparx5->features = (SPX5_FEATURE_PSFP | SPX5_FEATURE_PTP |
-				    SPX5_FEATURE_REDBOX);
+				    SPX5_FEATURE_REDBOX | SPX5_FEATURE_FRER);
 		break;
 	case SPX5_TARGET_CT_LAN9692VAO:
 		sparx5->features = (SPX5_FEATURE_PSFP | SPX5_FEATURE_PTP);
 		break;
 	case SPX5_TARGET_CT_LAN9696TSN:
-		sparx5->features = (SPX5_FEATURE_PSFP | SPX5_FEATURE_PTP);
+		sparx5->features = (SPX5_FEATURE_PSFP | SPX5_FEATURE_PTP |
+				    SPX5_FEATURE_FRER);
 		break;
 	case SPX5_TARGET_CT_LAN9696RED:
 		sparx5->features = (SPX5_FEATURE_PSFP | SPX5_FEATURE_PTP |
-				    SPX5_FEATURE_REDBOX);
+				    SPX5_FEATURE_REDBOX | SPX5_FEATURE_FRER);
 		break;
 	case SPX5_TARGET_CT_LAN9693VAO:
 		sparx5->features = (SPX5_FEATURE_PSFP | SPX5_FEATURE_PTP);
 		break;
 	case SPX5_TARGET_CT_LAN9698TSN:
-			sparx5->features = (SPX5_FEATURE_PSFP | SPX5_FEATURE_PTP);
+		sparx5->features = (SPX5_FEATURE_PSFP | SPX5_FEATURE_PTP |
+				    SPX5_FEATURE_FRER);
 		break;
 	case SPX5_TARGET_CT_LAN9698RED:
 		sparx5->features = (SPX5_FEATURE_PSFP | SPX5_FEATURE_PTP |
-				    SPX5_FEATURE_REDBOX);
+				    SPX5_FEATURE_REDBOX | SPX5_FEATURE_FRER);
 		break;
 	default:
 		break;
@@ -1250,6 +1256,14 @@ static int mchp_sparx5_probe(struct platform_device *pdev)
 	if (err) {
 		dev_err(sparx5->dev, "Failed to initialize VCAP\n");
 		goto cleanup_mrp;
+	}
+
+	if (sparx5_has_feature(sparx5, SPX5_FEATURE_FRER)) {
+		err = sparx5_frer_init(sparx5);
+		if (err) {
+			dev_err(sparx5->dev, "Failed to initialize FRER\n");
+			goto cleanup_vcap;
+		}
 	}
 
 	err = sparx5_stats_init(sparx5);

@@ -85,6 +85,7 @@ enum sparx5_feature {
 	SPX5_FEATURE_PSFP = BIT(0),
 	SPX5_FEATURE_PTP  = BIT(1),
 	SPX5_FEATURE_REDBOX = BIT(2),
+	SPX5_FEATURE_FRER = BIT(3),
 };
 
 #ifdef CONFIG_SPARX5_SWITCH_APPL
@@ -1069,6 +1070,9 @@ u32 sparx5_psfp_sf_get_sg(struct sparx5 *sparx5, u32 sfid);
 void sparx5_isdx_conf_set(struct sparx5 *sparx5, u32 isdx, u32 sfid, u32 fmid);
 
 void sparx5_psfp_init(struct sparx5 *sparx5);
+
+/* sparx5_frer.c */
+int sparx5_frer_init(struct sparx5 *sparx5);
 
 /* Needed for qos_debugfs */
 extern struct sparx5_pool_entry sparx5_psfp_sf_pool[SPX5_PSFP_SF_CNT];
