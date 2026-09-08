@@ -82,6 +82,7 @@
 #define VLAN_MAX			(VLAN_RSV_RANGE_START - 1)
 
 #define VLAN_N_VID 4096
+#define LAN9645X_MRP_VID_NONE		VLAN_N_VID
 
 /* 160KiB / 1.25Mbit */
 #define LAN9645X_BUFFER_MEMORY (160 * 1024)
@@ -170,11 +171,14 @@
 #define LAN9645X_VCAP_CID_ES0_L0 VCAP_CID_EGRESS_L0 /* ES0 lookup 0 */
 #define LAN9645X_VCAP_CID_ES0_MAX (VCAP_CID_EGRESS_L1 - 1) /* ES0 Max */
 
-/* Policer indexes */
-#define LAN9645X_POL_IX_PORT      0 /* 0-9    : 10 port policers */
-#define LAN9645X_POL_IX_QUEUE    10 /* 10-90  : 80 queue policers (10p * 8q) */
-#define LAN9645X_POL_IX_POOL     91 /* 91-344 : 263 PSFP and VCAP IS1/IS2 policers */
-#define LAN9645X_POL_IX_MAX      344
+/* Policer indexes. The device has 226 policers in three contiguous
+ * sections. VCAP IS1 and IS2 rules point into the pool with their
+ * POLICE_IDX action.
+ */
+#define LAN9645X_POL_IX_PORT      0 /* 0-9    : port n uses policer n */
+#define LAN9645X_POL_IX_QUEUE    10 /* 10-89  : port n prio m uses 10 + 8 * n + m */
+#define LAN9645X_POL_IX_POOL     90 /* 90-225 : 136 PSFP and VCAP IS1/IS2 policers */
+#define LAN9645X_POL_IX_MAX      225
 #define LAN9645X_NUM_POL_POOL   (LAN9645X_POL_IX_MAX + 1 - LAN9645X_POL_IX_POOL)
 
 #define LAN9645X_PHC_COUNT		3
@@ -269,6 +273,7 @@ struct lan9645x_bum_pol {
 struct lan9645x_bum_ctrl {
 	struct lan9645x *lan9645x;
 	int burst;
+	bool no_pol_dis;
 	struct lan9645x_bum_pol policers[LAN9645X_NUM_BUM_POL];
 	struct list_head debugfs_list;
 	/* Lock bum_ctrl and bum reg IO */
@@ -718,6 +723,8 @@ struct lan9645x_port {
 
 	struct mrp_port *mrp_port;
 	int mrp_is1_p_port_rule_id;
+	u16 mrp_test_vid;
+	u16 mrp_in_test_vid;
 
 	/* tc flower chain templates active on this port */
 	struct list_head tc_templates;
@@ -1036,6 +1043,7 @@ int lan9645x_mac_bc_flood_del(struct lan9645x *lan9645x, u16 vid);
 /* VLAN lan9645x_vlan.c */
 int lan9645x_vlan_init(struct lan9645x *lan9645x);
 u16 lan9645x_vlan_unaware_pvid(int bridge_num);
+u16 lan9645x_vlan_port_get_pvid(struct lan9645x_port *port);
 void lan9645x_vlan_port_apply(struct lan9645x_port *p);
 int lan9645x_vlan_port_add_vlan(struct lan9645x_port *p, u16 vid, bool pvid,
 				bool untagged,
@@ -1402,10 +1410,14 @@ int lan9645x_fp_ethtool_set_mm(struct lan9645x *lan9645x, int port,
 int lan9645x_bum_init(struct lan9645x *lan9645x);
 void lan9645x_bum_deinit(struct lan9645x *lan9645x);
 
-/* Manual frame injection lan9645x_manual_inj.c */
-netdev_tx_t lan9645x_inj_xmit(struct lan9645x_port *port,
-			      struct sk_buff *skb,
-			      __be32 ifh[LAN9645X_IFH_LEN_U32]);
+/* Manual frame injection lan9645x_manual_inj.c
+ *
+ * Returns 0 with the skb consumed, or a negative errno with the skb left for
+ * the caller to dispose of.
+ */
+int lan9645x_inj_xmit(struct lan9645x_port *port,
+		      struct sk_buff *skb,
+		      __be32 ifh[LAN9645X_IFH_LEN_U32]);
 
 /* Automatic Frame Injection, lan9645x_afi.c */
 int lan9645x_afi_init(struct lan9645x *lan9645x);
