@@ -30,6 +30,10 @@
  */
 #define NUM_PHYS_PORTS		9
 #define CPU_PORT		9
+
+/* The queue system covers the front ports and the first CPU port. */
+#define NUM_QSYS_PORTS		10
+
 #define NUM_PRIO_QUEUES		8
 #define LAN9645X_NUM_TC		8
 #define LAN9645X_TAS_NUM_GCL	900
@@ -86,6 +90,12 @@
 
 /* 160KiB / 1.25Mbit */
 #define LAN9645X_BUFFER_MEMORY (160 * 1024)
+
+/* Allocation unit of the queue system buffer memory */
+#define LAN9645X_BUFFER_CELL_SZ 64
+
+/* Number of frame references in the shared queue system */
+#define LAN9645X_NUM_FRAME_REFS 1280
 
 /* Port Group Identifiers (PGID) are port-masks applied to all frames.
  * The replicated registers are organized like so in HW:
@@ -445,6 +455,24 @@ enum lan9645x_hsr_type {
 	LAN9645X_PRP,
 };
 
+/* devlink shared buffers: the queue system tracks buffer memory and frame
+ * references independently, each with an ingress and an egress pool.
+ */
+enum lan9645x_sb {
+	LAN9645X_SB_BUF,
+	LAN9645X_SB_REF,
+	LAN9645X_SB_NUM,
+};
+
+/* One devlink-sb pool per QoS class per direction, ingress first. A pool's size
+ * is that class's share of the shared area, held in PRIO_SHR[class].
+ */
+enum lan9645x_sb_pool {
+	LAN9645X_SB_POOL_ING_BASE = 0,
+	LAN9645X_SB_POOL_EGR_BASE = LAN9645X_NUM_TC,
+	LAN9645X_SB_POOL_NUM = 2 * LAN9645X_NUM_TC,
+};
+
 struct lan9645x_hsr_prp_proxy_node {
 	struct list_head list;
 	unsigned char smac[ETH_ALEN];
@@ -786,7 +814,6 @@ static inline int lan9645x_speed_fc_enc(int speed)
 static inline u32 lan9645x_wm_enc(u32 value)
 {
 #define GWM_MULTIPLIER_BIT BIT(8)
-#define LAN9645X_BUFFER_CELL_SZ 64
 	value = DIV_ROUND_UP(value, LAN9645X_BUFFER_CELL_SZ);
 
 	if (value >= GWM_MULTIPLIER_BIT) {
@@ -995,6 +1022,41 @@ void lan9645x_npi_port_init(struct lan9645x *lan9645x,
 			    struct dsa_port *cpu_port);
 void lan9645x_npi_port_deinit(struct lan9645x *lan9645x, int port);
 void lan9645x_npi_cpuq_redirect(struct lan9645x *lan9645x, bool enable);
+
+/* lan9645x_devlink.c */
+int lan9645x_devlink_sb_register(struct lan9645x *lan9645x);
+void lan9645x_devlink_sb_unregister(struct lan9645x *lan9645x);
+int lan9645x_sb_pool_get(struct dsa_switch *ds, unsigned int sb_index,
+			 u16 pool_index,
+			 struct devlink_sb_pool_info *pool_info);
+int lan9645x_sb_pool_set(struct dsa_switch *ds, unsigned int sb_index,
+			 u16 pool_index, u32 size,
+			 enum devlink_sb_threshold_type threshold_type,
+			 struct netlink_ext_ack *extack);
+int lan9645x_sb_port_pool_get(struct dsa_switch *ds, int port,
+			      unsigned int sb_index, u16 pool_index,
+			      u32 *p_threshold);
+int lan9645x_sb_port_pool_set(struct dsa_switch *ds, int port,
+			      unsigned int sb_index, u16 pool_index,
+			      u32 threshold, struct netlink_ext_ack *extack);
+int lan9645x_sb_tc_pool_bind_get(struct dsa_switch *ds, int port,
+				 unsigned int sb_index, u16 tc_index,
+				 enum devlink_sb_pool_type pool_type,
+				 u16 *p_pool_index, u32 *p_threshold);
+int lan9645x_sb_tc_pool_bind_set(struct dsa_switch *ds, int port,
+				 unsigned int sb_index, u16 tc_index,
+				 enum devlink_sb_pool_type pool_type,
+				 u16 pool_index, u32 threshold,
+				 struct netlink_ext_ack *extack);
+int lan9645x_sb_occ_snapshot(struct dsa_switch *ds, unsigned int sb_index);
+int lan9645x_sb_occ_max_clear(struct dsa_switch *ds, unsigned int sb_index);
+int lan9645x_sb_occ_port_pool_get(struct dsa_switch *ds, int port,
+				  unsigned int sb_index, u16 pool_index,
+				  u32 *p_cur, u32 *p_max);
+int lan9645x_sb_occ_tc_port_bind_get(struct dsa_switch *ds, int port,
+				     unsigned int sb_index, u16 tc_index,
+				     enum devlink_sb_pool_type pool_type,
+				     u32 *p_cur, u32 *p_max);
 
 /* lan9645x_phylink.c */
 void lan9645x_phylink_get_caps(struct lan9645x *lan9645x, int port,
