@@ -143,10 +143,11 @@ static int lan9645x_afi_frm_gone_wait(struct lan9645x *lan9645x, s32 frm_idx)
 /* Hijack a frame injected with AFI bit set in the IFH to setup a entry in the
  * afi frame table.
  */
-static bool lan9645x_afi_frm_hijack(struct lan9645x *lan9645x, s32 frm_idx)
+static int lan9645x_afi_frm_hijack(struct lan9645x *lan9645x, s32 frm_idx)
 {
 	struct afi_frm *frm = &lan9645x->afi_ctrl->frm_tbl[frm_idx];
-	u32 frm_info, ret, val;
+	u32 frm_info, val;
+	int ret;
 
 	ret = lan9645x_rd_poll_timeout(lan9645x, AFI_NEW_FRM_CTRL, val,
 				       AFI_NEW_FRM_CTRL_VLD_GET(val) == 1);
