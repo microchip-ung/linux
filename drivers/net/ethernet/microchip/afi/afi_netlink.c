@@ -151,8 +151,12 @@ static int afi_genl_fast_start(struct sk_buff *skb, struct genl_info *info)
 	}
 
 	err = afi_fast_inj_frm_hijack(afi, fastid, &fcfg);
-	if (err)
+	if (err) {
+		if (err == -ETIMEDOUT)
+			NL_SET_ERR_MSG_MOD(info->extack,
+					   "AFI did not report receiving the injected frame");
 		goto out_free;
+	}
 
 	err = afi_fast_inj_start(afi, fastid, &scfg);
 	if (err)
