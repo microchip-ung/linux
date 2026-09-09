@@ -154,10 +154,24 @@
 #define RD_SLEEP_US 3
 #define RD_SLEEPTIMEOUT_US 100000
 
-#define lan9645x_rd_poll_timeout(_lan9645x, _reg_macro, _val, _cond)     \
-	regmap_read_poll_timeout(lan_rmap((_lan9645x), _reg_macro),	\
-				 lan_rel_addr(_reg_macro), (_val),	\
-				 (_cond), RD_SLEEP_US, RD_SLEEPTIMEOUT_US)
+#define lan9645x_rd_poll_us(_lan9645x, _reg_macro, _val, _cond, _sleep_us,	\
+			    _timeout_us)					\
+({										\
+	struct regmap *__map = lan_rmap((_lan9645x), _reg_macro);		\
+	u32 __addr = lan_rel_addr(_reg_macro);					\
+										\
+	regmap_read_poll_timeout(__map, __addr, (_val), (_cond),		\
+				 (_sleep_us), (_timeout_us));			\
+})
+
+#define lan9645x_rd_poll_timeout(_lan9645x, _reg_macro, _val, _cond)		\
+({										\
+	struct regmap *__map = lan_rmap((_lan9645x), _reg_macro);		\
+	u32 __addr = lan_rel_addr(_reg_macro);					\
+										\
+	regmap_read_poll_timeout(__map, __addr, (_val), (_cond),		\
+				 RD_SLEEP_US, RD_SLEEPTIMEOUT_US);		\
+})
 
 #define LAN9645X_VCAP_CID_IS1_L0 VCAP_CID_INGRESS_L0 /* IS1 lookup 0 */
 #define LAN9645X_VCAP_CID_IS1_L1 VCAP_CID_INGRESS_L1 /* IS1 lookup 1 */
