@@ -178,6 +178,27 @@ static void lan9645x_get_ref_rsrv(struct lan9645x *lan9645x, u32 *ref_rsrv_i,
 	}
 }
 
+static void lan9645x_get_prio_shr(struct lan9645x *lan9645x, u32 *buf_i,
+				  u32 *buf_e, u32 *ref_i, u32 *ref_e)
+{
+	int prio;
+
+	*buf_i = 0;
+	*buf_e = 0;
+	*ref_i = 0;
+	*ref_e = 0;
+
+	for (prio = 0; prio < LAN9645X_NUM_TC; prio++) {
+		*buf_i += lan9645x_wm_read(lan9645x, BUF_PRIO_SHR_I(prio));
+		*buf_e += lan9645x_wm_read(lan9645x, BUF_PRIO_SHR_E(prio));
+		*ref_i += lan9645x_wm_read(lan9645x, REF_PRIO_SHR_I(prio));
+		*ref_e += lan9645x_wm_read(lan9645x, REF_PRIO_SHR_E(prio));
+	}
+
+	*buf_i *= LAN9645X_BUFFER_CELL_SZ;
+	*buf_e *= LAN9645X_BUFFER_CELL_SZ;
+}
+
 /* Warn when the reservations for one side stop being simultaneously
  * honourable, without refusing the write.
  *
@@ -188,14 +209,37 @@ static void lan9645x_get_ref_rsrv(struct lan9645x *lan9645x, u32 *ref_rsrv_i,
  * the sum: nothing is pre-allocated, so an idle port's reservation is usable by
  * a busy one, and reservations totalling more than the pool are guarantees that
  * cannot all be met at once.
+ *
+ * The per class shares are counted separately and reported once. They are
+ * guarantees against the same pool, so they belong in this arithmetic, but the
+ * reset values are 58 to 72 kiB each against a 160 kB pool and the driver keeps
+ * them, so the condition holds from probe until someone sizes them. Warning on
+ * every write would be noise, and warning not at all would hide that a pool size
+ * is a promise the buffer cannot keep eight times over.
  */
 static void lan9645x_watermark_advise(struct lan9645x *lan9645x)
 {
+	u32 buf_shr_i, buf_shr_e, ref_shr_i, ref_shr_e;
 	u32 buf_rsrv_i, buf_rsrv_e;
 	u32 ref_rsrv_i, ref_rsrv_e;
 
 	lan9645x_get_buf_rsrv(lan9645x, &buf_rsrv_i, &buf_rsrv_e);
 	lan9645x_get_ref_rsrv(lan9645x, &ref_rsrv_i, &ref_rsrv_e);
+	lan9645x_get_prio_shr(lan9645x, &buf_shr_i, &buf_shr_e, &ref_shr_i,
+			      &ref_shr_e);
+
+	if (buf_rsrv_i + buf_shr_i > LAN9645X_BUFFER_MEMORY ||
+	    buf_rsrv_e + buf_shr_e > LAN9645X_BUFFER_MEMORY)
+		dev_warn_once(lan9645x->dev,
+			      "buffer reservations plus per class shares exceed the %u B pool: ingress %u + %u B, egress %u + %u B\n",
+			      LAN9645X_BUFFER_MEMORY, buf_rsrv_i, buf_shr_i,
+			      buf_rsrv_e, buf_shr_e);
+	if (ref_rsrv_i + ref_shr_i > LAN9645X_NUM_FRAME_REFS ||
+	    ref_rsrv_e + ref_shr_e > LAN9645X_NUM_FRAME_REFS)
+		dev_warn_once(lan9645x->dev,
+			      "frame reference reservations plus per class shares exceed the %u available: ingress %u + %u, egress %u + %u\n",
+			      LAN9645X_NUM_FRAME_REFS, ref_rsrv_i, ref_shr_i,
+			      ref_rsrv_e, ref_shr_e);
 
 	if (buf_rsrv_i > LAN9645X_BUFFER_MEMORY)
 		dev_warn(lan9645x->dev,
@@ -327,6 +371,9 @@ int lan9645x_sb_pool_get(struct dsa_switch *ds, unsigned int sb_index,
 
 /* Sizing a pool writes PRIO_SHR, the share of the shared area that frames of
  * that class may occupy.
+ *
+ * PRIO_SHR only means an allowance because lan9645x_watermark_init() sets
+ * RES_QOS_MODE, below.
  */
 int lan9645x_sb_pool_set(struct dsa_switch *ds, unsigned int sb_index,
 			 u16 pool_index, u32 size,
@@ -668,6 +715,7 @@ int lan9645x_sb_occ_tc_port_bind_get(struct dsa_switch *ds, int port,
 
 void lan9645x_watermark_init(struct lan9645x *lan9645x)
 {
+	u32 all_tcs = GENMASK(LAN9645X_NUM_TC - 1, 0);
 	int port, prio;
 
 	for (port = 0; port < NUM_QSYS_PORTS; port++) {
@@ -678,6 +726,9 @@ void lan9645x_watermark_init(struct lan9645x *lan9645x)
 					  BUF_Q_RSRV_DEFAULT_CELLS);
 		}
 	}
+
+	lan_wr(QSYS_RES_QOS_MODE_RES_QOS_RSRVD_SET(all_tcs),
+	       lan9645x, QSYS_RES_QOS_MODE);
 }
 
 int lan9645x_devlink_sb_register(struct lan9645x *lan9645x)
