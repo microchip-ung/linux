@@ -706,11 +706,8 @@ static int lan9645x_setup(struct dsa_switch *ds)
 		       lan9645x, ANA_CPU_FWD_BPDU_CFG(p));
 	}
 
-	/* Set source buffer size for each priority and each port to 1700 bytes */
-	for (int i = 0; i <= QSYS_Q_RSRV; ++i) {
-		lan_wr(1700 / 64, lan9645x, QSYS_RES_CFG(i));
-		lan_wr(1700 / 64, lan9645x, QSYS_RES_CFG(512 + i));
-	}
+	/* The queue system watermark defaults */
+	lan9645x_watermark_init(lan9645x);
 
 	/* The CPU will only use its reserved buffer in the shared queue system
 	 * and none of the shared buffer space, therefore we disable resource

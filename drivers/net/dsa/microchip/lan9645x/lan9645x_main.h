@@ -48,11 +48,6 @@
 /* 88-98 : Port schedular elements */
 #define LAN9645X_PSCHD_IDX(port) (88 + (port))
 
-/* Reserved amount for (SRC, PRIO) at index 8*SRC + PRIO
- * See QSYS:RES_CTRL[*]:RES_CFG description
- */
-#define QSYS_Q_RSRV			95
-
 #define LAN9645X_ISDX_MAX 128
 #define LAN9645X_ESDX_MAX 128
 #define LAN9645X_SFID_MAX 128
@@ -1024,6 +1019,7 @@ void lan9645x_npi_port_deinit(struct lan9645x *lan9645x, int port);
 void lan9645x_npi_cpuq_redirect(struct lan9645x *lan9645x, bool enable);
 
 /* lan9645x_devlink.c */
+void lan9645x_watermark_init(struct lan9645x *lan9645x);
 int lan9645x_devlink_sb_register(struct lan9645x *lan9645x);
 void lan9645x_devlink_sb_unregister(struct lan9645x *lan9645x);
 int lan9645x_sb_pool_get(struct dsa_switch *ds, unsigned int sb_index,

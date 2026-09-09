@@ -78,6 +78,9 @@
 #define REF_COL_SHR_I(dp) \
 	(REF_xxxx_I + xxx_COL_SHR_x + (1 - (dp)))
 
+/* The reservation the driver starts every (port, class) at, in cells */
+#define BUF_Q_RSRV_DEFAULT_CELLS	(1700 / LAN9645X_BUFFER_CELL_SZ)
+
 /* The largest watermark the encoding below can represent */
 #define LAN9645X_WM_MAX (16 * (BIT(8) - 1))
 
@@ -661,6 +664,20 @@ int lan9645x_sb_occ_tc_port_bind_get(struct dsa_switch *ds, int port,
 	*p_max *= lan9645x_sb_pool[sb_index].cell_size;
 
 	return 0;
+}
+
+void lan9645x_watermark_init(struct lan9645x *lan9645x)
+{
+	int port, prio;
+
+	for (port = 0; port < NUM_QSYS_PORTS; port++) {
+		for (prio = 0; prio < LAN9645X_NUM_TC; prio++) {
+			lan9645x_wm_write(lan9645x, BUF_Q_RSRV_I(port, prio),
+					  BUF_Q_RSRV_DEFAULT_CELLS);
+			lan9645x_wm_write(lan9645x, BUF_Q_RSRV_E(port, prio),
+					  BUF_Q_RSRV_DEFAULT_CELLS);
+		}
+	}
 }
 
 int lan9645x_devlink_sb_register(struct lan9645x *lan9645x)
