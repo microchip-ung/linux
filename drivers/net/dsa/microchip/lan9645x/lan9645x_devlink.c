@@ -81,6 +81,8 @@
 /* The reservation the driver starts every (port, class) at, in cells */
 #define BUF_Q_RSRV_DEFAULT_CELLS	(1700 / LAN9645X_BUFFER_CELL_SZ)
 
+#define BUF_PRIO_SHR_DEFAULT_CELLS(prio)	(256 + 16 * (prio))
+
 /* The largest watermark the encoding below can represent */
 #define LAN9645X_WM_MAX (16 * (BIT(8) - 1))
 
@@ -813,6 +815,13 @@ void lan9645x_watermark_init(struct lan9645x *lan9645x)
 			lan9645x_wm_write(lan9645x, BUF_Q_RSRV_E(port, prio),
 					  BUF_Q_RSRV_DEFAULT_CELLS);
 		}
+	}
+
+	for (prio = 0; prio < LAN9645X_NUM_TC; prio++) {
+		lan9645x_wm_write(lan9645x, BUF_PRIO_SHR_I(prio),
+				  BUF_PRIO_SHR_DEFAULT_CELLS(prio));
+		lan9645x_wm_write(lan9645x, BUF_PRIO_SHR_E(prio),
+				  BUF_PRIO_SHR_DEFAULT_CELLS(prio));
 	}
 
 	lan_wr(QSYS_RES_QOS_MODE_RES_QOS_RSRVD_SET(all_tcs),
