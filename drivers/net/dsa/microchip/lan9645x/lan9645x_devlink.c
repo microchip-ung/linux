@@ -84,6 +84,15 @@
 /* The largest watermark the encoding below can represent */
 #define LAN9645X_WM_MAX (16 * (BIT(8) - 1))
 
+/* Expose watermark index space as devlink regions.
+ *
+ * Reading RES_STAT clears MAXUSE, in hardware, for the entries read. That is
+ * the same property "devlink sb occupancy".
+ */
+#define LAN9645X_RES_ENTRIES		(4 * LAN9645X_RESOURCE_SZ)
+#define LAN9645X_RES_CFG_STRIDE		sizeof(u16)
+#define LAN9645X_RES_STAT_STRIDE	sizeof(u32)
+
 /* Watermark encode
  * Bit 8:   Unit; 0:1, 1:16
  * Bit 7-0: Value to be multiplied with unit
@@ -132,6 +141,85 @@ static void lan9645x_wm_status(struct lan9645x *lan9645x, int index, u32 *inuse,
 	*inuse = QSYS_RES_STAT_INUSE_GET(res_stat);
 	*maxuse = QSYS_RES_STAT_MAXUSE_GET(res_stat);
 }
+
+static int lan9645x_region_range(struct netlink_ext_ack *extack, u64 offset,
+				 u32 size, unsigned int stride,
+				 unsigned int *first, unsigned int *count)
+{
+	if ((offset | size) & (stride - 1)) {
+		NL_SET_ERR_MSG_FMT_MOD(
+			extack, "Offset and size must be %u aligned", stride);
+		return -EINVAL;
+	}
+	if (offset + size > (u64)LAN9645X_RES_ENTRIES * stride) {
+		NL_SET_ERR_MSG_MOD(extack, "Read past the end of the table");
+		return -EINVAL;
+	}
+
+	*first = (u32)offset / stride;
+	*count = size / stride;
+
+	return 0;
+}
+
+static int lan9645x_region_res_cfg_read(struct devlink *dl,
+					const struct devlink_region_ops *ops,
+					struct netlink_ext_ack *extack,
+					u64 offset, u32 size, u8 *data)
+{
+	struct lan9645x *lan9645x = dsa_devlink_to_ds(dl)->priv;
+	unsigned int i, first, count;
+	int err;
+
+	err = lan9645x_region_range(extack, offset, size,
+				    LAN9645X_RES_CFG_STRIDE, &first, &count);
+	if (err)
+		return err;
+
+	for (i = 0; i < count; i++) {
+		u32 wm = lan_rd(lan9645x, QSYS_RES_CFG(first + i));
+
+		put_unaligned_le16(QSYS_RES_CFG_WM_HIGH_GET(wm),
+				   data + i * LAN9645X_RES_CFG_STRIDE);
+	}
+
+	return 0;
+}
+
+static int lan9645x_region_res_stat_read(struct devlink *dl,
+					 const struct devlink_region_ops *ops,
+					 struct netlink_ext_ack *extack,
+					 u64 offset, u32 size, u8 *data)
+{
+	struct lan9645x *lan9645x = dsa_devlink_to_ds(dl)->priv;
+	unsigned int i, first, count;
+	int err;
+
+	err = lan9645x_region_range(extack, offset, size,
+				    LAN9645X_RES_STAT_STRIDE, &first, &count);
+	if (err)
+		return err;
+
+	for (i = 0; i < count; i++) {
+		u32 stat = lan_rd(lan9645x, QSYS_RES_STAT(first + i));
+
+		put_unaligned_le32(stat, data + i * LAN9645X_RES_STAT_STRIDE);
+	}
+
+	return 0;
+}
+
+static const struct devlink_region_ops lan9645x_region_res_cfg_ops = {
+	.name = "qsys_res_cfg",
+	.read = lan9645x_region_res_cfg_read,
+	.destructor = kfree,
+};
+
+static const struct devlink_region_ops lan9645x_region_res_stat_ops = {
+	.name = "qsys_res_stat",
+	.read = lan9645x_region_res_stat_read,
+	.destructor = kfree,
+};
 
 static void lan9645x_get_buf_rsrv(struct lan9645x *lan9645x, u32 *buf_rsrv_i,
 				  u32 *buf_rsrv_e)
@@ -752,12 +840,35 @@ int lan9645x_devlink_sb_register(struct lan9645x *lan9645x)
 		return err;
 	}
 
+	lan9645x->region_res_cfg =
+		dsa_devlink_region_create(lan9645x->ds,
+					  &lan9645x_region_res_cfg_ops, 0,
+					  LAN9645X_RES_ENTRIES *
+					  LAN9645X_RES_CFG_STRIDE);
+	lan9645x->region_res_stat =
+		dsa_devlink_region_create(lan9645x->ds,
+					  &lan9645x_region_res_stat_ops, 0,
+					  LAN9645X_RES_ENTRIES *
+					  LAN9645X_RES_STAT_STRIDE);
+	/* The shared buffers are the interface; the regions only make the same
+	 * table readable in bulk, so losing them is not worth failing probe over.
+	 */
+	if (IS_ERR(lan9645x->region_res_cfg) ||
+	    IS_ERR(lan9645x->region_res_stat))
+		dev_warn(lan9645x->dev,
+			 "no devlink regions for the watermark table\n");
+
 	return 0;
 }
 
 void lan9645x_devlink_sb_unregister(struct lan9645x *lan9645x)
 {
 	struct devlink *devlink = lan9645x->ds->devlink;
+
+	if (!IS_ERR_OR_NULL(lan9645x->region_res_stat))
+		dsa_devlink_region_destroy(lan9645x->region_res_stat);
+	if (!IS_ERR_OR_NULL(lan9645x->region_res_cfg))
+		dsa_devlink_region_destroy(lan9645x->region_res_cfg);
 
 	devlink_sb_unregister(devlink, LAN9645X_SB_REF);
 	devlink_sb_unregister(devlink, LAN9645X_SB_BUF);

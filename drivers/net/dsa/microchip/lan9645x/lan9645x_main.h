@@ -453,6 +453,9 @@ enum lan9645x_hsr_type {
 /* devlink shared buffers: the queue system tracks buffer memory and frame
  * references independently, each with an ingress and an egress pool.
  */
+/* The watermark table, readable in bulk through devlink regions. */
+struct devlink_region;
+
 enum lan9645x_sb {
 	LAN9645X_SB_BUF,
 	LAN9645X_SB_REF,
@@ -549,6 +552,8 @@ struct lan9645x {
 	/* NPI chip_port */
 	int npi;
 
+	struct devlink_region *region_res_cfg;
+	struct devlink_region *region_res_stat;
 	u8 num_phys_ports;
 	struct lan9645x_port **ports;
 
