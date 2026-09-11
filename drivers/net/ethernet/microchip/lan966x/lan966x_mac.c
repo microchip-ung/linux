@@ -209,6 +209,8 @@ void lan966x_mac_init(struct lan966x *lan966x)
 
 	spin_lock_init(&lan966x->mac_lock);
 	INIT_LIST_HEAD(&lan966x->mac_entries);
+
+	lan966x_mac_debugfs_init(lan966x);
 }
 
 static struct lan966x_mac_entry *lan966x_mac_alloc_entry(struct lan966x_port *port,

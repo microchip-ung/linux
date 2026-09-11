@@ -666,6 +666,11 @@ int lan966x_mac_learn_cpu_copy(struct lan966x *lan966x, int pgid,
 			       const unsigned char mac[ETH_ALEN],
 			       unsigned int vid,
 			       enum macaccess_entry_type type);
+#if defined(CONFIG_DEBUG_FS)
+void lan966x_mac_debugfs_init(struct lan966x *lan966x);
+#else
+static inline void lan966x_mac_debugfs_init(struct lan966x *lan966x) { }
+#endif
 irqreturn_t lan966x_mac_irq_handler(struct lan966x *lan966x);
 
 void lan966x_vlan_init(struct lan966x *lan966x);
