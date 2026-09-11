@@ -657,6 +657,15 @@ void lan966x_mac_lag_replace_port_entry(struct lan966x *lan966x,
 void lan966x_mac_lag_remove_port_entry(struct lan966x *lan966x,
 				       struct lan966x_port *src);
 void lan966x_mac_purge_entries(struct lan966x *lan966x);
+int lan966x_mac_wait_for_completion(struct lan966x *lan966x);
+void lan966x_mac_select(struct lan966x *lan966x,
+			const unsigned char mac[ETH_ALEN],
+			unsigned int vid);
+int lan966x_mac_learn_cpu_copy(struct lan966x *lan966x, int pgid,
+			       bool cpu_copy,
+			       const unsigned char mac[ETH_ALEN],
+			       unsigned int vid,
+			       enum macaccess_entry_type type);
 irqreturn_t lan966x_mac_irq_handler(struct lan966x *lan966x);
 
 void lan966x_vlan_init(struct lan966x *lan966x);
