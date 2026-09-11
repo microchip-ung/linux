@@ -1379,7 +1379,6 @@ int lan9645x_hsr_prp_interlink_add(struct lan9645x *lan9645x,
 				    lan9645x->vlans[VLAN_HSR_PRP].portmask |
 				    BIT(port_c));
 	lan9645x->mc_flood_mask |= BIT(port_c);
-	lan9645x->mrouter_mask |= BIT(port_c);
 	__lan9645x_pgid_mc_update(lan9645x);
 	lan9645x_update_fwd_mask(lan9645x, true);
 	mutex_unlock(&lan9645x->fwd_domain_lock);
@@ -1437,7 +1436,6 @@ int lan9645x_hsr_prp_interlink_del(struct lan9645x *lan9645x, int port,
 	mutex_lock(&lan9645x->fwd_domain_lock);
 	p->hsr = NULL;
 	lan9645x->mc_flood_mask &= ~BIT(port);
-	lan9645x->mrouter_mask &= ~BIT(port);
 	lan9645x_vlan_set_port_mask(lan9645x, VLAN_HSR_PRP,
 				    lan9645x->vlans[VLAN_HSR_PRP].portmask &
 				    ~BIT(port));
@@ -1634,7 +1632,6 @@ int lan9645x_hsr_prp_pair_add(struct lan9645x *lan9645x, struct lan9645x_port *l
 	lrea->hsr = hsr;
 	lreb->hsr = hsr;
 	lan9645x->mc_flood_mask |= port_ab_mask;
-	lan9645x->mrouter_mask |= port_ab_mask;
 	__lan9645x_pgid_mc_update(lan9645x);
 	lan9645x_update_fwd_mask(lan9645x, true);
 	mutex_unlock(&lan9645x->fwd_domain_lock);
@@ -1760,7 +1757,6 @@ int lan9645x_hsr_prp_pair_del(struct lan9645x *lan9645x, int port,
 	lrea->hsr = NULL;
 	lreb->hsr = NULL;
 	lan9645x->mc_flood_mask &= ~(BIT(lrea_port) | BIT(lreb_port));
-	lan9645x->mrouter_mask &= ~(BIT(lrea_port) | BIT(lreb_port));
 	__lan9645x_pgid_mc_update(lan9645x);
 	lan9645x_update_fwd_mask(lan9645x, false);
 	lan9645x_vlan_set_hostmode(lrea);
