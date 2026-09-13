@@ -982,6 +982,11 @@ int vcap_api_check(struct vcap_control *ctrl)
 		       __func__, __LINE__);
 		return -ENOENT;
 	}
+	if (!ctrl->ops->grow != !ctrl->ops->growable) {
+		pr_err("%s:%d: grow and growable must be set together\n",
+		       __func__, __LINE__);
+		return -ENOENT;
+	}
 	return 0;
 }
 
@@ -1934,15 +1939,26 @@ bool vcap_is_next_lookup(struct vcap_control *vctrl, int src_cid, int dst_cid)
 }
 EXPORT_SYMBOL_GPL(vcap_is_next_lookup);
 
-/* Check if there is room for a new rule */
+/* Check if there is room for a new rule, now or after growing the VCAP.
+ * Called with the vcap lock held.
+ */
 static int vcap_rule_space(struct vcap_admin *admin, int size)
 {
+	int avail = admin->last_used_addr - admin->first_valid_addr;
+
 	/* NOTE: this is an approximation, even if maximum rule size is
 	 * used, due to potential alignment padding.
 	 * See vcap_insert_rule for the work necessary to determine if rule fits
 	 * exactly.
 	 */
-	if (admin->last_used_addr - size < admin->first_valid_addr) {
+	if (size <= avail)
+		return 0;
+
+	/* The client may be able to give the VCAP more addresses. */
+	if (admin->vctrl->ops->growable)
+		avail += admin->vctrl->ops->growable(admin);
+
+	if (size > avail) {
 		pr_err("%s:%d: No room for rule size: %u, %u\n",
 		       __func__, __LINE__, size, admin->first_valid_addr);
 		return -ENOSPC;
@@ -2306,8 +2322,15 @@ int vcap_val_rule(struct vcap_rule *rule, u16 l3_proto)
 	/* Rule size is the maximum of the entry and action subword count */
 	ri->size = max(ri->keyset_sw, ri->actionset_sw);
 
-	/* Finally check if there is room for the rule in the VCAP */
-	return vcap_rule_space(ri->admin, ri->size);
+	/* Finally check if there is room for the rule in the VCAP. The address
+	 * range and anything growable() reports on are covered by the vcap
+	 * lock.
+	 */
+	vcap_lock(ri->admin);
+	ret = vcap_rule_space(ri->admin, ri->size);
+	vcap_unlock(ri->admin);
+
+	return ret;
 }
 EXPORT_SYMBOL_GPL(vcap_val_rule);
 
@@ -2571,6 +2594,35 @@ static void vcap_rule_set_state(struct vcap_rule_internal *ri)
 		ri->state = VCAP_RS_DISABLED;
 }
 
+/* Number of times to ask for more room for one rule. A client hands out a whole
+ * block at a time, which is far more than the widest rule, so one is enough;
+ * the second is slack for a client whose block is smaller than that.
+ */
+#define VCAP_GROW_ATTEMPTS 2
+
+/* Give the VCAP more addresses until a rule of any size would fit.
+ *
+ * Growing may not be possible, and a rule smaller than the maximum size can
+ * fit without it, so this does not fail. vcap_insert_rule() decides whether
+ * the rule actually fits.
+ */
+static void vcap_rule_make_room(struct vcap_rule_internal *ri)
+{
+	struct vcap_admin *admin = ri->admin;
+	int need, try;
+
+	if (!admin->vctrl->ops->grow)
+		return;
+
+	need = admin->vctrl->vcaps[admin->vtype].sw_count;
+	for (try = 0; try < VCAP_GROW_ATTEMPTS; ++try) {
+		if (admin->last_used_addr - need >= admin->first_valid_addr)
+			return;
+		if (admin->vctrl->ops->grow(admin))
+			return;
+	}
+}
+
 /* Encode and write a validated rule to the VCAP */
 int vcap_add_rule(struct vcap_rule *rule)
 {
@@ -2585,6 +2637,7 @@ int vcap_add_rule(struct vcap_rule *rule)
 	/* Insert the new rule in the list of vcap rules */
 	vcap_lock(ri->admin);
 
+	vcap_rule_make_room(ri);
 	vcap_rule_set_state(ri);
 	ret = vcap_insert_rule(ri, &move);
 	if (ret < 0) {

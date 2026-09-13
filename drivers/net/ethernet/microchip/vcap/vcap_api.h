@@ -273,6 +273,19 @@ struct vcap_operations {
 		 u32 addr,
 		 int offset,
 		 int count);
+	/* optional, set together with grow: report how many addresses the VCAP
+	 * could still be given. Must have no side effects. Called with the
+	 * vcap lock held.
+	 */
+	int (*growable)
+		(struct vcap_admin *admin);
+	/* optional, set together with growable: extend the address range of
+	 * the VCAP, relocating the other VCAPs of this control if that is what
+	 * it takes. Returns zero once the range has been extended and an errno
+	 * when there is nothing left to give. Called with the vcap lock held.
+	 */
+	int (*grow)
+		(struct vcap_admin *admin);
 	/* informational */
 	int (*port_info)
 		(struct net_device *ndev,
