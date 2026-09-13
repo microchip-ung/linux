@@ -524,14 +524,12 @@ static void lan966x_es0_write_esdx_counter(struct lan966x *lan966x,
 	spin_unlock(&lan966x->stats_lock);
 }
 
-static void lan966x_vcap_cache_write(struct net_device *dev,
-				     struct vcap_admin *admin,
+static void lan966x_vcap_cache_write(struct vcap_admin *admin,
 				     enum vcap_selection sel,
 				     u32 start,
 				     u32 count)
 {
-	struct lan966x_port *port = netdev_priv(dev);
-	struct lan966x *lan966x = port->lan966x;
+	struct lan966x *lan966x = admin->vctrl->priv;
 	u32 *keystr, *mskstr, *actstr;
 
 	keystr = &admin->cache.keystream[start];
@@ -565,14 +563,12 @@ static void lan966x_vcap_cache_write(struct net_device *dev,
 	}
 }
 
-static void lan966x_vcap_cache_read(struct net_device *dev,
-				    struct vcap_admin *admin,
+static void lan966x_vcap_cache_read(struct vcap_admin *admin,
 				    enum vcap_selection sel,
 				    u32 start,
 				    u32 count)
 {
-	struct lan966x_port *port = netdev_priv(dev);
-	struct lan966x *lan966x = port->lan966x;
+	struct lan966x *lan966x = admin->vctrl->priv;
 	int instance = admin->tgt_inst;
 	u32 *keystr, *mskstr, *actstr;
 
@@ -604,25 +600,19 @@ static void lan966x_vcap_cache_read(struct net_device *dev,
 	}
 }
 
-static void lan966x_vcap_range_init(struct net_device *dev,
-				    struct vcap_admin *admin,
+static void lan966x_vcap_range_init(struct vcap_admin *admin,
 				    u32 addr,
 				    u32 count)
 {
-	struct lan966x_port *port = netdev_priv(dev);
-	struct lan966x *lan966x = port->lan966x;
+	struct lan966x *lan966x = admin->vctrl->priv;
 
 	__lan966x_vcap_range_init(lan966x, admin, addr, count);
 }
 
-static void lan966x_vcap_update(struct net_device *dev,
-				struct vcap_admin *admin,
-				enum vcap_command cmd,
-				enum vcap_selection sel,
-				u32 addr)
+static void lan966x_vcap_update(struct vcap_admin *admin, enum vcap_command cmd,
+				enum vcap_selection sel, u32 addr)
 {
-	struct lan966x_port *port = netdev_priv(dev);
-	struct lan966x *lan966x = port->lan966x;
+	struct lan966x *lan966x = admin->vctrl->priv;
 	bool clear;
 
 	clear = (cmd == VCAP_CMD_INITIALIZE);
@@ -643,12 +633,10 @@ static void lan966x_vcap_update(struct net_device *dev,
 	lan966x_vcap_wait_update(lan966x, admin->tgt_inst);
 }
 
-static void lan966x_vcap_move(struct net_device *dev,
-			      struct vcap_admin *admin,
+static void lan966x_vcap_move(struct vcap_admin *admin,
 			      u32 addr, int offset, int count)
 {
-	struct lan966x_port *port = netdev_priv(dev);
-	struct lan966x *lan966x = port->lan966x;
+	struct lan966x *lan966x = admin->vctrl->priv;
 	enum vcap_command cmd;
 	u16 mv_num_pos;
 	u16 mv_size;
@@ -1124,6 +1112,7 @@ int lan966x_vcap_init(struct lan966x *lan966x)
 	ctrl->vcaps = lan966x_vcaps;
 	ctrl->stats = &lan966x_vcap_stats;
 	ctrl->ops = &lan966x_vcap_ops;
+	ctrl->priv = lan966x;
 
 	INIT_LIST_HEAD(&ctrl->list);
 	mutex_init(&ctrl->lock);

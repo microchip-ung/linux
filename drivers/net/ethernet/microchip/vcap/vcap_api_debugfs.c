@@ -417,7 +417,6 @@ static int vcap_show_admin_raw(struct vcap_control *vctrl,
 	enum vcap_keyfield_set keysets[10];
 	enum vcap_type vt = admin->vtype;
 	struct vcap_keyset_list kslist;
-	struct vcap_rule_internal *ri;
 	const struct vcap_set *info;
 	int addr, idx;
 	int ret;
@@ -429,8 +428,6 @@ static int vcap_show_admin_raw(struct vcap_control *vctrl,
 	if (ret)
 		return ret;
 
-	ri = list_first_entry(&admin->rules, struct vcap_rule_internal, list);
-
 	/* Go from higher to lower addresses searching for a keyset */
 	kslist.keysets = keysets;
 	kslist.max = ARRAY_SIZE(keysets);
@@ -438,7 +435,7 @@ static int vcap_show_admin_raw(struct vcap_control *vctrl,
 	     --addr) {
 		kslist.cnt = 0;
 
-		vcap_read_addr(vctrl, ri->ndev, admin, addr);
+		vcap_read_addr(vctrl, admin, addr);
 
 		if (vcap_detect_uninit_keyset_addr(vctrl, admin,
 						   admin->cache.keystream,

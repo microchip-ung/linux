@@ -263,19 +263,12 @@ static void lan9645x_es0_write_esdx_counter(struct lan9645x *lan9645x,
 	mutex_unlock(&lan9645x->stats->hw_lock);
 }
 
-static void lan9645x_vcap_cache_write(struct net_device *dev,
-				      struct vcap_admin *admin,
+static void lan9645x_vcap_cache_write(struct vcap_admin *admin,
 				      enum vcap_selection sel, u32 start,
 				      u32 count)
 {
+	struct lan9645x *lan9645x = admin->vctrl->priv;
 	u32 *keystr, *mskstr, *actstr;
-	struct lan9645x *lan9645x;
-
-	lan9645x = lan9645x_from_netdev(dev);
-	if (IS_ERR_OR_NULL(lan9645x)) {
-		dev_err(&dev->dev, "net device is not a DSA port.\n");
-		return;
-	}
 
 	keystr = &admin->cache.keystream[start];
 	mskstr = &admin->cache.maskstream[start];
@@ -308,20 +301,13 @@ static void lan9645x_vcap_cache_write(struct net_device *dev,
 	}
 }
 
-static void lan9645x_vcap_cache_read(struct net_device *dev,
-				     struct vcap_admin *admin,
+static void lan9645x_vcap_cache_read(struct vcap_admin *admin,
 				     enum vcap_selection sel, u32 start,
 				     u32 count)
 {
+	struct lan9645x *lan9645x = admin->vctrl->priv;
 	int instance = admin->tgt_inst;
 	u32 *keystr, *mskstr, *actstr;
-	struct lan9645x *lan9645x;
-
-	lan9645x = lan9645x_from_netdev(dev);
-	if (IS_ERR_OR_NULL(lan9645x)) {
-		dev_err(&dev->dev, "net device is not a DSA port.\n");
-		return;
-	}
 
 	keystr = &admin->cache.keystream[start];
 	mskstr = &admin->cache.maskstream[start];
@@ -371,35 +357,20 @@ static void __lan9645x_vcap_range_init(struct lan9645x *lan9645x,
 	lan9645x_vcap_wait_update(lan9645x, admin->tgt_inst);
 }
 
-static void lan9645x_vcap_range_init(struct net_device *dev,
-				     struct vcap_admin *admin, u32 addr,
+static void lan9645x_vcap_range_init(struct vcap_admin *admin, u32 addr,
 				     u32 count)
 {
-	struct lan9645x *lan9645x;
-
-	lan9645x = lan9645x_from_netdev(dev);
-	if (IS_ERR_OR_NULL(lan9645x)) {
-		dev_err(&dev->dev, "net device is not a DSA port.\n");
-		return;
-	}
+	struct lan9645x *lan9645x = admin->vctrl->priv;
 
 	__lan9645x_vcap_range_init(lan9645x, admin, addr, count);
 }
 
-static void lan9645x_vcap_update(struct net_device *dev,
-				 struct vcap_admin *admin,
+static void lan9645x_vcap_update(struct vcap_admin *admin,
 				 enum vcap_command cmd,
-				 enum vcap_selection sel,
-				 u32 addr)
+				 enum vcap_selection sel, u32 addr)
 {
-	struct lan9645x *lan9645x;
+	struct lan9645x *lan9645x = admin->vctrl->priv;
 	bool clear;
-
-	lan9645x = lan9645x_from_netdev(dev);
-	if (IS_ERR_OR_NULL(lan9645x)) {
-		dev_err(&dev->dev, "net device is not a DSA port.\n");
-		return;
-	}
 
 	clear = (cmd == VCAP_CMD_INITIALIZE);
 
@@ -419,20 +390,13 @@ static void lan9645x_vcap_update(struct net_device *dev,
 	lan9645x_vcap_wait_update(lan9645x, admin->tgt_inst);
 }
 
-static void lan9645x_vcap_move(struct net_device *dev,
-			       struct vcap_admin *admin,
+static void lan9645x_vcap_move(struct vcap_admin *admin,
 			       u32 addr, int offset, int count)
 {
-	struct lan9645x *lan9645x;
+	struct lan9645x *lan9645x = admin->vctrl->priv;
 	enum vcap_command cmd;
 	u16 mv_num_pos;
 	u16 mv_size;
-
-	lan9645x = lan9645x_from_netdev(dev);
-	if (IS_ERR_OR_NULL(lan9645x)) {
-		dev_err(&dev->dev, "net device is not a DSA port.\n");
-		return;
-	}
 
 	/* The move.offset is applied uniformly for insertion/deletion with
 	 * elem.addr += move.offset. Therefore, we move down for negative
@@ -1211,6 +1175,7 @@ int lan9645x_vcap_init(struct lan9645x *lan9645x)
 	ctrl->vcaps = lan9645x_vcaps;
 	ctrl->stats = &lan9645x_vcap_stats;
 	ctrl->ops = &lan9645x_vcap_ops;
+	ctrl->priv = lan9645x;
 
 	INIT_LIST_HEAD(&ctrl->list);
 	mutex_init(&ctrl->lock);

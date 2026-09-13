@@ -435,8 +435,8 @@ bool vcap_detect_uninit_keyset_addr(struct vcap_control *vctrl,
 }
 
 /* Read a single address into key, mask and actionstreams. */
-void vcap_read_addr(struct vcap_control *vctrl, struct net_device *ndev,
-			   struct vcap_admin *admin, int addr)
+void vcap_read_addr(struct vcap_control *vctrl, struct vcap_admin *admin,
+		    int addr)
 {
 	int keyset_sw_regs, actionset_sw_regs;
 	enum vcap_type vt = admin->vtype;
@@ -444,9 +444,9 @@ void vcap_read_addr(struct vcap_control *vctrl, struct net_device *ndev,
 	/* Read the cache at the specified address */
 	keyset_sw_regs = DIV_ROUND_UP(vctrl->vcaps[vt].sw_width, 32);
 	actionset_sw_regs = DIV_ROUND_UP(vctrl->vcaps[vt].act_width, 32);
-	vctrl->ops->update(ndev, admin, VCAP_CMD_READ, VCAP_SEL_ALL, addr);
-	vctrl->ops->cache_read(ndev, admin, VCAP_SEL_ENTRY, 0, keyset_sw_regs);
-	vctrl->ops->cache_read(ndev, admin, VCAP_SEL_ACTION, 0,
+	vctrl->ops->update(admin, VCAP_CMD_READ, VCAP_SEL_ALL, addr);
+	vctrl->ops->cache_read(admin, VCAP_SEL_ENTRY, 0, keyset_sw_regs);
+	vctrl->ops->cache_read(admin, VCAP_SEL_ACTION, 0,
 			       actionset_sw_regs);
 	return;
 }
@@ -455,7 +455,6 @@ void vcap_read_addr(struct vcap_control *vctrl, struct net_device *ndev,
  * here
  */
 int vcap_addr_keysets(struct vcap_control *vctrl,
-		      struct net_device *ndev,
 		      struct vcap_admin *admin,
 		      int addr,
 		      struct vcap_keyset_list *kslist)
@@ -463,7 +462,7 @@ int vcap_addr_keysets(struct vcap_control *vctrl,
 	enum vcap_type vt = admin->vtype;
 
 	/* Read the cache at the specified address */
-	vcap_read_addr(vctrl, ndev, admin, addr);
+	vcap_read_addr(vctrl, admin, addr);
 	/* Skip uninitialized key/mask entries */
 	if (vcap_detect_uninit_keyset_addr(vctrl, admin, admin->cache.keystream,
 					   admin->cache.keystream))
@@ -1731,16 +1730,16 @@ static int vcap_read_rule(struct vcap_rule_internal *ri)
 	vcap_erase_cache(ri);
 	/* Use the values in the streams to read the VCAP cache */
 	for (sw_idx = 0; sw_idx < ri->size; sw_idx++, addr++) {
-		ri->vctrl->ops->update(ri->ndev, admin, VCAP_CMD_READ,
+		ri->vctrl->ops->update(admin, VCAP_CMD_READ,
 				       VCAP_SEL_ALL, addr);
-		ri->vctrl->ops->cache_read(ri->ndev, admin,
+		ri->vctrl->ops->cache_read(admin,
 					   VCAP_SEL_ENTRY, ent_idx,
 					   ri->keyset_sw_regs);
-		ri->vctrl->ops->cache_read(ri->ndev, admin,
+		ri->vctrl->ops->cache_read(admin,
 					   VCAP_SEL_ACTION, act_idx,
 					   ri->actionset_sw_regs);
 		if (sw_idx == 0)
-			ri->vctrl->ops->cache_read(ri->ndev, admin,
+			ri->vctrl->ops->cache_read(admin,
 						   VCAP_SEL_COUNTER,
 						   ri->counter_id, 0);
 		ent_idx += ri->keyset_sw_regs;
@@ -1762,13 +1761,13 @@ static int vcap_write_rule(struct vcap_rule_internal *ri)
 	}
 	/* Use the values in the streams to write the VCAP cache */
 	for (sw_idx = 0; sw_idx < ri->size; sw_idx++, addr++) {
-		ri->vctrl->ops->cache_write(ri->ndev, admin,
+		ri->vctrl->ops->cache_write(admin,
 					    VCAP_SEL_ENTRY, ent_idx,
 					    ri->keyset_sw_regs);
-		ri->vctrl->ops->cache_write(ri->ndev, admin,
+		ri->vctrl->ops->cache_write(admin,
 					    VCAP_SEL_ACTION, act_idx,
 					    ri->actionset_sw_regs);
-		ri->vctrl->ops->update(ri->ndev, admin, VCAP_CMD_WRITE,
+		ri->vctrl->ops->update(admin, VCAP_CMD_WRITE,
 				       VCAP_SEL_ALL, addr);
 		ent_idx += ri->keyset_sw_regs;
 		act_idx += ri->actionset_sw_regs;
@@ -1783,9 +1782,9 @@ static int vcap_write_counter(struct vcap_rule_internal *ri,
 
 	admin->cache.counter = ctr->value;
 	admin->cache.sticky = ctr->sticky;
-	ri->vctrl->ops->cache_write(ri->ndev, admin, VCAP_SEL_COUNTER,
+	ri->vctrl->ops->cache_write(admin, VCAP_SEL_COUNTER,
 				    ri->counter_id, 0);
-	ri->vctrl->ops->update(ri->ndev, admin, VCAP_CMD_WRITE,
+	ri->vctrl->ops->update(admin, VCAP_CMD_WRITE,
 			       VCAP_SEL_COUNTER, ri->addr);
 	ri->counter = *ctr;
 	ri->tc_last_cnt = *ctr;
@@ -2479,7 +2478,7 @@ static void vcap_move_rules(struct vcap_rule_internal *ri,
 {
 	if (move->count == 0 || move->offset == 0)
 		return;
-	ri->vctrl->ops->move(ri->ndev, ri->admin, move->addr,
+	ri->vctrl->ops->move(ri->admin, move->addr,
 			 move->offset, move->count);
 }
 
@@ -2602,7 +2601,7 @@ int vcap_add_rule(struct vcap_rule *rule)
 
 	if (ri->state == VCAP_RS_DISABLED) {
 		/* Erase the rule area */
-		ri->vctrl->ops->init(ri->ndev, ri->admin, ri->addr, ri->size);
+		ri->vctrl->ops->init(ri->admin, ri->addr, ri->size);
 		goto out;
 	}
 
@@ -2816,7 +2815,6 @@ static int vcap_fill_rule_gap(struct vcap_rule_internal *ri)
 {
 	struct vcap_rule_internal *block_first = NULL, *block_last = NULL;
 	struct vcap_admin *admin = ri->admin;
-	struct net_device *ndev = ri->ndev;
 	struct vcap_rule_move move = { 0 };
 	int block_lcm, addr;
 
@@ -2836,7 +2834,7 @@ static int vcap_fill_rule_gap(struct vcap_rule_internal *ri)
 	vcap_move_rules_sw(admin, ri, &move);
 
 	/* Initialize space used by ri, as it may not be overwritten by move */
-	ri->vctrl->ops->init(ndev, admin, ri->addr, ri->size);
+	ri->vctrl->ops->init(admin, ri->addr, ri->size);
 
 	/* Apply move to HW */
 	vcap_move_rules(ri, &move);
@@ -2888,7 +2886,7 @@ int vcap_del_rules(struct vcap_control *vctrl, struct vcap_admin *admin)
 
 	vcap_lock(admin);
 	list_for_each_entry_safe(ri, next_ri, &admin->rules, list) {
-		vctrl->ops->init(ri->ndev, admin, ri->addr, ri->size);
+		vctrl->ops->init(admin, ri->addr, ri->size);
 		list_del(&ri->list);
 		vcap_free_rule(&ri->data);
 	}
@@ -3328,9 +3326,9 @@ static int vcap_read_counter(struct vcap_rule_internal *ri,
 {
 	struct vcap_admin *admin = ri->admin;
 
-	ri->vctrl->ops->update(ri->ndev, admin, VCAP_CMD_READ, VCAP_SEL_COUNTER,
+	ri->vctrl->ops->update(admin, VCAP_CMD_READ, VCAP_SEL_COUNTER,
 			       ri->addr);
-	ri->vctrl->ops->cache_read(ri->ndev, admin, VCAP_SEL_COUNTER,
+	ri->vctrl->ops->cache_read(admin, VCAP_SEL_COUNTER,
 				   ri->counter_id, 0);
 
 	vcap_add_cnt(&ri->counter.value, admin->cache.counter);
@@ -3468,7 +3466,7 @@ static int vcap_disable_rule(struct vcap_rule_internal *ri)
 		return err;
 
 	ri->state = VCAP_RS_DISABLED;
-	ri->vctrl->ops->init(ri->ndev, ri->admin, ri->addr, ri->size);
+	ri->vctrl->ops->init(ri->admin, ri->addr, ri->size);
 	return 0;
 }
 

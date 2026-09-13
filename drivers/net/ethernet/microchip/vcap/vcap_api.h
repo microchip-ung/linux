@@ -250,31 +250,26 @@ struct vcap_operations {
 	void (*cache_erase)
 		(struct vcap_admin *admin);
 	void (*cache_write)
-		(struct net_device *ndev,
-		 struct vcap_admin *admin,
+		(struct vcap_admin *admin,
 		 enum vcap_selection sel,
 		 u32 idx, u32 count);
 	void (*cache_read)
-		(struct net_device *ndev,
-		 struct vcap_admin *admin,
+		(struct vcap_admin *admin,
 		 enum vcap_selection sel,
 		 u32 idx,
 		 u32 count);
 	/* block operations */
 	void (*init)
-		(struct net_device *ndev,
-		 struct vcap_admin *admin,
+		(struct vcap_admin *admin,
 		 u32 addr,
 		 u32 count);
 	void (*update)
-		(struct net_device *ndev,
-		 struct vcap_admin *admin,
+		(struct vcap_admin *admin,
 		 enum vcap_command cmd,
 		 enum vcap_selection sel,
 		 u32 addr);
 	void (*move)
-		(struct net_device *ndev,
-		 struct vcap_admin *admin,
+		(struct vcap_admin *admin,
 		 u32 addr,
 		 int offset,
 		 int count);
@@ -287,6 +282,7 @@ struct vcap_operations {
 
 /* VCAP API Client control interface */
 struct vcap_control {
+	void *priv; /* client private data, typically the switch instance */
 	const struct vcap_operations *ops;  /* client supplied operations */
 	const struct vcap_info *vcaps; /* client supplied vcap models */
 	const struct vcap_statistics *stats; /* client supplied vcap stats */

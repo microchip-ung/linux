@@ -92,15 +92,14 @@ static void test_cache_erase(struct vcap_admin *admin)
 }
 
 /* Callback used by the VCAP API */
-static void test_cache_init(struct net_device *ndev, struct vcap_admin *admin,
-			    u32 start, u32 count)
+static void test_cache_init(struct vcap_admin *admin, u32 start, u32 count)
 {
 	test_init_start = start;
 	test_init_count = count;
 }
 
 /* Callback used by the VCAP API */
-static void test_cache_read(struct net_device *ndev, struct vcap_admin *admin,
+static void test_cache_read(struct vcap_admin *admin,
 			    enum vcap_selection sel, u32 start, u32 count)
 {
 	u32 *keystr, *mskstr, *actstr;
@@ -142,7 +141,7 @@ static void test_cache_read(struct net_device *ndev, struct vcap_admin *admin,
 }
 
 /* Callback used by the VCAP API */
-static void test_cache_write(struct net_device *ndev, struct vcap_admin *admin,
+static void test_cache_write(struct vcap_admin *admin,
 			     enum vcap_selection sel, u32 start, u32 count)
 {
 	u32 *keystr, *mskstr, *actstr;
@@ -184,7 +183,7 @@ static void test_cache_write(struct net_device *ndev, struct vcap_admin *admin,
 }
 
 /* Callback used by the VCAP API */
-static void test_cache_update(struct net_device *ndev, struct vcap_admin *admin,
+static void test_cache_update(struct vcap_admin *admin,
 			      enum vcap_command cmd,
 			      enum vcap_selection sel, u32 addr)
 {
@@ -195,7 +194,7 @@ static void test_cache_update(struct net_device *ndev, struct vcap_admin *admin,
 	test_updateaddridx++;
 }
 
-static void test_cache_move(struct net_device *ndev, struct vcap_admin *admin,
+static void test_cache_move(struct vcap_admin *admin,
 			    u32 addr, int offset, int count)
 {
 	test_move_addr = addr;
