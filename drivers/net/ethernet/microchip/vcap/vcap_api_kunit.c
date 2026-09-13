@@ -210,6 +210,38 @@ static int vcap_test_port_info(struct net_device *ndev,
 	return 0;
 }
 
+/* Emulate a VCAP backed by a pool of blocks. No test may grow unless it opts
+ * in by setting test_grow_blocks, so the default is a VCAP with a fixed range.
+ */
+static int test_grow_blocks; /* blocks left in the pool */
+static int test_grow_size; /* addresses in one block */
+static int test_grow_base; /* first address of the first block taken */
+static int test_grow_calls;
+static bool test_grow_refuse; /* report space but refuse to hand it out */
+
+static int test_growable(struct vcap_admin *admin)
+{
+	return test_grow_blocks * test_grow_size;
+}
+
+static int test_grow(struct vcap_admin *admin)
+{
+	int first;
+
+	if (!test_grow_blocks || test_grow_refuse)
+		return -ENOSPC;
+
+	if (admin->last_valid_addr < admin->first_valid_addr)
+		first = test_grow_base;
+	else
+		first = admin->first_valid_addr - test_grow_size;
+
+	test_grow_blocks--;
+	test_grow_calls++;
+
+	return vcap_admin_grow(admin, first, test_grow_size);
+}
+
 static const struct vcap_operations test_callbacks = {
 	.validate_keyset = test_val_keyset,
 	.add_default_fields = test_add_def_fields,
@@ -219,6 +251,8 @@ static const struct vcap_operations test_callbacks = {
 	.init = test_cache_init,
 	.update = test_cache_update,
 	.move = test_cache_move,
+	.growable = test_growable,
+	.grow = test_grow,
 	.port_info = vcap_test_port_info,
 };
 
@@ -240,6 +274,11 @@ static void vcap_test_api_init(struct vcap_admin *admin)
 	list_add_tail(&admin->list, &test_vctrl.list);
 	memset(test_updateaddr, 0, sizeof(test_updateaddr));
 	test_updateaddridx = 0;
+	test_grow_blocks = 0;
+	test_grow_refuse = false;
+	test_grow_size = 0;
+	test_grow_base = 0;
+	test_grow_calls = 0;
 }
 
 /* Helper function to create a rule of a specific size */
@@ -2285,6 +2324,233 @@ static struct kunit_suite vcap_api_rule_remove_test_suite = {
 	.test_cases = vcap_api_rule_remove_test_cases,
 };
 
+/* One block of twelve addresses, which holds exactly one X12 rule */
+#define TEST_GROW_SIZE 12
+#define TEST_GROW_BASE 3072
+
+static void test_grow_admin_init(struct vcap_admin *admin, int blocks,
+				 bool allocated)
+{
+	vcap_test_api_init(admin);
+	test_grow_size = TEST_GROW_SIZE;
+	test_grow_base = TEST_GROW_BASE;
+	test_grow_blocks = blocks;
+
+	if (allocated) {
+		admin->first_valid_addr = TEST_GROW_BASE;
+		admin->last_valid_addr = TEST_GROW_BASE + TEST_GROW_SIZE - 1;
+		admin->last_used_addr = admin->last_valid_addr + 1;
+	} else {
+		admin->first_valid_addr = 0;
+		admin->last_valid_addr = -1;
+		admin->last_used_addr = 0;
+	}
+}
+
+/* A VCAP with no addresses at all is given its first block when the first rule
+ * is added
+ */
+static void vcap_api_rule_grow_first_test(struct kunit *test)
+{
+	static u32 keydata[32] = {};
+	static u32 mskdata[32] = {};
+	static u32 actdata[32] = {};
+	struct vcap_admin admin = {
+		.vtype = VCAP_TYPE_IS0,
+		.first_cid = 10000,
+		.last_cid = 19999,
+		.lookups = 4,
+		.cache = {
+			.keystream = keydata,
+			.maskstream = mskdata,
+			.actionstream = actdata,
+		},
+	};
+
+	test_grow_admin_init(&admin, 2, false);
+
+	test_vcap_xn_rule_creator(test, 10000, VCAP_USER_QOS, 500, 100, 12,
+				  TEST_GROW_BASE);
+
+	KUNIT_EXPECT_EQ(test, 1, test_grow_calls);
+	KUNIT_EXPECT_EQ(test, TEST_GROW_BASE, admin.first_valid_addr);
+	KUNIT_EXPECT_EQ(test, TEST_GROW_BASE + 11, admin.last_valid_addr);
+	KUNIT_EXPECT_EQ(test, TEST_GROW_BASE, admin.last_used_addr);
+
+	KUNIT_EXPECT_EQ(test, 0, vcap_del_rule(&test_vctrl, &test_netdev, 100));
+}
+
+/* A rule appended below the others grows the VCAP downwards, and the rules
+ * that are already placed do not move
+ */
+static void vcap_api_rule_grow_append_test(struct kunit *test)
+{
+	static u32 keydata[32] = {};
+	static u32 mskdata[32] = {};
+	static u32 actdata[32] = {};
+	struct vcap_admin admin = {
+		.vtype = VCAP_TYPE_IS0,
+		.first_cid = 10000,
+		.last_cid = 19999,
+		.lookups = 4,
+		.cache = {
+			.keystream = keydata,
+			.maskstream = mskdata,
+			.actionstream = actdata,
+		},
+	};
+
+	test_grow_admin_init(&admin, 2, true);
+
+	/* Fills the one block the VCAP starts with */
+	test_vcap_xn_rule_creator(test, 10000, VCAP_USER_QOS, 100, 100, 12,
+				  TEST_GROW_BASE);
+	KUNIT_EXPECT_EQ(test, 0, test_grow_calls);
+
+	/* Lower priority, so it is appended and only fits after a grow */
+	test_vcap_xn_rule_creator(test, 10000, VCAP_USER_QOS, 200, 200, 12,
+				  TEST_GROW_BASE - 12);
+	KUNIT_EXPECT_EQ(test, 1, test_grow_calls);
+	KUNIT_EXPECT_EQ(test, 0, test_move_count);
+	KUNIT_EXPECT_EQ(test, TEST_GROW_BASE - 12, admin.first_valid_addr);
+	KUNIT_EXPECT_EQ(test, TEST_GROW_BASE + 11, admin.last_valid_addr);
+
+	test_vcap_xn_rule_creator(test, 10000, VCAP_USER_QOS, 300, 300, 12,
+				  TEST_GROW_BASE - 24);
+	KUNIT_EXPECT_EQ(test, 2, test_grow_calls);
+	KUNIT_EXPECT_EQ(test, TEST_GROW_BASE - 24, admin.first_valid_addr);
+
+	KUNIT_EXPECT_EQ(test, 0, vcap_del_rule(&test_vctrl, &test_netdev, 300));
+	KUNIT_EXPECT_EQ(test, 0, vcap_del_rule(&test_vctrl, &test_netdev, 200));
+	KUNIT_EXPECT_EQ(test, 0, vcap_del_rule(&test_vctrl, &test_netdev, 100));
+}
+
+/* A rule inserted above the others needs the grow before the rules below it
+ * can be moved down to make room
+ */
+static void vcap_api_rule_grow_insert_test(struct kunit *test)
+{
+	static u32 keydata[32] = {};
+	static u32 mskdata[32] = {};
+	static u32 actdata[32] = {};
+	struct vcap_admin admin = {
+		.vtype = VCAP_TYPE_IS0,
+		.first_cid = 10000,
+		.last_cid = 19999,
+		.lookups = 4,
+		.cache = {
+			.keystream = keydata,
+			.maskstream = mskdata,
+			.actionstream = actdata,
+		},
+	};
+
+	test_grow_admin_init(&admin, 1, true);
+
+	test_vcap_xn_rule_creator(test, 10000, VCAP_USER_QOS, 500, 100, 12,
+				  TEST_GROW_BASE);
+	KUNIT_EXPECT_EQ(test, 0, test_grow_calls);
+
+	/* Higher priority, so it takes the top of the range and the existing
+	 * rule is moved down into the block that was just added
+	 */
+	test_vcap_xn_rule_creator(test, 10000, VCAP_USER_QOS, 400, 200, 12,
+				  TEST_GROW_BASE);
+	KUNIT_EXPECT_EQ(test, 1, test_grow_calls);
+	KUNIT_EXPECT_EQ(test, TEST_GROW_BASE, test_move_addr);
+	KUNIT_EXPECT_EQ(test, -12, test_move_offset);
+	KUNIT_EXPECT_EQ(test, 12, test_move_count);
+	KUNIT_EXPECT_EQ(test, TEST_GROW_BASE - 12, admin.last_used_addr);
+
+	KUNIT_EXPECT_EQ(test, 0, vcap_del_rule(&test_vctrl, &test_netdev, 100));
+	KUNIT_EXPECT_EQ(test, 0, vcap_del_rule(&test_vctrl, &test_netdev, 200));
+}
+
+/* The pool can empty between validation and the add, since the vcap lock is
+ * dropped in between, and then the add is the one that refuses the rule
+ */
+static void vcap_api_rule_grow_lost_race_test(struct kunit *test)
+{
+	static u32 keydata[32] = {};
+	static u32 mskdata[32] = {};
+	static u32 actdata[32] = {};
+	struct vcap_admin admin = {
+		.vtype = VCAP_TYPE_IS0,
+		.first_cid = 10000,
+		.last_cid = 19999,
+		.lookups = 4,
+		.cache = {
+			.keystream = keydata,
+			.maskstream = mskdata,
+			.actionstream = actdata,
+		},
+	};
+	struct vcap_rule *rule;
+	int ret;
+
+	test_grow_admin_init(&admin, 1, true);
+
+	test_vcap_xn_rule_creator(test, 10000, VCAP_USER_QOS, 100, 100, 12,
+				  TEST_GROW_BASE);
+	KUNIT_EXPECT_EQ(test, 0, test_grow_calls);
+
+	/* growable() still reports the block, so the rule is allocated and
+	 * validated, but it is gone by the time the rule is added
+	 */
+	rule = vcap_alloc_rule(&test_vctrl, &test_netdev, 10000, VCAP_USER_QOS,
+			       200, 200);
+	KUNIT_EXPECT_PTR_NE(test, NULL, rule);
+	KUNIT_ASSERT_FALSE(test, IS_ERR(rule));
+
+	ret = vcap_set_rule_set_keyset(rule, VCAP_KFS_NORMAL_7TUPLE);
+	KUNIT_EXPECT_EQ(test, 0, ret);
+	ret = vcap_rule_add_action_u32(rule, VCAP_AF_ISDX_VAL, 0);
+	KUNIT_EXPECT_EQ(test, 0, ret);
+	ret = vcap_set_rule_set_actionset(rule, VCAP_AFS_FULL);
+	KUNIT_EXPECT_EQ(test, 0, ret);
+	ret = vcap_val_rule(rule, ETH_P_ALL);
+	KUNIT_EXPECT_EQ(test, 0, ret);
+
+	test_grow_refuse = true;
+	KUNIT_EXPECT_EQ(test, -ENOSPC, vcap_add_rule(rule));
+	vcap_free_rule(rule);
+
+	KUNIT_EXPECT_EQ(test, 0, vcap_del_rule(&test_vctrl, &test_netdev, 100));
+}
+
+/* A rule is refused once the pool is empty */
+static void vcap_api_rule_grow_exhausted_test(struct kunit *test)
+{
+	static u32 keydata[32] = {};
+	static u32 mskdata[32] = {};
+	static u32 actdata[32] = {};
+	struct vcap_admin admin = {
+		.vtype = VCAP_TYPE_IS0,
+		.first_cid = 10000,
+		.last_cid = 19999,
+		.lookups = 4,
+		.cache = {
+			.keystream = keydata,
+			.maskstream = mskdata,
+			.actionstream = actdata,
+		},
+	};
+	struct vcap_rule *rule;
+
+	test_grow_admin_init(&admin, 0, true);
+
+	test_vcap_xn_rule_creator(test, 10000, VCAP_USER_QOS, 100, 100, 12,
+				  TEST_GROW_BASE);
+	KUNIT_EXPECT_EQ(test, 0, test_grow_calls);
+
+	rule = vcap_alloc_rule(&test_vctrl, &test_netdev, 10000, VCAP_USER_QOS,
+			       200, 200);
+	KUNIT_EXPECT_TRUE(test, IS_ERR(rule));
+	KUNIT_EXPECT_EQ(test, -ENOSPC, PTR_ERR(rule));
+
+	KUNIT_EXPECT_EQ(test, 0, vcap_del_rule(&test_vctrl, &test_netdev, 100));
+}
+
 static struct kunit_case vcap_api_rule_insert_test_cases[] = {
 	KUNIT_CASE(vcap_api_rule_insert_in_order_test),
 	KUNIT_CASE(vcap_api_rule_insert_reverse_order_test),
@@ -2294,6 +2560,20 @@ static struct kunit_case vcap_api_rule_insert_test_cases[] = {
 static struct kunit_suite vcap_api_rule_insert_test_suite = {
 	.name = "VCAP_API_Rule_Insert_Testsuite",
 	.test_cases = vcap_api_rule_insert_test_cases,
+};
+
+static struct kunit_case vcap_api_rule_grow_test_cases[] = {
+	KUNIT_CASE(vcap_api_rule_grow_first_test),
+	KUNIT_CASE(vcap_api_rule_grow_append_test),
+	KUNIT_CASE(vcap_api_rule_grow_insert_test),
+	KUNIT_CASE(vcap_api_rule_grow_lost_race_test),
+	KUNIT_CASE(vcap_api_rule_grow_exhausted_test),
+	{}
+};
+
+static struct kunit_suite vcap_api_rule_grow_test_suite = {
+	.name = "VCAP_API_Rule_Grow_Testsuite",
+	.test_cases = vcap_api_rule_grow_test_cases,
 };
 
 static struct kunit_case vcap_api_rule_counter_test_cases[] = {
@@ -2373,6 +2653,7 @@ static struct kunit_suite vcap_api_encoding_test_suite = {
 kunit_test_suite(vcap_api_rule_enable_test_suite);
 kunit_test_suite(vcap_api_rule_remove_test_suite);
 kunit_test_suite(vcap_api_rule_insert_test_suite);
+kunit_test_suite(vcap_api_rule_grow_test_suite);
 kunit_test_suite(vcap_api_rule_counter_test_suite);
 kunit_test_suite(vcap_api_support_test_suite);
 kunit_test_suite(vcap_api_full_rule_test_suite);
