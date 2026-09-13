@@ -2885,7 +2885,7 @@ int vcap_del_rules(struct vcap_control *vctrl, struct vcap_admin *admin)
 		list_del(&ri->list);
 		vcap_free_rule(&ri->data);
 	}
-	admin->last_used_addr = admin->last_valid_addr;
+	admin->last_used_addr = admin->last_valid_addr + 1;
 
 	/* Remove list of enabled ports */
 	list_for_each_entry_safe(eport, next_eport, &admin->enabled, list) {

@@ -188,7 +188,9 @@ struct vcap_admin {
 	int lookups_per_instance; /* number of lookups in this instance */
 	int last_valid_addr; /* top of address range to be used */
 	int first_valid_addr; /* bottom of address range to be used */
-	int last_used_addr;  /* address of lowest added rule */
+	int last_used_addr;  /* address of lowest added rule, or one past
+			      * last_valid_addr when the instance is empty
+			      */
 	bool w32be; /* vcap uses "32bit-word big-endian" encoding */
 	bool ingress; /* chain traffic direction */
 	struct vcap_cache_data cache; /* encoded rule data */
