@@ -60,6 +60,12 @@ void sparx5_vcap_is2_port_ipv4_mac_etype(struct sparx5 *sparx5, int portno,
 enum vcap_keyfield_set;
 enum vcap_key_field;
 
+/* The CLM, IS2 and LPM VCAPs share a pool of super VCAP blocks/cores. */
+struct sparx5_vcap_pool {
+	u32 core_cnt;  /* number of cores in the pool */
+	u32 core_size; /* addresses per core */
+};
+
 struct sparx5_vcap_inst {
 	enum vcap_type vtype; /* type of vcap */
 	int vinst; /* instance number within the same type */

@@ -15,7 +15,6 @@
 #include "sparx5_vcap_ag_api.h"
 #include "sparx5_vcap_debugfs.h"
 
-#define SUPER_VCAP_BLK_SIZE 3072 /* addresses per Super VCAP block */
 #define STREAMSIZE (64 * 4)  /* bytes in the VCAP cache area */
 
 #define VCAP_IS2_KEYSEL(_ena, _noneth, _v4_mc, _v4_uc, _v6_mc, _v6_uc, _arp) \
@@ -55,7 +54,7 @@ const struct sparx5_vcap_inst sparx5_vcap_inst_cfg[] = {
 		.lookups_per_instance = SPARX5_IS0_LOOKUPS / 3,
 		.first_cid = SPARX5_VCAP_CID_IS0_L0,
 		.last_cid = SPARX5_VCAP_CID_IS0_L2 - 1,
-		.blockno = 8, /* Maps block 8-9 */
+		.blockno = 8,
 		.blocks = 1,
 		.ingress = true,
 	},
@@ -67,7 +66,7 @@ const struct sparx5_vcap_inst sparx5_vcap_inst_cfg[] = {
 		.lookups_per_instance = SPARX5_IS0_LOOKUPS / 3,
 		.first_cid = SPARX5_VCAP_CID_IS0_L2,
 		.last_cid = SPARX5_VCAP_CID_IS0_L4 - 1,
-		.blockno = 6, /* Maps block 6-7 */
+		.blockno = 6,
 		.blocks = 2,
 		.ingress = true,
 	},
@@ -79,7 +78,7 @@ const struct sparx5_vcap_inst sparx5_vcap_inst_cfg[] = {
 		.lookups_per_instance = SPARX5_IS0_LOOKUPS / 3,
 		.first_cid = SPARX5_VCAP_CID_IS0_L4,
 		.last_cid = SPARX5_VCAP_CID_IS0_MAX,
-		.blockno = 4, /* Maps block 4-5 */
+		.blockno = 4,
 		.blocks = 2,
 		.ingress = true,
 	},
@@ -91,7 +90,7 @@ const struct sparx5_vcap_inst sparx5_vcap_inst_cfg[] = {
 		.lookups_per_instance = SPARX5_IS2_LOOKUPS / 2,
 		.first_cid = SPARX5_VCAP_CID_IS2_L0,
 		.last_cid = SPARX5_VCAP_CID_IS2_L2 - 1,
-		.blockno = 0, /* Maps block 0-1 */
+		.blockno = 0,
 		.blocks = 2,
 		.ingress = true,
 	},
@@ -103,7 +102,7 @@ const struct sparx5_vcap_inst sparx5_vcap_inst_cfg[] = {
 		.lookups_per_instance = SPARX5_IS2_LOOKUPS / 2,
 		.first_cid = SPARX5_VCAP_CID_IS2_L2,
 		.last_cid = SPARX5_VCAP_CID_IS2_MAX,
-		.blockno = 2, /* Maps block 2-3 */
+		.blockno = 2,
 		.blocks = 2,
 		.ingress = true,
 	},
@@ -2144,11 +2143,22 @@ sparx5_vcap_admin_alloc(struct sparx5 *sparx5, struct vcap_control *ctrl,
 	return admin;
 }
 
+/* Read the geometry of the shared super VCAP core pool from hardware */
+static void sparx5_vcap_pool_init(struct sparx5 *sparx5)
+{
+	struct sparx5_vcap_pool *pool = &sparx5->vcap_pool;
+
+	pool->core_cnt = spx5_rd(sparx5, VCAP_SUPER_CORE_CNT);
+	pool->core_size = spx5_rd(sparx5, VCAP_SUPER_ENTRY_CNT) *
+			  spx5_rd(sparx5, VCAP_SUPER_ENTRY_SWCNT);
+}
+
 /* Do block allocations and provide addresses for VCAP instances */
 static void sparx5_vcap_block_alloc(struct sparx5 *sparx5,
 				    struct vcap_admin *admin,
 				    const struct sparx5_vcap_inst *cfg)
 {
+	struct sparx5_vcap_pool *pool = &sparx5->vcap_pool;
 	int idx, cores;
 
 	switch (admin->vtype) {
@@ -2166,9 +2176,9 @@ static void sparx5_vcap_block_alloc(struct sparx5 *sparx5,
 			spx5_wr(VCAP_SUPER_MAP_CORE_MAP_SET(cfg->map_id),
 				sparx5, VCAP_SUPER_MAP);
 		}
-		admin->first_valid_addr = cfg->blockno * SUPER_VCAP_BLK_SIZE;
+		admin->first_valid_addr = cfg->blockno * pool->core_size;
 		admin->last_used_addr = admin->first_valid_addr +
-			cfg->blocks * SUPER_VCAP_BLK_SIZE;
+			cfg->blocks * pool->core_size;
 		admin->last_valid_addr = admin->last_used_addr - 1;
 		break;
 	case VCAP_TYPE_ES0:
@@ -2225,6 +2235,7 @@ int sparx5_vcap_init(struct sparx5 *sparx5)
 		return -ENOMEM;
 
 	sparx5->vcap_ctrl = ctrl;
+	sparx5_vcap_pool_init(sparx5);
 	/* select the sparx5 VCAP model */
 	ctrl->vcaps = consts->vcaps;
 	ctrl->stats = consts->vcap_stats;
