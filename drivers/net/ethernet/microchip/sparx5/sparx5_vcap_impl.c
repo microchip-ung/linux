@@ -1716,7 +1716,7 @@ static int sparx5_vcap_pool_top_free(struct sparx5_vcap_pool *pool)
 	return -ENOSPC;
 }
 
-static int sparx5_vcap_pool_free_cnt(struct sparx5_vcap_pool *pool)
+int sparx5_vcap_pool_free_cnt(struct sparx5_vcap_pool *pool)
 {
 	int cnt = 0;
 	u32 core;
@@ -2485,6 +2485,8 @@ int sparx5_vcap_init(struct sparx5 *sparx5)
 		list_add_tail(&admin->list, &ctrl->list);
 	}
 	dir = vcap_debugfs(sparx5->dev, sparx5->debugfs_root, ctrl);
+	if (dir)
+		sparx5_vcap_cores_debugfs(sparx5, dir);
 	for (idx = 0; idx < consts->n_ports; ++idx)
 		if (sparx5->ports[idx])
 			vcap_port_debugfs(sparx5->dev, dir, ctrl,

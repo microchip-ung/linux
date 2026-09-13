@@ -99,6 +99,8 @@ struct sparx5_vcap_inst {
 
 extern const struct sparx5_vcap_inst sparx5_vcap_inst_cfg[];
 
+int sparx5_vcap_pool_free_cnt(struct sparx5_vcap_pool *pool);
+
 /* IS0 port keyset selection control */
 
 /* IS0 ethernet, IPv4, IPv6 traffic type keyset generation */
