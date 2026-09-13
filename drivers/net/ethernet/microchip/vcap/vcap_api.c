@@ -2419,6 +2419,13 @@ static int vcap_insert_rule(struct vcap_rule_internal *ri,
 	}
 
 	if (!block_first) {
+		if (admin->last_used_addr - ri->size < admin->first_valid_addr) {
+			pr_err("%s:%d: No room for rule size: %u, %u\n",
+			       __func__, __LINE__, ri->size,
+			       admin->first_valid_addr);
+			return -ENOSPC;
+		}
+
 		ri->addr = vcap_next_rule_addr(admin->last_used_addr, ri);
 		admin->last_used_addr = ri->addr;
 
