@@ -762,7 +762,7 @@ static void lan9645x_vcap_block_init(struct lan9645x *lan9645x,
 
 	__lan9645x_vcap_range_init(lan9645x, admin, admin->first_valid_addr,
 				   admin->last_valid_addr -
-				   admin->first_valid_addr);
+				   admin->first_valid_addr + 1);
 }
 
 static void lan9645x_vcap_port_key_init(struct lan9645x *lan9645x,
