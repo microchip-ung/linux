@@ -7,7 +7,7 @@ const struct sparx5_vcap_inst lan969x_vcap_inst_cfg[] = {
 	{
 		.vtype = VCAP_TYPE_IS0, /* CLM-0 */
 		.vinst = 0,
-		.map_id = 1,
+		.map_id = SPARX5_VCAP_MAP_CLM0,
 		.lookups = SPARX5_IS0_LOOKUPS,
 		.lookups_per_instance = SPARX5_IS0_LOOKUPS / 3,
 		.first_cid = SPARX5_VCAP_CID_IS0_L0,
@@ -19,7 +19,7 @@ const struct sparx5_vcap_inst lan969x_vcap_inst_cfg[] = {
 	{
 		.vtype = VCAP_TYPE_IS0, /* CLM-1 */
 		.vinst = 1,
-		.map_id = 2,
+		.map_id = SPARX5_VCAP_MAP_CLM1,
 		.lookups = SPARX5_IS0_LOOKUPS,
 		.lookups_per_instance = SPARX5_IS0_LOOKUPS / 3,
 		.first_cid = SPARX5_VCAP_CID_IS0_L2,
@@ -31,7 +31,7 @@ const struct sparx5_vcap_inst lan969x_vcap_inst_cfg[] = {
 	{
 		.vtype = VCAP_TYPE_IS0, /* CLM-2 */
 		.vinst = 2,
-		.map_id = 3,
+		.map_id = SPARX5_VCAP_MAP_CLM2,
 		.lookups = SPARX5_IS0_LOOKUPS,
 		.lookups_per_instance = SPARX5_IS0_LOOKUPS / 3,
 		.first_cid = SPARX5_VCAP_CID_IS0_L4,
@@ -43,7 +43,7 @@ const struct sparx5_vcap_inst lan969x_vcap_inst_cfg[] = {
 	{
 		.vtype = VCAP_TYPE_IS2, /* IS2-0 */
 		.vinst = 0,
-		.map_id = 4,
+		.map_id = SPARX5_VCAP_MAP_IS2_0,
 		.lookups = SPARX5_IS2_LOOKUPS,
 		.lookups_per_instance = SPARX5_IS2_LOOKUPS / 2,
 		.first_cid = SPARX5_VCAP_CID_IS2_L0,
@@ -55,7 +55,7 @@ const struct sparx5_vcap_inst lan969x_vcap_inst_cfg[] = {
 	{
 		.vtype = VCAP_TYPE_IS2, /* IS2-1 */
 		.vinst = 1,
-		.map_id = 5,
+		.map_id = SPARX5_VCAP_MAP_IS2_1,
 		.lookups = SPARX5_IS2_LOOKUPS,
 		.lookups_per_instance = SPARX5_IS2_LOOKUPS / 2,
 		.first_cid = SPARX5_VCAP_CID_IS2_L2,
@@ -85,7 +85,7 @@ const struct sparx5_vcap_inst lan969x_vcap_inst_cfg[] = {
 	{
 		.vtype = VCAP_TYPE_LPM,
 		.vinst = 0,
-		.map_id = 6,
+		.map_id = SPARX5_VCAP_MAP_LPM,
 		.lookups = SPARX5_LPM_LOOKUPS,
 		.lookups_per_instance = SPARX5_LPM_LOOKUPS,
 		.first_cid = SPARX5_VCAP_CID_LPM_L0,

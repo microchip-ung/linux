@@ -49,7 +49,7 @@ const struct sparx5_vcap_inst sparx5_vcap_inst_cfg[] = {
 	{
 		.vtype = VCAP_TYPE_IS0, /* CLM-0 */
 		.vinst = 0,
-		.map_id = 1,
+		.map_id = SPARX5_VCAP_MAP_CLM0,
 		.lookups = SPARX5_IS0_LOOKUPS,
 		.lookups_per_instance = SPARX5_IS0_LOOKUPS / 3,
 		.first_cid = SPARX5_VCAP_CID_IS0_L0,
@@ -61,7 +61,7 @@ const struct sparx5_vcap_inst sparx5_vcap_inst_cfg[] = {
 	{
 		.vtype = VCAP_TYPE_IS0, /* CLM-1 */
 		.vinst = 1,
-		.map_id = 2,
+		.map_id = SPARX5_VCAP_MAP_CLM1,
 		.lookups = SPARX5_IS0_LOOKUPS,
 		.lookups_per_instance = SPARX5_IS0_LOOKUPS / 3,
 		.first_cid = SPARX5_VCAP_CID_IS0_L2,
@@ -73,7 +73,7 @@ const struct sparx5_vcap_inst sparx5_vcap_inst_cfg[] = {
 	{
 		.vtype = VCAP_TYPE_IS0, /* CLM-2 */
 		.vinst = 2,
-		.map_id = 3,
+		.map_id = SPARX5_VCAP_MAP_CLM2,
 		.lookups = SPARX5_IS0_LOOKUPS,
 		.lookups_per_instance = SPARX5_IS0_LOOKUPS / 3,
 		.first_cid = SPARX5_VCAP_CID_IS0_L4,
@@ -85,7 +85,7 @@ const struct sparx5_vcap_inst sparx5_vcap_inst_cfg[] = {
 	{
 		.vtype = VCAP_TYPE_IS2, /* IS2-0 */
 		.vinst = 0,
-		.map_id = 4,
+		.map_id = SPARX5_VCAP_MAP_IS2_0,
 		.lookups = SPARX5_IS2_LOOKUPS,
 		.lookups_per_instance = SPARX5_IS2_LOOKUPS / 2,
 		.first_cid = SPARX5_VCAP_CID_IS2_L0,
@@ -97,7 +97,7 @@ const struct sparx5_vcap_inst sparx5_vcap_inst_cfg[] = {
 	{
 		.vtype = VCAP_TYPE_IS2, /* IS2-1 */
 		.vinst = 1,
-		.map_id = 5,
+		.map_id = SPARX5_VCAP_MAP_IS2_1,
 		.lookups = SPARX5_IS2_LOOKUPS,
 		.lookups_per_instance = SPARX5_IS2_LOOKUPS / 2,
 		.first_cid = SPARX5_VCAP_CID_IS2_L2,
@@ -127,7 +127,7 @@ const struct sparx5_vcap_inst sparx5_vcap_inst_cfg[] = {
 	{
 		.vtype = VCAP_TYPE_LPM,
 		.vinst = 0,
-		.map_id = 6,
+		.map_id = SPARX5_VCAP_MAP_LPM,
 		.lookups = SPARX5_LPM_LOOKUPS,
 		.lookups_per_instance = SPARX5_LPM_LOOKUPS,
 		.first_cid = SPARX5_VCAP_CID_LPM_L0,
@@ -205,6 +205,31 @@ static void sparx5_vcap_wait_es2_update(struct sparx5 *sparx5)
 			  false, sparx5, VCAP_ES2_CTRL);
 }
 
+/* Is this VCAP backed by the shared pool of super VCAP cores */
+static bool sparx5_vcap_is_super(enum vcap_type vtype)
+{
+	return vtype == VCAP_TYPE_IS0 || vtype == VCAP_TYPE_IS2 ||
+	       vtype == VCAP_TYPE_LPM;
+}
+
+/* Initializing an address range in the shared super VCAP */
+static void sparx5_vcap_super_range_init(struct sparx5 *sparx5, u32 addr,
+					 u32 count)
+{
+	spx5_wr(VCAP_SUPER_CFG_MV_NUM_POS_SET(0) |
+		VCAP_SUPER_CFG_MV_SIZE_SET(count - 1),
+		sparx5, VCAP_SUPER_CFG);
+	spx5_wr(VCAP_SUPER_CTRL_UPDATE_CMD_SET(VCAP_CMD_INITIALIZE) |
+		VCAP_SUPER_CTRL_UPDATE_ENTRY_DIS_SET(0) |
+		VCAP_SUPER_CTRL_UPDATE_ACTION_DIS_SET(0) |
+		VCAP_SUPER_CTRL_UPDATE_CNT_DIS_SET(0) |
+		VCAP_SUPER_CTRL_UPDATE_ADDR_SET(addr) |
+		VCAP_SUPER_CTRL_CLEAR_CACHE_SET(true) |
+		VCAP_SUPER_CTRL_UPDATE_SHOT_SET(true),
+		sparx5, VCAP_SUPER_CTRL);
+	sparx5_vcap_wait_super_update(sparx5);
+}
+
 /* Initializing a VCAP address range */
 static void _sparx5_vcap_range_init(struct sparx5 *sparx5,
 				    struct vcap_admin *admin,
@@ -216,18 +241,7 @@ static void _sparx5_vcap_range_init(struct sparx5 *sparx5,
 	case VCAP_TYPE_LPM:
 	case VCAP_TYPE_IS0:
 	case VCAP_TYPE_IS2:
-		spx5_wr(VCAP_SUPER_CFG_MV_NUM_POS_SET(0) |
-			VCAP_SUPER_CFG_MV_SIZE_SET(size),
-			sparx5, VCAP_SUPER_CFG);
-		spx5_wr(VCAP_SUPER_CTRL_UPDATE_CMD_SET(VCAP_CMD_INITIALIZE) |
-			VCAP_SUPER_CTRL_UPDATE_ENTRY_DIS_SET(0) |
-			VCAP_SUPER_CTRL_UPDATE_ACTION_DIS_SET(0) |
-			VCAP_SUPER_CTRL_UPDATE_CNT_DIS_SET(0) |
-			VCAP_SUPER_CTRL_UPDATE_ADDR_SET(addr) |
-			VCAP_SUPER_CTRL_CLEAR_CACHE_SET(true) |
-			VCAP_SUPER_CTRL_UPDATE_SHOT_SET(true),
-			sparx5, VCAP_SUPER_CTRL);
-		sparx5_vcap_wait_super_update(sparx5);
+		sparx5_vcap_super_range_init(sparx5, addr, count);
 		break;
 	case VCAP_TYPE_ES0:
 		spx5_wr(VCAP_ES0_CFG_MV_NUM_POS_SET(0) |
@@ -263,10 +277,15 @@ static void _sparx5_vcap_range_init(struct sparx5 *sparx5,
 	}
 }
 
-/* Initializing VCAP rule data area */
+/* Initializing VCAP rule data area. The shared super VCAP has already been
+ * initialized as a whole by sparx5_vcap_pool_init().
+ */
 static void sparx5_vcap_block_init(struct sparx5 *sparx5,
 				   struct vcap_admin *admin)
 {
+	if (sparx5_vcap_is_super(admin->vtype))
+		return;
+
 	_sparx5_vcap_range_init(sparx5, admin, admin->first_valid_addr,
 				admin->last_valid_addr -
 					admin->first_valid_addr + 1);
@@ -2143,14 +2162,35 @@ sparx5_vcap_admin_alloc(struct sparx5 *sparx5, struct vcap_control *ctrl,
 	return admin;
 }
 
-/* Read the geometry of the shared super VCAP core pool from hardware */
+/* Assign ownership of a super VCAP core. */
+static void sparx5_vcap_core_map(struct sparx5 *sparx5, u32 core,
+				 enum sparx5_vcap_map_id map_id)
+{
+	spx5_wr(VCAP_SUPER_IDX_CORE_IDX_SET(core), sparx5, VCAP_SUPER_IDX);
+	spx5_wr(VCAP_SUPER_MAP_CORE_MAP_SET(map_id), sparx5, VCAP_SUPER_MAP);
+}
+
+/* Read the geometry of the shared super VCAP core pool and initialize every
+ * core in it.
+ */
 static void sparx5_vcap_pool_init(struct sparx5 *sparx5)
 {
 	struct sparx5_vcap_pool *pool = &sparx5->vcap_pool;
+	u32 core;
 
 	pool->core_cnt = spx5_rd(sparx5, VCAP_SUPER_CORE_CNT);
 	pool->core_size = spx5_rd(sparx5, VCAP_SUPER_ENTRY_CNT) *
 			  spx5_rd(sparx5, VCAP_SUPER_ENTRY_SWCNT);
+
+	for (core = 0; core < pool->core_cnt; ++core)
+		sparx5_vcap_core_map(sparx5, core, SPARX5_VCAP_MAP_NONE);
+
+	for (core = 0; core < pool->core_cnt; ++core) {
+		sparx5_vcap_core_map(sparx5, core, SPARX5_VCAP_MAP_CLM0);
+		sparx5_vcap_super_range_init(sparx5, core * pool->core_size,
+					     pool->core_size);
+		sparx5_vcap_core_map(sparx5, core, SPARX5_VCAP_MAP_NONE);
+	}
 }
 
 /* Do block allocations and provide addresses for VCAP instances */
@@ -2170,12 +2210,8 @@ static void sparx5_vcap_block_alloc(struct sparx5 *sparx5,
 		 * addresses 3072 though 6143, and so on.
 		 */
 		for (idx = cfg->blockno; idx < cfg->blockno + cfg->blocks;
-		     ++idx) {
-			spx5_wr(VCAP_SUPER_IDX_CORE_IDX_SET(idx), sparx5,
-				VCAP_SUPER_IDX);
-			spx5_wr(VCAP_SUPER_MAP_CORE_MAP_SET(cfg->map_id),
-				sparx5, VCAP_SUPER_MAP);
-		}
+		     ++idx)
+			sparx5_vcap_core_map(sparx5, idx, cfg->map_id);
 		admin->first_valid_addr = cfg->blockno * pool->core_size;
 		admin->last_used_addr = admin->first_valid_addr +
 			cfg->blocks * pool->core_size;
