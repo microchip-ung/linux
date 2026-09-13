@@ -75,6 +75,14 @@ enum sparx5_vcap_map_id {
 struct sparx5_vcap_pool {
 	u32 core_cnt;  /* number of cores in the pool */
 	u32 core_size; /* addresses per core */
+	/* Owner of each core, NULL when the core is free.
+	 *
+	 * Cores owned by the same VCAP are consecutive, as the hardware
+	 * requires. The owned cores are packed against the top of the pool
+	 * with no holes, so the free cores are always the lowest ones. Groups
+	 * appear in the order the VCAPs first needed a core.
+	 */
+	struct vcap_admin **core_owner;
 };
 
 struct sparx5_vcap_inst {
@@ -86,8 +94,6 @@ struct sparx5_vcap_inst {
 	int last_cid; /* last chain id in this vcap */
 	int count; /* number of available addresses, not in super vcap */
 	enum sparx5_vcap_map_id map_id; /* owner in the super vcap core map */
-	int blockno; /* starting block in super vcap (if applicable) */
-	int blocks; /* number of blocks in super vcap (if applicable) */
 	bool ingress; /* is vcap in the ingress path */
 };
 

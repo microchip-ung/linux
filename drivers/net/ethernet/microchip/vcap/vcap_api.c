@@ -2927,6 +2927,65 @@ int vcap_del_rule(struct vcap_control *vctrl, struct net_device *ndev, u32 id)
 }
 EXPORT_SYMBOL_GPL(vcap_del_rule);
 
+/* Widen the address range of a VCAP by addrs addresses at the bottom.
+ *
+ * The API packs rules downwards from the top of the range, so lowering
+ * first_valid_addr leaves every rule where it is. A VCAP that had no addresses
+ * at all is given its first range here.
+ *
+ * Must be called with the vcap lock held, as must the helpers below.
+ */
+int vcap_admin_grow(struct vcap_admin *admin, int first_valid_addr, int addrs)
+{
+	int ret = vcap_api_check(admin->vctrl);
+
+	if (ret)
+		return ret;
+
+	if (admin->last_valid_addr < admin->first_valid_addr) {
+		admin->last_valid_addr = first_valid_addr + addrs - 1;
+		admin->last_used_addr = admin->last_valid_addr + 1;
+	} else if (WARN_ON(first_valid_addr + addrs !=
+			   admin->first_valid_addr)) {
+		return -EINVAL;
+	}
+	admin->first_valid_addr = first_valid_addr;
+
+	return 0;
+}
+EXPORT_SYMBOL_GPL(vcap_admin_grow);
+
+/* Move a VCAP and all of its rules by offset addresses.
+ *
+ * The caller must have made the destination addresses part of this VCAP
+ * already, so that the move stays within it. Relative rule order and the
+ * distance from each rule to the top of the range are preserved, so this is
+ * invisible to rule placement.
+ */
+int vcap_admin_relocate(struct vcap_admin *admin, int offset)
+{
+	int count, ret = vcap_api_check(admin->vctrl);
+	struct vcap_rule_internal *ri;
+
+	if (ret)
+		return ret;
+
+	count = admin->last_valid_addr + 1 - admin->last_used_addr;
+	if (count > 0)
+		admin->vctrl->ops->move(admin, admin->last_used_addr, offset,
+					count);
+
+	list_for_each_entry(ri, &admin->rules, list)
+		ri->addr += offset;
+
+	admin->first_valid_addr += offset;
+	admin->last_valid_addr += offset;
+	admin->last_used_addr += offset;
+
+	return 0;
+}
+EXPORT_SYMBOL_GPL(vcap_admin_relocate);
+
 /* Delete all rules in the VCAP instance */
 int vcap_del_rules(struct vcap_control *vctrl, struct vcap_admin *admin)
 {

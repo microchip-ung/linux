@@ -285,6 +285,10 @@ void vcap_set_tc_exterr(struct flow_cls_offload *fco, struct vcap_rule *vrule);
 /* Cleanup a VCAP instance */
 int vcap_del_rules(struct vcap_control *vctrl, struct vcap_admin *admin);
 
+/* Address range management for VCAPs backed by a shared pool of blocks */
+int vcap_admin_grow(struct vcap_admin *admin, int first_valid_addr, int addrs);
+int vcap_admin_relocate(struct vcap_admin *admin, int offset);
+
 int vcap_rule_get_address(struct vcap_control *vctrl, u32 id,
 			  struct vcap_address *addr);
 

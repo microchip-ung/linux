@@ -12,8 +12,6 @@ const struct sparx5_vcap_inst lan969x_vcap_inst_cfg[] = {
 		.lookups_per_instance = SPARX5_IS0_LOOKUPS / 3,
 		.first_cid = SPARX5_VCAP_CID_IS0_L0,
 		.last_cid = SPARX5_VCAP_CID_IS0_L2 - 1,
-		.blockno = 2,
-		.blocks = 1,
 		.ingress = true,
 	},
 	{
@@ -24,8 +22,6 @@ const struct sparx5_vcap_inst lan969x_vcap_inst_cfg[] = {
 		.lookups_per_instance = SPARX5_IS0_LOOKUPS / 3,
 		.first_cid = SPARX5_VCAP_CID_IS0_L2,
 		.last_cid = SPARX5_VCAP_CID_IS0_L4 - 1,
-		.blockno = 3,
-		.blocks = 1,
 		.ingress = true,
 	},
 	{
@@ -36,8 +32,6 @@ const struct sparx5_vcap_inst lan969x_vcap_inst_cfg[] = {
 		.lookups_per_instance = SPARX5_IS0_LOOKUPS / 3,
 		.first_cid = SPARX5_VCAP_CID_IS0_L4,
 		.last_cid = SPARX5_VCAP_CID_IS0_MAX,
-		.blockno = 4,
-		.blocks = 1,
 		.ingress = true,
 	},
 	{
@@ -48,8 +42,6 @@ const struct sparx5_vcap_inst lan969x_vcap_inst_cfg[] = {
 		.lookups_per_instance = SPARX5_IS2_LOOKUPS / 2,
 		.first_cid = SPARX5_VCAP_CID_IS2_L0,
 		.last_cid = SPARX5_VCAP_CID_IS2_L2 - 1,
-		.blockno = 0,
-		.blocks = 1,
 		.ingress = true,
 	},
 	{
@@ -60,8 +52,6 @@ const struct sparx5_vcap_inst lan969x_vcap_inst_cfg[] = {
 		.lookups_per_instance = SPARX5_IS2_LOOKUPS / 2,
 		.first_cid = SPARX5_VCAP_CID_IS2_L2,
 		.last_cid = SPARX5_VCAP_CID_IS2_MAX,
-		.blockno = 1,
-		.blocks = 1,
 		.ingress = true,
 	},
 	{
@@ -90,8 +80,6 @@ const struct sparx5_vcap_inst lan969x_vcap_inst_cfg[] = {
 		.lookups_per_instance = SPARX5_LPM_LOOKUPS,
 		.first_cid = SPARX5_VCAP_CID_LPM_L0,
 		.last_cid = SPARX5_VCAP_CID_LPM_MAX,
-		.blockno = 5,
-		.blocks = 1,
 		.ingress = true,
 	},
 };
