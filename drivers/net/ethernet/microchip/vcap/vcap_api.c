@@ -2643,6 +2643,11 @@ int vcap_add_rule(struct vcap_rule *rule)
 	if (ret < 0) {
 		pr_err("%s:%d: could not insert rule in vcap list: %d\n",
 		       __func__, __LINE__, ret);
+		/* vcap_rule_make_room() may have taken address range for a
+		 * rule that is not going to be added after all
+		 */
+		if (ri->vctrl->ops->shrink)
+			ri->vctrl->ops->shrink(ri->admin);
 		goto out;
 	}
 	vcap_move_rules(ri, &move);
@@ -2922,6 +2927,13 @@ int vcap_del_rule(struct vcap_control *vctrl, struct net_device *ndev, u32 id)
 	/* Delete the rule from the list of rules and the cache */
 	list_del(&ri->list);
 	vcap_free_rule(&ri->data);
+
+	/* The addresses the rule occupied may be a whole block the client can
+	 * take back.
+	 */
+	if (vctrl->ops->shrink)
+		vctrl->ops->shrink(admin);
+
 	vcap_unlock(admin);
 	return err;
 }
@@ -2954,6 +2966,32 @@ int vcap_admin_grow(struct vcap_admin *admin, int first_valid_addr, int addrs)
 	return 0;
 }
 EXPORT_SYMBOL_GPL(vcap_admin_grow);
+
+/* Narrow the address range of a VCAP by addrs addresses at the bottom.
+ *
+ * Fails if any rule occupies the addresses that are given up. A VCAP left with
+ * no addresses is returned to having no range at all.
+ */
+int vcap_admin_shrink(struct vcap_admin *admin, int addrs)
+{
+	int ret = vcap_api_check(admin->vctrl);
+
+	if (ret)
+		return ret;
+
+	if (admin->last_used_addr < admin->first_valid_addr + addrs)
+		return -EBUSY;
+
+	admin->first_valid_addr += addrs;
+	if (admin->first_valid_addr > admin->last_valid_addr) {
+		admin->first_valid_addr = 0;
+		admin->last_valid_addr = -1;
+		admin->last_used_addr = 0;
+	}
+
+	return 0;
+}
+EXPORT_SYMBOL_GPL(vcap_admin_shrink);
 
 /* Move a VCAP and all of its rules by offset addresses.
  *

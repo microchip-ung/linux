@@ -218,6 +218,11 @@ static int test_grow_size; /* addresses in one block */
 static int test_grow_base; /* first address of the first block taken */
 static int test_grow_calls;
 static bool test_grow_refuse; /* report space but refuse to hand it out */
+static int test_shrink_calls;
+/* A second instance holding the block that is handed out, which has to be
+ * moved out of the way first. Left NULL unless a test asks for it.
+ */
+static struct vcap_admin *test_grow_slide;
 
 static int test_growable(struct vcap_admin *admin)
 {
@@ -236,10 +241,30 @@ static int test_grow(struct vcap_admin *admin)
 	else
 		first = admin->first_valid_addr - test_grow_size;
 
+	if (test_grow_slide && test_grow_slide != admin)
+		vcap_admin_relocate(test_grow_slide, -test_grow_size);
+
 	test_grow_blocks--;
 	test_grow_calls++;
 
 	return vcap_admin_grow(admin, first, test_grow_size);
+}
+
+static void test_shrink(struct vcap_admin *admin)
+{
+	if (!test_grow_size)
+		return;
+
+	while (admin->last_valid_addr >= admin->first_valid_addr) {
+		if (vcap_admin_shrink(admin, test_grow_size))
+			return;
+
+		if (test_grow_slide && test_grow_slide != admin)
+			vcap_admin_relocate(test_grow_slide, test_grow_size);
+
+		test_grow_blocks++;
+		test_shrink_calls++;
+	}
 }
 
 static const struct vcap_operations test_callbacks = {
@@ -253,6 +278,7 @@ static const struct vcap_operations test_callbacks = {
 	.move = test_cache_move,
 	.growable = test_growable,
 	.grow = test_grow,
+	.shrink = test_shrink,
 	.port_info = vcap_test_port_info,
 };
 
@@ -279,6 +305,20 @@ static void vcap_test_api_init(struct vcap_admin *admin)
 	test_grow_size = 0;
 	test_grow_base = 0;
 	test_grow_calls = 0;
+	test_shrink_calls = 0;
+	test_grow_slide = NULL;
+}
+
+/* Add a second VCAP instance to the control that vcap_test_api_init() has
+ * already set up for the first one
+ */
+static void vcap_test_api_add(struct vcap_admin *admin)
+{
+	INIT_LIST_HEAD(&admin->list);
+	INIT_LIST_HEAD(&admin->rules);
+	INIT_LIST_HEAD(&admin->enabled);
+	admin->vctrl = &test_vctrl;
+	list_add_tail(&admin->list, &test_vctrl.list);
 }
 
 /* Helper function to create a rule of a specific size */
@@ -2518,6 +2558,170 @@ static void vcap_api_rule_grow_lost_race_test(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, 0, vcap_del_rule(&test_vctrl, &test_netdev, 100));
 }
 
+/* Deleting the rules gives the blocks back, and the VCAP ends up with no
+ * addresses at all again
+ */
+static void vcap_api_rule_shrink_test(struct kunit *test)
+{
+	static u32 keydata[32] = {};
+	static u32 mskdata[32] = {};
+	static u32 actdata[32] = {};
+	struct vcap_admin admin = {
+		.vtype = VCAP_TYPE_IS0,
+		.first_cid = 10000,
+		.last_cid = 19999,
+		.lookups = 4,
+		.cache = {
+			.keystream = keydata,
+			.maskstream = mskdata,
+			.actionstream = actdata,
+		},
+	};
+	int ret;
+
+	test_grow_admin_init(&admin, 3, false);
+	test_init_rule_deletion();
+
+	test_vcap_xn_rule_creator(test, 10000, VCAP_USER_QOS, 100, 100, 12,
+				  TEST_GROW_BASE);
+	test_vcap_xn_rule_creator(test, 10000, VCAP_USER_QOS, 200, 200, 12,
+				  TEST_GROW_BASE - 12);
+	KUNIT_EXPECT_EQ(test, 2, test_grow_calls);
+	KUNIT_EXPECT_EQ(test, 1, test_grow_blocks);
+
+	/* The lowest rule goes first, so its block is released at once */
+	ret = vcap_del_rule(&test_vctrl, &test_netdev, 200);
+	KUNIT_EXPECT_EQ(test, 0, ret);
+	KUNIT_EXPECT_EQ(test, 1, test_shrink_calls);
+	KUNIT_EXPECT_EQ(test, 2, test_grow_blocks);
+	KUNIT_EXPECT_EQ(test, TEST_GROW_BASE, admin.first_valid_addr);
+
+	ret = vcap_del_rule(&test_vctrl, &test_netdev, 100);
+	KUNIT_EXPECT_EQ(test, 0, ret);
+	KUNIT_EXPECT_EQ(test, 2, test_shrink_calls);
+	KUNIT_EXPECT_EQ(test, 3, test_grow_blocks);
+	KUNIT_EXPECT_EQ(test, 0, admin.first_valid_addr);
+	KUNIT_EXPECT_EQ(test, -1, admin.last_valid_addr);
+}
+
+/* The block a VCAP is given may be held by another instance, which is then
+ * moved to the block below to make room. Its rules must follow it, and the
+ * rules of the instance that is growing must not move at all.
+ */
+static void vcap_api_rule_relocate_test(struct kunit *test)
+{
+	static u32 keydata[32] = {};
+	static u32 mskdata[32] = {};
+	static u32 actdata[32] = {};
+	static u32 nkeydata[32] = {};
+	static u32 nmskdata[32] = {};
+	static u32 nactdata[32] = {};
+	struct vcap_admin neighbour = {
+		.vtype = VCAP_TYPE_IS0,
+		.first_cid = 20000,
+		.last_cid = 29999,
+		.lookups = 4,
+		.cache = {
+			.keystream = nkeydata,
+			.maskstream = nmskdata,
+			.actionstream = nactdata,
+		},
+	};
+	struct vcap_admin admin = {
+		.vtype = VCAP_TYPE_IS0,
+		.first_cid = 10000,
+		.last_cid = 19999,
+		.lookups = 4,
+		.cache = {
+			.keystream = keydata,
+			.maskstream = mskdata,
+			.actionstream = actdata,
+		},
+	};
+	struct vcap_address addr;
+	int ret;
+
+	vcap_test_api_init(&neighbour);
+	vcap_test_api_add(&admin);
+	test_grow_size = TEST_GROW_SIZE;
+	test_grow_base = TEST_GROW_BASE;
+	test_grow_blocks = 1;
+
+	/* The neighbour holds the block below the one the VCAP under test
+	 * holds, and one block below that is free
+	 */
+	neighbour.first_valid_addr = TEST_GROW_BASE;
+	neighbour.last_valid_addr = TEST_GROW_BASE + TEST_GROW_SIZE - 1;
+	neighbour.last_used_addr = neighbour.last_valid_addr + 1;
+	admin.first_valid_addr = TEST_GROW_BASE + TEST_GROW_SIZE;
+	admin.last_valid_addr = TEST_GROW_BASE + 2 * TEST_GROW_SIZE - 1;
+	admin.last_used_addr = admin.last_valid_addr + 1;
+
+	/* One rule each, which fills both blocks */
+	test_vcap_xn_rule_creator(test, 20000, VCAP_USER_QOS, 100, 100, 12,
+				  TEST_GROW_BASE);
+	test_vcap_xn_rule_creator(test, 10000, VCAP_USER_QOS, 100, 200, 12,
+				  TEST_GROW_BASE + TEST_GROW_SIZE);
+	KUNIT_EXPECT_EQ(test, 0, test_grow_calls);
+
+	test_grow_slide = &neighbour;
+
+	/* Appended below the rule that is there, so it only fits once the
+	 * neighbour has moved down and its block has been handed over
+	 */
+	test_vcap_xn_rule_creator(test, 10000, VCAP_USER_QOS, 200, 300, 12,
+				  TEST_GROW_BASE);
+	KUNIT_EXPECT_EQ(test, 1, test_grow_calls);
+
+	/* The move covers the neighbour's rules, not its whole block */
+	KUNIT_EXPECT_EQ(test, TEST_GROW_BASE, test_move_addr);
+	KUNIT_EXPECT_EQ(test, -TEST_GROW_SIZE, test_move_offset);
+	KUNIT_EXPECT_EQ(test, TEST_GROW_SIZE, test_move_count);
+
+	KUNIT_EXPECT_EQ(test, TEST_GROW_BASE - TEST_GROW_SIZE,
+			neighbour.first_valid_addr);
+	KUNIT_EXPECT_EQ(test, TEST_GROW_BASE - 1, neighbour.last_valid_addr);
+	KUNIT_EXPECT_EQ(test, TEST_GROW_BASE - TEST_GROW_SIZE,
+			neighbour.last_used_addr);
+
+	/* The VCAP under test took over the block the neighbour left */
+	KUNIT_EXPECT_EQ(test, TEST_GROW_BASE, admin.first_valid_addr);
+	KUNIT_EXPECT_EQ(test, TEST_GROW_BASE + 2 * TEST_GROW_SIZE - 1,
+			admin.last_valid_addr);
+
+	ret = vcap_rule_get_address(&test_vctrl, 100, &addr);
+	KUNIT_EXPECT_EQ(test, 0, ret);
+	KUNIT_EXPECT_EQ(test, TEST_GROW_BASE - TEST_GROW_SIZE, addr.start);
+	KUNIT_EXPECT_EQ(test, TEST_GROW_SIZE, addr.size);
+
+	ret = vcap_rule_get_address(&test_vctrl, 200, &addr);
+	KUNIT_EXPECT_EQ(test, 0, ret);
+	KUNIT_EXPECT_EQ(test, TEST_GROW_BASE + TEST_GROW_SIZE, addr.start);
+
+	/* Giving the block back moves the neighbour the other way */
+	test_init_rule_deletion();
+	ret = vcap_del_rule(&test_vctrl, &test_netdev, 300);
+	KUNIT_EXPECT_EQ(test, 0, ret);
+	KUNIT_EXPECT_EQ(test, 1, test_shrink_calls);
+	KUNIT_EXPECT_EQ(test, 1, test_grow_blocks);
+
+	KUNIT_EXPECT_EQ(test, TEST_GROW_BASE - TEST_GROW_SIZE, test_move_addr);
+	KUNIT_EXPECT_EQ(test, TEST_GROW_SIZE, test_move_offset);
+	KUNIT_EXPECT_EQ(test, TEST_GROW_SIZE, test_move_count);
+
+	KUNIT_EXPECT_EQ(test, TEST_GROW_BASE, neighbour.first_valid_addr);
+	KUNIT_EXPECT_EQ(test, TEST_GROW_BASE + TEST_GROW_SIZE,
+			admin.first_valid_addr);
+
+	ret = vcap_rule_get_address(&test_vctrl, 100, &addr);
+	KUNIT_EXPECT_EQ(test, 0, ret);
+	KUNIT_EXPECT_EQ(test, TEST_GROW_BASE, addr.start);
+
+	test_grow_slide = NULL;
+	KUNIT_EXPECT_EQ(test, 0, vcap_del_rule(&test_vctrl, &test_netdev, 200));
+	KUNIT_EXPECT_EQ(test, 0, vcap_del_rule(&test_vctrl, &test_netdev, 100));
+}
+
 /* A rule is refused once the pool is empty */
 static void vcap_api_rule_grow_exhausted_test(struct kunit *test)
 {
@@ -2566,6 +2770,8 @@ static struct kunit_case vcap_api_rule_grow_test_cases[] = {
 	KUNIT_CASE(vcap_api_rule_grow_first_test),
 	KUNIT_CASE(vcap_api_rule_grow_append_test),
 	KUNIT_CASE(vcap_api_rule_grow_insert_test),
+	KUNIT_CASE(vcap_api_rule_shrink_test),
+	KUNIT_CASE(vcap_api_rule_relocate_test),
 	KUNIT_CASE(vcap_api_rule_grow_lost_race_test),
 	KUNIT_CASE(vcap_api_rule_grow_exhausted_test),
 	{}

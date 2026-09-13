@@ -286,6 +286,11 @@ struct vcap_operations {
 	 */
 	int (*grow)
 		(struct vcap_admin *admin);
+	/* optional: give back address range the VCAP no longer uses. Called
+	 * with the vcap lock held.
+	 */
+	void (*shrink)
+		(struct vcap_admin *admin);
 	/* informational */
 	int (*port_info)
 		(struct net_device *ndev,

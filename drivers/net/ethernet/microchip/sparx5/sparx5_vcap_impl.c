@@ -1757,6 +1757,68 @@ static void sparx5_vcap_pool_slide_down(struct sparx5 *sparx5,
 	pool->core_owner[released] = NULL;
 }
 
+/* Move a VCAP instance one core up, into the free core above it. The mirror
+ * image of sparx5_vcap_pool_slide_down().
+ */
+static void sparx5_vcap_pool_slide_up(struct sparx5 *sparx5,
+				      struct vcap_admin *admin)
+{
+	struct sparx5_vcap_pool *pool = &sparx5->vcap_pool;
+	int map_id, cores;
+	u32 low, high;
+
+	map_id = sparx5_vcap_admin_map_id(sparx5, admin);
+	cores = sparx5_vcap_admin_cores(pool, admin);
+	low = sparx5_vcap_admin_low_core(pool, admin);
+	high = low + cores - 1;
+
+	sparx5_vcap_core_map(sparx5, high + 1, map_id);
+	vcap_admin_relocate(admin, (int)pool->core_size);
+	sparx5_vcap_super_range_init(sparx5, low * pool->core_size,
+				     pool->core_size);
+	sparx5_vcap_core_map(sparx5, low, SPARX5_VCAP_MAP_NONE);
+
+	pool->core_owner[high + 1] = admin;
+	pool->core_owner[low] = NULL;
+}
+
+/* Return the cores of a VCAP instance that no longer hold any rule.
+ *
+ * Only the lowest core of a VCAP can be given back, because the rules sit at
+ * the top of its address range. Every VCAP group below then slides one core up
+ * to close the hole, highest group first, so the free cores end up at the
+ * bottom of the pool again.
+ */
+static void sparx5_vcap_shrink(struct vcap_admin *admin)
+{
+	struct sparx5 *sparx5 = admin->vctrl->priv;
+	struct sparx5_vcap_pool *pool;
+	int free;
+
+	if (sparx5_vcap_admin_map_id(sparx5, admin) == SPARX5_VCAP_MAP_NONE)
+		return;
+
+	pool = &sparx5->vcap_pool;
+
+	while (sparx5_vcap_admin_cores(pool, admin)) {
+		free = sparx5_vcap_admin_low_core(pool, admin);
+		if (vcap_admin_shrink(admin, pool->core_size))
+			break;
+
+		sparx5_vcap_super_range_init(sparx5, free * pool->core_size,
+					     pool->core_size);
+		sparx5_vcap_core_map(sparx5, free, SPARX5_VCAP_MAP_NONE);
+		pool->core_owner[free] = NULL;
+
+		while (free > 0 && pool->core_owner[free - 1]) {
+			struct vcap_admin *below = pool->core_owner[free - 1];
+
+			free -= sparx5_vcap_admin_cores(pool, below);
+			sparx5_vcap_pool_slide_up(sparx5, below);
+		}
+	}
+}
+
 /* Report how many addresses a VCAP instance could still be given */
 static int sparx5_vcap_growable(struct vcap_admin *admin)
 {
@@ -1833,6 +1895,7 @@ static const struct vcap_operations sparx5_vcap_ops = {
 	.move = sparx5_vcap_move,
 	.growable = sparx5_vcap_growable,
 	.grow = sparx5_vcap_grow,
+	.shrink = sparx5_vcap_shrink,
 	.port_info = sparx5_port_info,
 };
 
