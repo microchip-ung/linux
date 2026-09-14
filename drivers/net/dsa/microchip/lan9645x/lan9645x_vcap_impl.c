@@ -691,7 +691,6 @@ static void lan9645x_vcap_admin_free(struct vcap_admin *admin)
 	kfree(admin->cache.keystream);
 	kfree(admin->cache.maskstream);
 	kfree(admin->cache.actionstream);
-	mutex_destroy(&admin->lock);
 	kfree(admin);
 }
 
@@ -705,7 +704,6 @@ lan9645x_vcap_admin_alloc(struct lan9645x *lan9645x, struct vcap_control *ctrl,
 	if (!admin)
 		return ERR_PTR(-ENOMEM);
 
-	mutex_init(&admin->lock);
 	INIT_LIST_HEAD(&admin->list);
 	INIT_LIST_HEAD(&admin->rules);
 	INIT_LIST_HEAD(&admin->enabled);
@@ -1201,6 +1199,7 @@ int lan9645x_vcap_init(struct lan9645x *lan9645x)
 	ctrl->ops = &lan9645x_vcap_ops;
 
 	INIT_LIST_HEAD(&ctrl->list);
+	mutex_init(&ctrl->lock);
 	for (int i = 0; i < ARRAY_SIZE(lan9645x_vcap_inst_cfg); ++i) {
 		cfg = &lan9645x_vcap_inst_cfg[i];
 
@@ -1260,5 +1259,6 @@ void lan9645x_vcap_deinit(struct lan9645x *lan9645x)
 		list_del(&admin->list);
 		lan9645x_vcap_admin_free(admin);
 	}
+	mutex_destroy(&ctrl->lock);
 	kfree(ctrl);
 }

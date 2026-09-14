@@ -1146,14 +1146,14 @@ int vcap_lookup_rule_by_cookie_ndev(struct vcap_control *vctrl, u64 cookie,
 	int id = 0;
 
 	list_for_each_entry(admin, &vctrl->list, list) {
-		mutex_lock(&admin->lock);
+		vcap_lock(admin);
 		list_for_each_entry(ri, &admin->rules, list) {
 			if (ri->data.cookie == cookie && ri->ndev == ndev) {
 				id = ri->data.id;
 				break;
 			}
 		}
-		mutex_unlock(&admin->lock);
+		vcap_unlock(admin);
 		if (id)
 			return id;
 	}
@@ -3809,15 +3809,15 @@ int vcap_update_counters(struct vcap_control *vctrl)
 	int err = 0;
 
 	list_for_each_entry(admin, &vctrl->list, list) {
-		mutex_lock(&admin->lock);
+		vcap_lock(admin);
 		list_for_each_entry(ri, &admin->rules, list) {
 			err = vcap_read_counter(ri, &temp);
 			if (err) {
-				mutex_unlock(&admin->lock);
+				vcap_unlock(admin);
 				return err;
 			}
 		}
-		mutex_unlock(&admin->lock);
+		vcap_unlock(admin);
 	}
 
 	return err;
