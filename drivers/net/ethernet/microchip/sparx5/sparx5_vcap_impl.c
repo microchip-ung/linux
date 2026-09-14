@@ -217,6 +217,12 @@ static void sparx5_vcap_wait_es2_update(struct sparx5 *sparx5)
 			  false, sparx5, VCAP_ES2_CTRL);
 }
 
+/* Name a VCAP instance the way its debugfs file is named, for log lines */
+static const char *sparx5_vcap_admin_name(struct vcap_admin *admin)
+{
+	return admin->vctrl->vcaps[admin->vtype].name;
+}
+
 /* Is this VCAP backed by the shared pool of super VCAP cores */
 static bool sparx5_vcap_is_super(enum vcap_type vtype)
 {
@@ -1755,6 +1761,10 @@ static void sparx5_vcap_pool_slide_down(struct sparx5 *sparx5,
 
 	pool->core_owner[low - 1] = admin;
 	pool->core_owner[released] = NULL;
+
+	dev_dbg(sparx5->dev, "vcap %s_%d: cores %u-%u slid down to %u-%u\n",
+		sparx5_vcap_admin_name(admin), admin->vinst, low, released,
+		low - 1, released - 1);
 }
 
 /* Move a VCAP instance one core up, into the free core above it. The mirror
@@ -1780,6 +1790,10 @@ static void sparx5_vcap_pool_slide_up(struct sparx5 *sparx5,
 
 	pool->core_owner[high + 1] = admin;
 	pool->core_owner[low] = NULL;
+
+	dev_dbg(sparx5->dev, "vcap %s_%d: cores %u-%u slid up to %u-%u\n",
+		sparx5_vcap_admin_name(admin), admin->vinst, low, high,
+		low + 1, high + 1);
 }
 
 /* Return the cores of a VCAP instance that no longer hold any rule.
@@ -1809,6 +1823,11 @@ static void sparx5_vcap_shrink(struct vcap_admin *admin)
 					     pool->core_size);
 		sparx5_vcap_core_map(sparx5, free, SPARX5_VCAP_MAP_NONE);
 		pool->core_owner[free] = NULL;
+
+		dev_dbg(sparx5->dev,
+			"vcap %s_%d: gave back core %d, %d left in the pool\n",
+			sparx5_vcap_admin_name(admin), admin->vinst, free,
+			sparx5_vcap_pool_free_cnt(pool));
 
 		while (free > 0 && pool->core_owner[free - 1]) {
 			struct vcap_admin *below = pool->core_owner[free - 1];
@@ -1854,8 +1873,11 @@ static int sparx5_vcap_grow(struct vcap_admin *admin)
 		return -EINVAL;
 
 	free = sparx5_vcap_pool_top_free(pool);
-	if (free < 0)
+	if (free < 0) {
+		dev_dbg(sparx5->dev, "vcap %s_%d: pool empty, cannot grow\n",
+			sparx5_vcap_admin_name(admin), admin->vinst);
 		return free;
+	}
 
 	if (sparx5_vcap_admin_cores(pool, admin))
 		target = sparx5_vcap_admin_low_core(pool, admin) - 1;
@@ -1880,6 +1902,10 @@ static int sparx5_vcap_grow(struct vcap_admin *admin)
 	}
 
 	pool->core_owner[target] = admin;
+
+	dev_dbg(sparx5->dev, "vcap %s_%d: took core %d, %d left in the pool\n",
+		sparx5_vcap_admin_name(admin), admin->vinst, target,
+		sparx5_vcap_pool_free_cnt(pool));
 
 	return 0;
 }
@@ -2420,6 +2446,9 @@ static int sparx5_vcap_pool_init(struct sparx5 *sparx5)
 				   GFP_KERNEL);
 	if (!pool->core_owner)
 		return -ENOMEM;
+
+	dev_dbg(sparx5->dev, "vcap pool: %u cores of %u addresses\n",
+		pool->core_cnt, pool->core_size);
 
 	for (core = 0; core < pool->core_cnt; ++core)
 		sparx5_vcap_core_map(sparx5, core, SPARX5_VCAP_MAP_NONE);
