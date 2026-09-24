@@ -40,5 +40,23 @@ int sparx5_frer_vlan_cfg_get(struct sparx5 *sparx5, u16 vid,
 
 int sparx5_frer_init(struct sparx5 *sparx5)
 {
+	/* Enable R-Tagging and disable HSR tagging as they are mutually
+	 * exclusive.
+	 */
+	spx5_rmw(ANA_CL_RTAG_CFG_RTAG_TPID_ENA_SET(1) |
+		 ANA_CL_RTAG_CFG_HSR_TPID_ENA_SET(0),
+		 ANA_CL_RTAG_CFG_RTAG_TPID_ENA |
+		 ANA_CL_RTAG_CFG_HSR_TPID_ENA, sparx5, ANA_CL_RTAG_CFG);
+
+	spx5_rmw(EACL_RTAG_CFG_RTAG_TPID_ENA_SET(1) |
+		 EACL_RTAG_CFG_HSR_TPID_ENA_SET(0),
+		 EACL_RTAG_CFG_RTAG_TPID_ENA |
+		 EACL_RTAG_CFG_HSR_TPID_ENA, sparx5, EACL_RTAG_CFG);
+
+	spx5_rmw(REW_COMMON_CTRL_RTAG_TPID_ENA_SET(1) |
+		 REW_COMMON_CTRL_ETAG_TPID_ENA_SET(0),
+		 REW_COMMON_CTRL_RTAG_TPID_ENA |
+		 REW_COMMON_CTRL_ETAG_TPID_ENA, sparx5, REW_COMMON_CTRL);
+
 	return 0;
 }
