@@ -520,15 +520,17 @@ int lan966x_fdma_napi_poll(struct napi_struct *napi, int weight)
 
 allocate_new:
 	/* Allocate new pages and map them */
-	while (dcb_reload != fdma->dcb_index) {
-		old_dcb = dcb_reload;
-		dcb_reload++;
-		dcb_reload &= fdma->n_dcbs - 1;
+	if (dcb_reload != fdma->dcb_index) {
+		while (dcb_reload != fdma->dcb_index) {
+			old_dcb = dcb_reload;
+			dcb_reload++;
+			dcb_reload &= fdma->n_dcbs - 1;
 
-		fdma_dcb_add(fdma,
-			     old_dcb,
-			     FDMA_DCB_INFO_DATAL(fdma->db_size),
-			     FDMA_DCB_STATUS_INTR);
+			fdma_dcb_add(fdma,
+				     old_dcb,
+				     FDMA_DCB_INFO_DATAL(fdma->db_size),
+				     FDMA_DCB_STATUS_INTR);
+		}
 
 		lan966x_fdma_rx_reload(rx);
 	}
