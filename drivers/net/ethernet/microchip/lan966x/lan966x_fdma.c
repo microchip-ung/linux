@@ -387,22 +387,21 @@ static void lan966x_fdma_tx_clear_buf(struct lan966x *lan966x, int weight)
 	spin_unlock(&lan966x->tx_lock);
 }
 
-static int lan966x_fdma_rx_check_frame(struct lan966x_rx *rx, u64 *src_port)
+static int lan966x_fdma_rx_check_frame(struct lan966x_rx *rx, u32 len,
+				       u64 *src_port)
 {
 	struct lan966x *lan966x = rx->lan966x;
 	struct fdma *fdma = rx->fdma;
 	struct lan966x_port *port;
-	struct fdma_db *db;
 	struct page *page;
 
-	db = fdma_db_next_get(fdma);
 	page = rx->page[fdma->dcb_index][fdma->db_index];
 	if (unlikely(!page))
 		return FDMA_ERROR;
 
 	dma_sync_single_for_cpu(lan966x->dev,
 				page_pool_get_dma_addr(page) + XDP_PACKET_HEADROOM,
-				FDMA_DCB_STATUS_BLOCKL(db->status),
+				len,
 				DMA_FROM_DEVICE);
 
 	lan966x_ifh_get_src_port(page_address(page) + XDP_PACKET_HEADROOM,
@@ -414,21 +413,18 @@ static int lan966x_fdma_rx_check_frame(struct lan966x_rx *rx, u64 *src_port)
 	if (!lan966x_xdp_port_present(port))
 		return FDMA_PASS;
 
-	return lan966x_xdp_run(port, page, FDMA_DCB_STATUS_BLOCKL(db->status));
+	return lan966x_xdp_run(port, page, len);
 }
 
 static struct sk_buff *lan966x_fdma_rx_get_frame(struct lan966x_rx *rx,
-						 u64 src_port)
+						 u64 src_port, u32 len)
 {
 	struct lan966x *lan966x = rx->lan966x;
 	struct fdma *fdma = rx->fdma;
-	struct fdma_db *db;
 	struct sk_buff *skb;
 	struct page *page;
 	u64 timestamp;
 
-	/* Get the received frame and unmap it */
-	db = fdma_db_next_get(fdma);
 	page = rx->page[fdma->dcb_index][fdma->db_index];
 
 	skb = build_skb(page_address(page), fdma->db_size);
@@ -438,7 +434,7 @@ static struct sk_buff *lan966x_fdma_rx_get_frame(struct lan966x_rx *rx,
 	skb_mark_for_recycle(skb);
 
 	skb_reserve(skb, XDP_PACKET_HEADROOM);
-	skb_put(skb, FDMA_DCB_STATUS_BLOCKL(db->status));
+	skb_put(skb, len);
 
 	lan966x_ifh_get_timestamp(skb->data, &timestamp);
 
@@ -479,6 +475,8 @@ int lan966x_fdma_napi_poll(struct napi_struct *napi, int weight)
 	bool redirect = false;
 	struct sk_buff *skb;
 	u64 src_port;
+	u64 status;
+	u32 len;
 
 	dcb_reload = fdma->dcb_index;
 
@@ -486,12 +484,14 @@ int lan966x_fdma_napi_poll(struct napi_struct *napi, int weight)
 
 	/* Get all received skb */
 	while (counter < weight) {
-		if (!fdma_has_frames(fdma))
+		status = fdma_db_next_get(fdma)->status;
+		if (!(status & FDMA_DCB_STATUS_DONE))
 			break;
 
+		len = FDMA_DCB_STATUS_BLOCKL(status);
 		counter++;
 
-		switch (lan966x_fdma_rx_check_frame(rx, &src_port)) {
+		switch (lan966x_fdma_rx_check_frame(rx, len, &src_port)) {
 		case FDMA_PASS:
 			break;
 		case FDMA_ERROR:
@@ -510,7 +510,7 @@ int lan966x_fdma_napi_poll(struct napi_struct *napi, int weight)
 			continue;
 		}
 
-		skb = lan966x_fdma_rx_get_frame(rx, src_port);
+		skb = lan966x_fdma_rx_get_frame(rx, src_port, len);
 		fdma_dcb_advance(fdma);
 		if (!skb)
 			goto allocate_new;
