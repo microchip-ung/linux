@@ -11,6 +11,9 @@
 #define SPX5_FRER_ISDX_CNT 4096
 static struct mchp_iflow_cfg sparx5_frer_iflow_cfg[SPX5_FRER_ISDX_CNT];
 
+/* Egress ports per stream; the u16 uAPI split_mask cannot hold ports >= 16. */
+static DECLARE_BITMAP(sparx5_frer_iflow_ports[SPX5_FRER_ISDX_CNT], SPX5_PORTS);
+
 /* Enable the FRER sequence number generator for this ISDX. */
 static void sparx5_frer_gen_update(struct sparx5 *sparx5, u16 isdx, bool reset)
 {
@@ -21,29 +24,88 @@ static void sparx5_frer_gen_update(struct sparx5 *sparx5, u16 isdx, bool reset)
 		sparx5, ANA_AC_FRER_GEN(isdx));
 }
 
-int sparx5_frer_iflow_cfg_get(struct sparx5 *sparx5, u16 id,
-			      struct mchp_iflow_cfg *cfg)
+static void sparx5_frer_port_mask_write(struct sparx5 *sparx5, u16 isdx,
+					const unsigned long *ports)
 {
-	if (id >= regs->gcnt[GC_ANA_AC_FRER_GEN])
+	u32 mask[3] = {0};
+
+	bitmap_to_arr32(mask, ports, SPX5_PORTS);
+	spx5_wr(mask[0], sparx5, ANA_L2_PORT_MASK_CFG(isdx));
+
+	if (is_sparx5(sparx5)) {
+		spx5_wr(mask[1], sparx5, ANA_L2_PORT_MASK_CFG1(isdx));
+		spx5_wr(mask[2], sparx5, ANA_L2_PORT_MASK_CFG2(isdx));
+	}
+}
+
+/* Replicate a stream through its ISDX port mask. */
+static void sparx5_frer_split_update(struct sparx5 *sparx5, u16 isdx,
+				     const unsigned long *ports,
+				     const unsigned long *old)
+{
+	DECLARE_BITMAP(mask, SPX5_PORTS);
+
+	if (bitmap_empty(ports, SPX5_PORTS)) {
+		spx5_rmw(ANA_L2_SERVICE_CTRL_PORT_MASK_REPLACE_ENA_SET(0),
+			 ANA_L2_SERVICE_CTRL_PORT_MASK_REPLACE_ENA,
+			 sparx5, ANA_L2_SERVICE_CTRL(isdx));
+
+		/* Restore the mask to its reset value, all ports. */
+		bitmap_zero(mask, SPX5_PORTS);
+		bitmap_set(mask, 0, sparx5->data->consts->n_ports);
+		sparx5_frer_port_mask_write(sparx5, isdx, mask);
+		return;
+	}
+
+	/* sparx5 holds the mask in three registers. Write old | new first, so
+	 * no partly written mask drops a port the stream should reach. On
+	 * lan969x the mask is one register, and a single write is atomic.
+	 */
+	if (is_sparx5(sparx5)) {
+		bitmap_or(mask, old, ports, SPX5_PORTS);
+		sparx5_frer_port_mask_write(sparx5, isdx, mask);
+	}
+
+	sparx5_frer_port_mask_write(sparx5, isdx, ports);
+
+	spx5_rmw(ANA_L2_SERVICE_CTRL_PORT_MASK_REPLACE_ENA_SET(1),
+		 ANA_L2_SERVICE_CTRL_PORT_MASK_REPLACE_ENA,
+		 sparx5, ANA_L2_SERVICE_CTRL(isdx));
+}
+
+int sparx5_frer_iflow_cfg_get(struct sparx5 *sparx5, u16 id,
+			      struct mchp_iflow_cfg *cfg,
+			      unsigned long *ports)
+{
+	if (id >= regs->gcnt[GC_ANA_AC_FRER_GEN] || id >= SPX5_FRER_ISDX_CNT)
 		return -EINVAL;
 
 	*cfg = sparx5_frer_iflow_cfg[id];
+	bitmap_copy(ports, sparx5_frer_iflow_ports[id], SPX5_PORTS);
 
 	return 0;
 }
 
 int sparx5_frer_iflow_cfg_set(struct sparx5 *sparx5, u16 id,
-			      const struct mchp_iflow_cfg *cfg)
+			      const struct mchp_iflow_cfg *cfg,
+			      const unsigned long *ports)
 {
+	DECLARE_BITMAP(old_ports, SPX5_PORTS);
 	bool was_gen;
 
 	if (id >= regs->gcnt[GC_ANA_AC_FRER_GEN])
 		return -EINVAL;
 
+	if (bitmap_weight(ports, SPX5_PORTS) > MCHP_FRER_MAX_PORTS)
+		return -EINVAL;
+
 	was_gen = sparx5_frer_iflow_cfg[id].frer.generation;
+	bitmap_copy(old_ports, sparx5_frer_iflow_ports[id], SPX5_PORTS);
 
 	sparx5_frer_iflow_cfg[id] = *cfg;
+	bitmap_copy(sparx5_frer_iflow_ports[id], ports, SPX5_PORTS);
 	sparx5_frer_gen_update(sparx5, id, was_gen != cfg->frer.generation);
+	sparx5_frer_split_update(sparx5, id, ports, old_ports);
 
 	return 0;
 }
