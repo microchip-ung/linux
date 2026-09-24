@@ -1073,6 +1073,10 @@ void sparx5_psfp_init(struct sparx5 *sparx5);
 
 /* sparx5_frer.c */
 int sparx5_frer_init(struct sparx5 *sparx5);
+int sparx5_frer_vlan_cfg_set(struct sparx5 *sparx5, u16 vid,
+			     const struct mchp_frer_vlan_cfg *cfg);
+int sparx5_frer_vlan_cfg_get(struct sparx5 *sparx5, u16 vid,
+			     struct mchp_frer_vlan_cfg *cfg);
 
 /* Needed for qos_debugfs */
 extern struct sparx5_pool_entry sparx5_psfp_sf_pool[SPX5_PSFP_SF_CNT];
