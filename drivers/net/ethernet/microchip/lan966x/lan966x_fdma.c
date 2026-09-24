@@ -197,9 +197,8 @@ void lan966x_fdma_rx_reload(struct lan966x_rx *rx)
 {
 	struct lan966x *lan966x = rx->lan966x;
 
-	lan_rmw(FDMA_CH_RELOAD_CH_RELOAD_SET(BIT(rx->fdma->channel_id)),
-		FDMA_CH_RELOAD_CH_RELOAD,
-		lan966x, FDMA_CH_RELOAD);
+	lan_wr(FDMA_CH_RELOAD_CH_RELOAD_SET(BIT(rx->fdma->channel_id)),
+	       lan966x, FDMA_CH_RELOAD);
 }
 
 static int lan966x_fdma_tx_alloc(struct lan966x_tx *tx)
@@ -294,9 +293,8 @@ void lan966x_fdma_tx_reload(struct lan966x_tx *tx)
 	struct lan966x *lan966x = tx->lan966x;
 
 	/* Write the registers to reload the channel */
-	lan_rmw(FDMA_CH_RELOAD_CH_RELOAD_SET(BIT(tx->fdma->channel_id)),
-		FDMA_CH_RELOAD_CH_RELOAD,
-		lan966x, FDMA_CH_RELOAD);
+	lan_wr(FDMA_CH_RELOAD_CH_RELOAD_SET(BIT(tx->fdma->channel_id)),
+	       lan966x, FDMA_CH_RELOAD);
 }
 
 void lan966x_fdma_wakeup_netdev(struct lan966x *lan966x)
