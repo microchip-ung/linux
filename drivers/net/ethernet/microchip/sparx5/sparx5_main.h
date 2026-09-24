@@ -1099,6 +1099,9 @@ int sparx5_frer_iflow_cfg_set(struct sparx5 *sparx5, u16 id,
 			      const struct mchp_iflow_cfg *cfg,
 			      const unsigned long *ports);
 
+void sparx5_frer_release_all(struct sparx5 *sparx5);
+int sparx5_frer_isdx_alloc(struct sparx5 *sparx5, u16 *isdx);
+int sparx5_frer_isdx_free(struct sparx5 *sparx5, u16 isdx);
 int sparx5_frer_vlan_cfg_set(struct sparx5 *sparx5, u16 vid,
 			     const struct mchp_frer_vlan_cfg *cfg);
 int sparx5_frer_vlan_cfg_get(struct sparx5 *sparx5, u16 vid,

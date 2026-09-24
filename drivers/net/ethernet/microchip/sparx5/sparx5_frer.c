@@ -55,6 +55,11 @@ static struct mchp_iflow_cfg sparx5_frer_iflow_cfg[SPX5_FRER_ISDX_CNT];
 /* Egress ports per stream; the u16 uAPI split_mask cannot hold ports >= 16. */
 static DECLARE_BITMAP(sparx5_frer_iflow_ports[SPX5_FRER_ISDX_CNT], SPX5_PORTS);
 
+/* ISDXs owned by FRER. The pool is shared with PSFP and tc-flower and only
+ * records a refcount, so it cannot tell whose an index is.
+ */
+static DECLARE_BITMAP(sparx5_frer_isdx_owned, SPX5_FRER_ISDX_CNT);
+
 /* Reserved, always disabled member block for streams without recovery. */
 static u16 sparx5_frer_ms_none(void)
 {
@@ -701,6 +706,9 @@ int sparx5_frer_iflow_cfg_set(struct sparx5 *sparx5, u16 id,
 	if (id >= regs->gcnt[GC_ANA_AC_FRER_GEN])
 		return -EINVAL;
 
+	if (id >= SPX5_FRER_ISDX_CNT || !test_bit(id, sparx5_frer_isdx_owned))
+		return -EINVAL;
+
 	if (cfg->frer.ms_enable &&
 	    (cfg->frer.ms_id >= sparx5_frer_ms_none() ||
 	     !sparx5_frer_ms_block_matches(cfg->frer.ms_id, ports)))
@@ -771,6 +779,49 @@ int sparx5_frer_iflow_cfg_set(struct sparx5 *sparx5, u16 id,
 	sparx5_frer_map_update(sparx5, id);
 
 	return 0;
+}
+
+int sparx5_frer_isdx_alloc(struct sparx5 *sparx5, u16 *isdx)
+{
+	int err;
+	u32 id;
+
+	err = sparx5_isdx_get(sparx5, &id);
+	if (err < 0)
+		return err;
+
+	if (id >= regs->gcnt[GC_ANA_AC_FRER_GEN] ||
+	    id >= SPX5_FRER_ISDX_CNT) {
+		sparx5_isdx_put(sparx5, id);
+
+		return -ENOSPC;
+	}
+
+	set_bit(id, sparx5_frer_isdx_owned);
+	*isdx = id;
+
+	return 0;
+}
+
+int sparx5_frer_isdx_free(struct sparx5 *sparx5, u16 isdx)
+{
+	static const struct mchp_iflow_cfg empty = {};
+	DECLARE_BITMAP(no_ports, SPX5_PORTS) = {};
+	int err;
+
+	/* sparx5_pool_put() does no bounds check. */
+	if (isdx >= SPX5_FRER_ISDX_CNT ||
+	    !test_bit(isdx, sparx5_frer_isdx_owned))
+		return -EINVAL;
+
+	/* Tear the stream down before the index can be reused. */
+	err = sparx5_frer_iflow_cfg_set(sparx5, isdx, &empty, no_ports);
+	if (err)
+		return err;
+
+	clear_bit(isdx, sparx5_frer_isdx_owned);
+
+	return sparx5_isdx_put(sparx5, isdx) < 0 ? -EINVAL : 0;
 }
 
 int sparx5_frer_vlan_cfg_set(struct sparx5 *sparx5, u16 vid,
@@ -854,4 +905,43 @@ int sparx5_frer_init(struct sparx5 *sparx5)
 		 REW_COMMON_CTRL_ETAG_TPID_ENA, sparx5, REW_COMMON_CTRL);
 
 	return 0;
+}
+
+/* Release all FRER state on unbind. Called by the family owner after the
+ * family is unregistered; the state is static, so nothing else frees it.
+ */
+void sparx5_frer_release_all(struct sparx5 *sparx5)
+{
+	static const struct mchp_iflow_cfg empty = {};
+	DECLARE_BITMAP(no_ports, SPX5_PORTS) = {};
+	u32 i;
+
+	for (i = 0; i < SPX5_FRER_ISDX_CNT; i++) {
+		if (!test_bit(i, sparx5_frer_isdx_owned))
+			continue;
+		sparx5_frer_iflow_cfg_set(sparx5, i, &empty, no_ports);
+		clear_bit(i, sparx5_frer_isdx_owned);
+		sparx5_isdx_put(sparx5, i);
+	}
+
+	for (i = 0; i < ARRAY_SIZE(sparx5_frer_ms_adm); i++) {
+		if (bitmap_empty(sparx5_frer_ms_adm[i].port_mask, SPX5_PORTS))
+			continue;
+		sparx5_frer_ms_free(sparx5, i * MCHP_FRER_MAX_PORTS);
+	}
+
+	/* Disable the compound functions in hardware too, since the tables
+	 * survive a rebind, and rebase their counters.
+	 */
+	mutex_lock(&sparx5_frer_cnt_lock);
+	memset(sparx5_frer_cs_cfg, 0, sizeof(sparx5_frer_cs_cfg));
+	for (i = 0; i < regs->gcnt[GC_EACL_FRER_CFG_COMPOUND]; i++) {
+		sparx5_frer_cs_cfg_update(sparx5, i);
+		sparx5_frer_update_cs_stats(sparx5, i);
+	}
+
+	/* Keep the snapshots: the hardware counters survive a rebind. */
+	memset(sparx5_frer_cs_cnt, 0, sizeof(sparx5_frer_cs_cnt));
+	memset(sparx5_frer_ms_cnt, 0, sizeof(sparx5_frer_ms_cnt));
+	mutex_unlock(&sparx5_frer_cnt_lock);
 }
