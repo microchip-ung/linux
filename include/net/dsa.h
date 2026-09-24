@@ -297,6 +297,8 @@ struct dsa_port {
 
 	u8			setup:1;
 
+	bool			hwts_rx_needed;
+
 	struct device_node	*dn;
 	unsigned int		ageing_time;
 
