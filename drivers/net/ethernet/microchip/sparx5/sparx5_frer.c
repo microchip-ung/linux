@@ -13,6 +13,9 @@
 #define SPX5_FRER_MS_CNT 1024
 #define SPX5_FRER_ISDX_CNT 4096
 
+/* FRER_MAP egress port slots per ISDX. */
+#define SPX5_FRER_MS_SLOTS 8
+
 #define SPX5_FRER_HLEN_MIN 2
 #define SPX5_FRER_HLEN_MAX 32
 #define SPX5_FRER_RESET_TIME_MAX 4095
@@ -51,6 +54,12 @@ static struct mchp_iflow_cfg sparx5_frer_iflow_cfg[SPX5_FRER_ISDX_CNT];
 
 /* Egress ports per stream; the u16 uAPI split_mask cannot hold ports >= 16. */
 static DECLARE_BITMAP(sparx5_frer_iflow_ports[SPX5_FRER_ISDX_CNT], SPX5_PORTS);
+
+/* Reserved, always disabled member block for streams without recovery. */
+static u16 sparx5_frer_ms_none(void)
+{
+	return regs->gcnt[GC_EACL_FRER_CFG_MEMBER] - SPX5_FRER_MS_SLOTS;
+}
 
 static int sparx5_frer_stream_cfg_check(const struct mchp_frer_stream_cfg *cfg)
 {
@@ -156,7 +165,7 @@ int sparx5_frer_cs_cfg_set(struct sparx5 *sparx5, u16 cs_id,
 int sparx5_frer_ms_cfg_get(struct sparx5 *sparx5, u16 ms_id,
 			   struct mchp_frer_stream_cfg *cfg)
 {
-	if (ms_id >= regs->gcnt[GC_EACL_FRER_CFG_MEMBER])
+	if (ms_id >= sparx5_frer_ms_none())
 		return -EINVAL;
 
 	*cfg = sparx5_frer_ms_cfg[ms_id];
@@ -169,7 +178,7 @@ int sparx5_frer_ms_cfg_set(struct sparx5 *sparx5, u16 ms_id,
 {
 	int err;
 
-	if (ms_id >= regs->gcnt[GC_EACL_FRER_CFG_MEMBER])
+	if (ms_id >= sparx5_frer_ms_none())
 		return -EINVAL;
 	if (cfg->cs_id >= regs->gcnt[GC_EACL_FRER_CFG_COMPOUND])
 		return -EINVAL;
@@ -283,7 +292,7 @@ int sparx5_frer_ms_alloc(struct sparx5 *sparx5, const unsigned long *port_mask,
 {
 	u32 n, weight, i;
 
-	n = regs->gcnt[GC_EACL_FRER_CFG_MEMBER] / MCHP_FRER_MAX_PORTS;
+	n = sparx5_frer_ms_none() / MCHP_FRER_MAX_PORTS;
 	weight = bitmap_weight(port_mask, SPX5_PORTS);
 	if (!weight || weight > MCHP_FRER_MAX_PORTS)
 		return -EINVAL;
@@ -307,8 +316,7 @@ int sparx5_frer_ms_free(struct sparx5 *sparx5, u16 ms_id)
 	u16 alloc_ix = ms_id / MCHP_FRER_MAX_PORTS;
 	int i;
 
-	if ((ms_id % MCHP_FRER_MAX_PORTS) ||
-	    ms_id >= regs->gcnt[GC_EACL_FRER_CFG_MEMBER])
+	if ((ms_id % MCHP_FRER_MAX_PORTS) || ms_id >= sparx5_frer_ms_none())
 		return -EINVAL;
 	if (bitmap_empty(sparx5_frer_ms_adm[alloc_ix].port_mask, SPX5_PORTS))
 		return -EINVAL;
@@ -343,7 +351,7 @@ int sparx5_frer_ms_check(struct sparx5 *sparx5, u8 portno, u16 ms_id)
 
 	if (alloc_ix >= ARRAY_SIZE(sparx5_frer_ms_adm) ||
 	    (ms_id % MCHP_FRER_MAX_PORTS) ||
-	    ms_id >= regs->gcnt[GC_EACL_FRER_CFG_MEMBER])
+	    ms_id >= sparx5_frer_ms_none())
 		return -EINVAL;
 
 	port_mask = sparx5_frer_ms_adm[alloc_ix].port_mask;
@@ -376,7 +384,7 @@ int sparx5_frer_cs_cnt_get(struct sparx5 *sparx5, u16 cs_id,
 int sparx5_frer_ms_cnt_get(struct sparx5 *sparx5, u16 ms_id,
 			   struct mchp_frer_cnt *cnt)
 {
-	if (ms_id >= regs->gcnt[GC_EACL_FRER_CFG_MEMBER])
+	if (ms_id >= sparx5_frer_ms_none())
 		return -EINVAL;
 
 	mutex_lock(&sparx5_frer_cnt_lock);
@@ -404,7 +412,7 @@ int sparx5_frer_cs_cnt_clear(struct sparx5 *sparx5, u16 cs_id)
 
 int sparx5_frer_ms_cnt_clear(struct sparx5 *sparx5, u16 ms_id)
 {
-	if (ms_id >= regs->gcnt[GC_EACL_FRER_CFG_MEMBER])
+	if (ms_id >= sparx5_frer_ms_none())
 		return -EINVAL;
 
 	mutex_lock(&sparx5_frer_cnt_lock);
@@ -416,6 +424,22 @@ int sparx5_frer_ms_cnt_clear(struct sparx5 *sparx5, u16 ms_id)
 	return 0;
 }
 
+/* @ms_id must be the base of a block allocated for exactly @ports. */
+static bool sparx5_frer_ms_block_matches(u16 ms_id, const unsigned long *ports)
+{
+	u16 alloc_ix = ms_id / MCHP_FRER_MAX_PORTS;
+
+	if (ms_id % MCHP_FRER_MAX_PORTS ||
+	    alloc_ix >= ARRAY_SIZE(sparx5_frer_ms_adm))
+		return false;
+
+	if (bitmap_empty(ports, SPX5_PORTS))
+		return false;
+
+	return bitmap_equal(sparx5_frer_ms_adm[alloc_ix].port_mask, ports,
+			    SPX5_PORTS);
+}
+
 /* Enable the FRER sequence number generator for this ISDX. */
 static void sparx5_frer_gen_update(struct sparx5 *sparx5, u16 isdx, bool reset)
 {
@@ -424,6 +448,45 @@ static void sparx5_frer_gen_update(struct sparx5 *sparx5, u16 isdx, bool reset)
 	spx5_wr(ANA_AC_FRER_GEN_RESET_SET(reset) |
 		ANA_AC_FRER_GEN_ENABLE_SET(gen),
 		sparx5, ANA_AC_FRER_GEN(isdx));
+}
+
+/* Map an ISDX to its recovery functions. Slots are filled only in member-stream
+ * mode, since filled slots arm the lookup.
+ */
+static void sparx5_frer_map_update(struct sparx5 *sparx5, u16 isdx)
+{
+	const struct mchp_frer_iflow_cfg *c = &sparx5_frer_iflow_cfg[isdx].frer;
+	u32 disabled = EACL_FRER_EGR_PORT_FRER_EGR_PORT0_GET(~0U);
+	u16 first = c->ms_enable ? c->ms_id : sparx5_frer_ms_none();
+	u32 port0 = disabled, port1 = disabled;
+	u8 chip_port;
+	int n = 0;
+
+	/* Always written: 0 would attach member stream 0. */
+	spx5_wr(EACL_FRER_FIRST_MEMBER_FRER_FIRST_MEMBER_SET(first),
+		sparx5, EACL_FRER_FIRST_MEMBER(isdx));
+
+	if (c->ms_enable) {
+		for_each_set_bit(chip_port, sparx5_frer_iflow_ports[isdx],
+				 SPX5_PORTS) {
+			if (n == 0)
+				port0 = chip_port;
+			else if (n == 1)
+				port1 = chip_port;
+			n++;
+		}
+	}
+
+	spx5_wr(EACL_FRER_EGR_PORT_FRER_EGR_PORT0_SET(port0) |
+		EACL_FRER_EGR_PORT_FRER_EGR_PORT1_SET(port1) |
+		EACL_FRER_EGR_PORT_FRER_EGR_PORT2_SET(disabled) |
+		EACL_FRER_EGR_PORT_FRER_EGR_PORT3_SET(disabled),
+		sparx5, EACL_FRER_EGR_PORT(isdx, 0));
+	spx5_wr(EACL_FRER_EGR_PORT_FRER_EGR_PORT0_SET(disabled) |
+		EACL_FRER_EGR_PORT_FRER_EGR_PORT1_SET(disabled) |
+		EACL_FRER_EGR_PORT_FRER_EGR_PORT2_SET(disabled) |
+		EACL_FRER_EGR_PORT_FRER_EGR_PORT3_SET(disabled),
+		sparx5, EACL_FRER_EGR_PORT(isdx, 1));
 }
 
 /* R-TAG push/pop is an ES0 action, so a stream gets one ES0 rule, keyed on its
@@ -638,6 +701,23 @@ int sparx5_frer_iflow_cfg_set(struct sparx5 *sparx5, u16 id,
 	if (id >= regs->gcnt[GC_ANA_AC_FRER_GEN])
 		return -EINVAL;
 
+	if (cfg->frer.ms_enable &&
+	    (cfg->frer.ms_id >= sparx5_frer_ms_none() ||
+	     !sparx5_frer_ms_block_matches(cfg->frer.ms_id, ports)))
+		return -EINVAL;
+
+	/* Two streams on one block would share its history window. */
+	if (cfg->frer.ms_enable &&
+	    sparx5_frer_ms_block_in_use(cfg->frer.ms_id, id))
+		return -EBUSY;
+
+	/* A generator gives every frame a new sequence number, so a recovery
+	 * function on the same ISDX would never see a duplicate. A stream
+	 * either starts a FRER domain here or is recovered here, not both.
+	 */
+	if (cfg->frer.ms_enable && cfg->frer.generation)
+		return -EINVAL;
+
 	if (cfg->frer.generation && cfg->frer.pop)
 		return -EINVAL;
 
@@ -675,6 +755,7 @@ int sparx5_frer_iflow_cfg_set(struct sparx5 *sparx5, u16 id,
 		sparx5_frer_split_update(sparx5, id,
 					 sparx5_frer_iflow_ports[id],
 					 old_ports);
+		sparx5_frer_map_update(sparx5, id);
 
 		return err;
 	}
@@ -686,6 +767,8 @@ int sparx5_frer_iflow_cfg_set(struct sparx5 *sparx5, u16 id,
 	sparx5_frer_split_update(sparx5, id, ports, old_ports);
 	sparx5_frer_rtag_rules_prune(sparx5, id, ports,
 				     sparx5_frer_iflow_ports[id]);
+
+	sparx5_frer_map_update(sparx5, id);
 
 	return 0;
 }
@@ -723,16 +806,22 @@ int sparx5_frer_vlan_cfg_get(struct sparx5 *sparx5, u16 vid,
 int sparx5_frer_init(struct sparx5 *sparx5)
 {
 	static const struct mchp_frer_stream_cfg disabled = {};
+	u16 none = sparx5_frer_ms_none();
 	u64 val;
 	u32 i;
 
-	/* The recovery tables survive a rebind or warm boot, so disable
-	 * them.
-	 */
+	/* The FRER tables survive a rebind, so reset them. */
 	for (i = 0; i < regs->gcnt[GC_EACL_FRER_CFG_MEMBER]; i++)
 		sparx5_frer_ms_cfg_write(sparx5, i, &disabled);
 	for (i = 0; i < regs->gcnt[GC_EACL_FRER_CFG_COMPOUND]; i++)
 		sparx5_frer_cs_cfg_write(sparx5, i, &disabled);
+	for (i = 0; i < regs->gcnt[GC_EACL_FRER_MAP]; i++)
+		spx5_wr(EACL_FRER_FIRST_MEMBER_FRER_FIRST_MEMBER_SET(none),
+			sparx5, EACL_FRER_FIRST_MEMBER(i));
+	for (i = 0; i < regs->gcnt[GC_ANA_AC_FRER_GEN]; i++)
+		spx5_wr(ANA_AC_FRER_GEN_RESET_SET(1) |
+			ANA_AC_FRER_GEN_ENABLE_SET(0),
+			sparx5, ANA_AC_FRER_GEN(i));
 
 	/* Each recovery function has a watchdog that resets it when no frame
 	 * has passed for RESET_TICKS ticks (frerSeqRcvyResetMSec). All the
