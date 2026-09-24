@@ -689,7 +689,8 @@ int lan966x_fdma_xmit_xdpf(struct lan966x_port *port, void *ptr, u32 len)
 	__fdma_dcb_add(tx->fdma,
 		       next_to_use,
 		       0,
-		       status,
+		       &status,
+		       1,
 		       &fdma_nextptr_cb,
 		       len ? &lan966x_fdma_xdp_tx_dataptr_cb :
 			     &lan966x_fdma_tx_dataptr_cb);

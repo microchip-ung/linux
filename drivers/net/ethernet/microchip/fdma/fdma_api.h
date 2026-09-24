@@ -232,7 +232,8 @@ static inline bool fdma_is_last(struct fdma *fdma, struct fdma_dcb *dcb)
 int fdma_dcbs_init(struct fdma *fdma, u64 info, u64 status);
 int fdma_db_add(struct fdma *fdma, int dcb_idx, int db_idx, u64 status);
 int fdma_dcb_add(struct fdma *fdma, int dcb_idx, u64 info, u64 status);
-int __fdma_dcb_add(struct fdma *fdma, int dcb_idx, u64 info, u64 status,
+int __fdma_dcb_add(struct fdma *fdma, int dcb_idx, u64 info,
+		   const u64 *status, int n_dbs,
 		   int (*dcb_cb)(struct fdma *fdma, int dcb_idx, u64 *nextptr),
 		   int (*db_cb)(struct fdma *fdma, int dcb_idx, int db_idx,
 				u64 *dataptr));
