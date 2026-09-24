@@ -218,6 +218,8 @@ static int lan966x_fdma_tx_alloc(struct lan966x_tx *tx)
 
 	fdma_dcbs_init(fdma, 0, 0);
 
+	tx->next_to_clean = 0;
+
 	lan966x_fdma_llp_configure(lan966x, fdma->dma, fdma->channel_id);
 
 	return 0;
@@ -335,20 +337,22 @@ static void lan966x_fdma_tx_clear_buf(struct lan966x *lan966x, int weight)
 	struct xdp_frame_bulk bq;
 	struct fdma_db *db;
 	bool clear = false;
-	int i;
 
 	xdp_frame_bulk_init(&bq);
 
 	spin_lock(&lan966x->tx_lock);
-	for (i = 0; i < fdma->n_dcbs; ++i) {
-		dcb_buf = &tx->dcbs_buf[i];
+	for (;;) {
+		dcb_buf = &tx->dcbs_buf[tx->next_to_clean];
 
 		if (!dcb_buf->used)
-			continue;
+			break;
 
-		db = &fdma->dcbs[i].db[0];
+		db = &fdma->dcbs[tx->next_to_clean].db[0];
 		if (!fdma_db_is_done(db))
-			continue;
+			break;
+
+		tx->next_to_clean++;
+		tx->next_to_clean &= fdma->n_dcbs - 1;
 
 		dcb_buf->dev->stats.tx_packets++;
 		dcb_buf->dev->stats.tx_bytes += dcb_buf->len;
@@ -573,17 +577,13 @@ irqreturn_t lan966x_fdma_irq_handler(int irq, void *args)
 
 static int lan966x_fdma_get_next_dcb(struct lan966x_tx *tx)
 {
-	struct lan966x_tx_dcb_buf *dcb_buf;
-	int i;
+	int i = tx->fdma->dcb_index;
 
-	for (i = 0; i < tx->fdma->n_dcbs; ++i) {
-		dcb_buf = &tx->dcbs_buf[i];
-		if (!dcb_buf->used &&
-		    !fdma_is_last(tx->fdma, &tx->fdma->dcbs[i]))
-			return i;
-	}
+	if (tx->dcbs_buf[i].used ||
+	    fdma_is_last(tx->fdma, &tx->fdma->dcbs[i]))
+		return -1;
 
-	return -1;
+	return i;
 }
 
 void lan966x_fdma_tx_start(struct lan966x_tx *tx)

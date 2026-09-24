@@ -275,6 +275,8 @@ struct lan966x_tx {
 	/* Array of dcbs that are given to the HW */
 	struct lan966x_tx_dcb_buf *dcbs_buf;
 
+	int next_to_clean;
+
 	bool activated;
 };
 
