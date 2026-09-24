@@ -1264,12 +1264,19 @@ static int mchp_sparx5_probe(struct platform_device *pdev)
 			dev_err(sparx5->dev, "Failed to initialize FRER\n");
 			goto cleanup_vcap;
 		}
+
+		err = sparx5_netlink_frer_init(sparx5);
+		if (err) {
+			dev_err(sparx5->dev,
+				"Failed to initialize FRER netlink\n");
+			goto cleanup_frer;
+		}
 	}
 
 	err = sparx5_stats_init(sparx5);
 	if (err) {
 		dev_err(sparx5->dev, "Failed to initialize stats\n");
-		goto cleanup_vcap;
+		goto cleanup_frer;
 	}
 
 	err = sparx5_rr_router_init(sparx5);
@@ -1313,6 +1320,8 @@ cleanup_router:
 	sparx5_rr_router_deinit(sparx5);
 cleanup_stats:
 	sparx5_stats_deinit(sparx5);
+cleanup_frer:
+	sparx5_netlink_frer_uninit(sparx5);
 cleanup_vcap:
 	sparx5_vcap_destroy(sparx5);
 cleanup_mrp:
@@ -1342,6 +1351,9 @@ static void mchp_sparx5_remove(struct platform_device *pdev)
 {
 	struct sparx5 *sparx5 = platform_get_drvdata(pdev);
 	const struct sparx5_ops *ops = sparx5->data->ops;
+
+	if (sparx5_has_feature(sparx5, SPX5_FEATURE_FRER))
+		sparx5_netlink_frer_uninit(sparx5);
 
 	debugfs_remove_recursive(sparx5->debugfs_root);
 	if (sparx5->xtr_irq) {

@@ -1107,6 +1107,11 @@ int sparx5_frer_vlan_cfg_set(struct sparx5 *sparx5, u16 vid,
 int sparx5_frer_vlan_cfg_get(struct sparx5 *sparx5, u16 vid,
 			     struct mchp_frer_vlan_cfg *cfg);
 
+/* sparx5_netlink_frer.c */
+int sparx5_netlink_frer_init(struct sparx5 *sparx5);
+void sparx5_netlink_frer_uninit(struct sparx5 *sparx5);
+void sparx5_netlink_frer_update_stats(struct sparx5 *sparx5);
+
 /* Needed for qos_debugfs */
 extern struct sparx5_pool_entry sparx5_psfp_sf_pool[SPX5_PSFP_SF_CNT];
 
