@@ -1073,6 +1073,25 @@ void sparx5_psfp_init(struct sparx5 *sparx5);
 
 /* sparx5_frer.c */
 int sparx5_frer_init(struct sparx5 *sparx5);
+int sparx5_frer_cs_cfg_get(struct sparx5 *sparx5, u16 cs_id,
+			   struct mchp_frer_stream_cfg *cfg);
+int sparx5_frer_cs_cfg_set(struct sparx5 *sparx5, u16 cs_id,
+			   const struct mchp_frer_stream_cfg *cfg);
+int sparx5_frer_ms_cfg_get(struct sparx5 *sparx5, u16 ms_id,
+			   struct mchp_frer_stream_cfg *cfg);
+int sparx5_frer_ms_cfg_set(struct sparx5 *sparx5, u16 ms_id,
+			   const struct mchp_frer_stream_cfg *cfg);
+int sparx5_frer_ms_alloc(struct sparx5 *sparx5, const unsigned long *port_mask,
+			 u16 *ms_id);
+int sparx5_frer_ms_free(struct sparx5 *sparx5, u16 ms_id);
+int sparx5_frer_ms_check(struct sparx5 *sparx5, u8 portno, u16 ms_id);
+int sparx5_frer_cs_cnt_get(struct sparx5 *sparx5, u16 cs_id,
+			   struct mchp_frer_cnt *cnt);
+int sparx5_frer_ms_cnt_get(struct sparx5 *sparx5, u16 ms_id,
+			   struct mchp_frer_cnt *cnt);
+void sparx5_frer_update_stats(struct sparx5 *sparx5);
+int sparx5_frer_cs_cnt_clear(struct sparx5 *sparx5, u16 cs_id);
+int sparx5_frer_ms_cnt_clear(struct sparx5 *sparx5, u16 ms_id);
 int sparx5_frer_iflow_cfg_get(struct sparx5 *sparx5, u16 id,
 			      struct mchp_iflow_cfg *cfg,
 			      unsigned long *ports);
