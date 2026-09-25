@@ -865,6 +865,10 @@ static int lan966x_fdma_reload(struct lan966x *lan966x, int new_mtu)
 	lan966x_fdma_wakeup_netdev(lan966x);
 	napi_enable(&lan966x->napi);
 
+	local_bh_disable();
+	napi_schedule(&lan966x->napi);
+	local_bh_enable();
+
 	kfree(old_pages);
 	return 0;
 restore:
@@ -891,6 +895,10 @@ restore:
 
 	lan966x_fdma_wakeup_netdev(lan966x);
 	napi_enable(&lan966x->napi);
+
+	local_bh_disable();
+	napi_schedule(&lan966x->napi);
+	local_bh_enable();
 
 	kfree(old_pages);
 	return err;
