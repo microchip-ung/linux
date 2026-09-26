@@ -39,28 +39,6 @@ static const struct lan9645x_stat_layout lan9645x_esdx_stats_layout[] = {
 	{ .name = "esdx_yellow_pkt",       .offset = 0x303 },
 };
 
-static const struct lan9645x_stat_region lan9645x_isdx_stat_regions[] = {
-	{ .base_offset = 0x180, .cnt = 1, .cnts_base_idx = 0 }, /* FRER region */
-	{ .base_offset = 0x280, .cnt = 10, .cnts_base_idx = 1 }, /* ISDX region */
-};
-
-static const struct lan9645x_stat_region lan9645x_sfid_stat_regions[] = {
-	{ .base_offset = 0x200, .cnt = 5, .cnts_base_idx = 0 }, /* SFID region */
-};
-
-static const struct lan9645x_stat_region lan9645x_esdx_stat_regions[] = {
-	{ .base_offset = 0x300, .cnt = 4, .cnts_base_idx = 0 }, /* ESDX region */
-};
-
-static const struct lan9645x_stat_region lan9645x_port_stat_regions[] = {
-	/* RX region */
-	{ .base_offset = 0x0, .cnt = 67, .cnts_base_idx = 0 },
-	/* TX region */
-	{ .base_offset = 0x80, .cnt = 48, .cnts_base_idx = 67 },
-	/* DR region */
-	{ .base_offset = 0x100, .cnt = 18, .cnts_base_idx = 115 },
-};
-
 static const struct lan9645x_stat_layout lan9645x_port_stats_layout[] = {
 	{ .name = "rx_oct",                .offset = 0x0 },
 	{ .name = "rx_uc",                 .offset = 0x1 },
@@ -204,8 +182,6 @@ static const struct lan9645x_view_stats lan9645x_view_stat_cfgs[] = {
 	  .layout = lan9645x_port_stats_layout,
 	  .num_cnts = ARRAY_SIZE(lan9645x_port_stats_layout),
 	  .num_indexes = NUM_PHYS_PORTS,
-	  .regions = lan9645x_port_stat_regions,
-	  .num_regions = ARRAY_SIZE(lan9645x_port_stat_regions),
 	},
 	[LAN9645X_STAT_ISDX] = {
 	  .name = "isdx",
@@ -213,8 +189,6 @@ static const struct lan9645x_view_stats lan9645x_view_stat_cfgs[] = {
 	  .layout = lan9645x_isdx_stats_layout,
 	  .num_cnts = ARRAY_SIZE(lan9645x_isdx_stats_layout),
 	  .num_indexes = LAN9645X_ISDX_MAX,
-	  .regions = lan9645x_isdx_stat_regions,
-	  .num_regions = ARRAY_SIZE(lan9645x_isdx_stat_regions),
 	},
 	[LAN9645X_STAT_ESDX] = {
 	  .name = "esdx",
@@ -222,8 +196,6 @@ static const struct lan9645x_view_stats lan9645x_view_stat_cfgs[] = {
 	  .layout = lan9645x_esdx_stats_layout,
 	  .num_cnts = ARRAY_SIZE(lan9645x_esdx_stats_layout),
 	  .num_indexes = LAN9645X_ESDX_MAX,
-	  .regions = lan9645x_esdx_stat_regions,
-	  .num_regions = ARRAY_SIZE(lan9645x_esdx_stat_regions),
 	},
 	[LAN9645X_STAT_SFID] = {
 	  .name = "sfid",
@@ -231,10 +203,10 @@ static const struct lan9645x_view_stats lan9645x_view_stat_cfgs[] = {
 	  .layout = lan9645x_sfid_stats_layout,
 	  .num_cnts = ARRAY_SIZE(lan9645x_sfid_stats_layout),
 	  .num_indexes = LAN9645X_SFID_MAX,
-	  .regions = lan9645x_sfid_stat_regions,
-	  .num_regions = ARRAY_SIZE(lan9645x_sfid_stat_regions),
 	},
 };
+
+static_assert(ARRAY_SIZE(lan9645x_view_stat_cfgs) == LAN9645X_STAT_NUM);
 
 /* Add a possibly wrapping 32 bit value to a 64 bit counter */
 static void lan9645x_stats_update_counter(u64 *sw, u32 hw)
@@ -935,6 +907,45 @@ static void lan9645x_stats_debugfs(struct lan9645x *lan9645x,
 				    &lan9645x_stats_debugfs_fops);
 }
 
+static int lan9645x_stats_prepare_regions(struct lan9645x *lan9645x,
+					  struct lan9645x_view_stats *vstat)
+{
+	const struct lan9645x_stat_layout *layout = vstat->layout;
+	struct lan9645x_stat_region *regions;
+	size_t num_regions = 1;
+	size_t r;
+	int i;
+
+	for (i = 1; i < vstat->num_cnts; i++)
+		if (layout[i].offset != layout[i - 1].offset + 1)
+			num_regions++;
+
+	regions = devm_kcalloc(lan9645x->dev, num_regions, sizeof(*regions),
+			       GFP_KERNEL);
+	if (!regions)
+		return -ENOMEM;
+
+	vstat->num_regions = num_regions;
+	vstat->regions = regions;
+
+	regions[0].base_offset = layout[0].offset;
+	regions[0].cnts_base_idx = 0;
+	regions[0].cnt = 1;
+
+	for (i = 1, r = 0; i < vstat->num_cnts; i++) {
+		if (layout[i].offset != layout[i - 1].offset + 1) {
+			r++;
+			regions[r].base_offset = layout[i].offset;
+			regions[r].cnts_base_idx = i;
+			regions[r].cnt = 1;
+		} else {
+			regions[r].cnt++;
+		}
+	}
+
+	return 0;
+}
+
 static int lan9645x_view_stat_init(struct lan9645x *lan9645x,
 				   struct lan9645x_view_stats *vstat,
 				   const struct lan9645x_view_stats *cfg)
@@ -955,12 +966,11 @@ static int lan9645x_view_stat_init(struct lan9645x *lan9645x,
 
 	vstat->stats = lan9645x->stats;
 
-	return 0;
+	return lan9645x_stats_prepare_regions(lan9645x, vstat);
 }
 
 int lan9645x_stats_alloc(struct lan9645x *lan9645x)
 {
-	const struct lan9645x_view_stats *vs;
 	struct lan9645x_stats *stats;
 	int err, i;
 
@@ -972,14 +982,9 @@ int lan9645x_stats_alloc(struct lan9645x *lan9645x)
 	stats = lan9645x->stats;
 	stats->lan9645x = lan9645x;
 
-	for (i = 0; i < ARRAY_SIZE(lan9645x_view_stat_cfgs); i++) {
-		vs = &lan9645x_view_stat_cfgs[i];
-
-		if (!vs->num_cnts)
-			continue;
-
-		err = lan9645x_view_stat_init(lan9645x, &stats->view[vs->type],
-					      vs);
+	for (i = 0; i < LAN9645X_STAT_NUM; i++) {
+		err = lan9645x_view_stat_init(lan9645x, &stats->view[i],
+					      &lan9645x_view_stat_cfgs[i]);
 		if (err)
 			return err;
 	}

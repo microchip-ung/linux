@@ -208,7 +208,7 @@ struct lan9645x_view_stats {
 	/* Individual counter descriptions in this view */
 	const struct lan9645x_stat_layout *layout;
 	/* Region description for this view, used for bulk reading */
-	const struct lan9645x_stat_region *regions;
+	struct lan9645x_stat_region *regions;
 	struct lan9645x_stats *stats;
 	char name[16];
 	/* 64bit software counters with the same addr layout hw */
