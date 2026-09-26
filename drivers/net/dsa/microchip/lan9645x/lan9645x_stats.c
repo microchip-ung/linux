@@ -9,7 +9,8 @@
 #include "lan9645x_main.h"
 #include "lan9645x_stats.h"
 
-#define LAN9645X_STATS_CHECK_DELAY	(1 * HZ)
+#define LAN9645X_STATS_CHECK_DELAY	(3 * HZ)
+#define LAN9645X_VCAP_STATS_CHECK_DELAY	(1 * HZ)
 
 static const struct lan9645x_stat_layout lan9645x_isdx_stats_layout[] = {
 	{ .name = "frer_sid_in_pkt",       .offset = 0x180 },
@@ -860,7 +861,7 @@ static void lan9645x_check_vcap_stats_work(struct work_struct *work)
 	vcap_update_counters(stats->lan9645x->vcap_ctrl);
 
 	queue_delayed_work(stats->queue, &stats->vcap_work,
-			   LAN9645X_STATS_CHECK_DELAY);
+			   LAN9645X_VCAP_STATS_CHECK_DELAY);
 }
 
 static int lan9645x_stats_debugfs_show(struct seq_file *m, void *unused)
@@ -1058,7 +1059,7 @@ void lan9645x_stats_init(struct lan9645x *lan9645x)
 	queue_delayed_work(stats->queue, &stats->work,
 			   LAN9645X_STATS_CHECK_DELAY);
 	queue_delayed_work(stats->queue, &stats->vcap_work,
-			   LAN9645X_STATS_CHECK_DELAY);
+			   LAN9645X_VCAP_STATS_CHECK_DELAY);
 
 	lan9645x_stats_debugfs(lan9645x, lan9645x->debugfs_root);
 }
