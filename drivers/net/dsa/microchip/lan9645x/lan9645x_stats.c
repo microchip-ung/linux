@@ -3,6 +3,7 @@
  */
 
 #include <linux/debugfs.h>
+#include <linux/ethtool_netlink.h>
 #include <linux/spinlock.h>
 
 #include "lan9645x_main.h"
@@ -414,57 +415,123 @@ void lan9645x_stats_get_ethtool_stats(struct lan9645x *lan9645x, int port,
 	spin_unlock(&s->sw_lock);
 }
 
+struct lan9645x_mac_cnt_idx {
+	u16 rx_oct;
+	u16 rx_uc;
+	u16 rx_mc;
+	u16 rx_bc;
+	u16 rx_short;
+	u16 rx_jabber;
+	u16 rx_crc;
+	u16 rx_symbol_err;
+	u16 rx_sz_64;
+	u16 rx_pause;
+	u16 rx_control;
+	u16 rx_long;
+	u16 tx_oct;
+	u16 tx_uc;
+	u16 tx_mc;
+	u16 tx_bc;
+	u16 tx_pause;
+	u16 tx_sz_64;
+};
+
+static const struct lan9645x_mac_cnt_idx lan9645x_emac_cnt_idx = {
+	.rx_oct        = SCNT_RX_OCT,
+	.rx_uc         = SCNT_RX_UC,
+	.rx_mc         = SCNT_RX_MC,
+	.rx_bc         = SCNT_RX_BC,
+	.rx_short      = SCNT_RX_SHORT,
+	.rx_jabber     = SCNT_RX_JABBER,
+	.rx_crc        = SCNT_RX_CRC,
+	.rx_symbol_err = SCNT_RX_SYMBOL_ERR,
+	.rx_sz_64      = SCNT_RX_SZ_64,
+	.rx_pause      = SCNT_RX_PAUSE,
+	.rx_control    = SCNT_RX_CONTROL,
+	.rx_long       = SCNT_RX_LONG,
+	.tx_oct        = SCNT_TX_OCT,
+	.tx_uc         = SCNT_TX_UC,
+	.tx_mc         = SCNT_TX_MC,
+	.tx_bc         = SCNT_TX_BC,
+	.tx_pause      = SCNT_TX_PAUSE,
+	.tx_sz_64      = SCNT_TX_SZ_64,
+};
+
+static const struct lan9645x_mac_cnt_idx lan9645x_pmac_cnt_idx = {
+	.rx_oct        = SCNT_RX_PMAC_OCT,
+	.rx_uc         = SCNT_RX_PMAC_UC,
+	.rx_mc         = SCNT_RX_PMAC_MC,
+	.rx_bc         = SCNT_RX_PMAC_BC,
+	.rx_short      = SCNT_RX_PMAC_SHORT,
+	.rx_jabber     = SCNT_RX_PMAC_JABBER,
+	.rx_crc        = SCNT_RX_PMAC_CRC,
+	.rx_symbol_err = SCNT_RX_PMAC_SYMBOL_ERR,
+	.rx_sz_64      = SCNT_RX_PMAC_SZ_64,
+	.rx_pause      = SCNT_RX_PMAC_PAUSE,
+	.rx_control    = SCNT_RX_PMAC_CONTROL,
+	.rx_long       = SCNT_RX_PMAC_LONG,
+	.tx_oct        = SCNT_TX_PMAC_OCT,
+	.tx_uc         = SCNT_TX_PMAC_UC,
+	.tx_mc         = SCNT_TX_PMAC_MC,
+	.tx_bc         = SCNT_TX_PMAC_BC,
+	.tx_pause      = SCNT_TX_PMAC_PAUSE,
+	.tx_sz_64      = SCNT_TX_PMAC_SZ_64,
+};
+
+static_assert(SCNT_RX_SZ_JUMBO - SCNT_RX_SZ_64 == 6);
+static_assert(SCNT_RX_PMAC_SZ_JUMBO - SCNT_RX_PMAC_SZ_64 == 6);
+static_assert(SCNT_TX_SZ_JUMBO - SCNT_TX_SZ_64 == 6);
+static_assert(SCNT_TX_PMAC_SZ_JUMBO - SCNT_TX_PMAC_SZ_64 == 6);
+
+static const struct lan9645x_mac_cnt_idx *
+lan9645x_stats_src_idx(enum ethtool_mac_stats_src src)
+{
+	if (src == ETHTOOL_MAC_STATS_SRC_PMAC)
+		return &lan9645x_pmac_cnt_idx;
+
+	return &lan9645x_emac_cnt_idx;
+}
+
+static struct net_device *lan9645x_stats_port_dev(struct lan9645x *lan9645x,
+						  int port)
+{
+	return dsa_to_port(lan9645x->ds, port)->user;
+}
+
 void lan9645x_stats_get_eth_mac_stats(struct lan9645x *lan9645x, int port,
 				      struct ethtool_eth_mac_stats *mac_stats)
 {
 	struct lan9645x_stats *s = lan9645x->stats;
-	u64 *port_counters;
+	const struct lan9645x_mac_cnt_idx *x;
+	u64 *c;
 
-	dev_dbg(lan9645x->dev, "port=%d", port);
+	dev_dbg(lan9645x->dev, "port=%d src=%d", port, mac_stats->src);
 
-	port_counters = lan9645x_stats_port_update(lan9645x, port);
+	if (mac_stats->src == ETHTOOL_MAC_STATS_SRC_AGGREGATE) {
+		ethtool_aggregate_mac_stats(lan9645x_stats_port_dev(lan9645x,
+								    port),
+					    mac_stats);
+		return;
+	}
+
+	x = lan9645x_stats_src_idx(mac_stats->src);
+
+	c = lan9645x_stats_port_update(lan9645x, port);
 
 	spin_lock(&s->sw_lock);
 
-	mac_stats->FramesTransmittedOK =
-		port_counters[SCNT_TX_UC] +
-		port_counters[SCNT_TX_MC] +
-		port_counters[SCNT_TX_BC] +
-		port_counters[SCNT_TX_PMAC_UC] +
-		port_counters[SCNT_TX_PMAC_MC] +
-		port_counters[SCNT_TX_PMAC_BC];
-	mac_stats->FramesReceivedOK = port_counters[SCNT_RX_UC] +
-				      port_counters[SCNT_RX_MC] +
-				      port_counters[SCNT_RX_BC] +
-				      port_counters[SCNT_RX_PMAC_UC] +
-				      port_counters[SCNT_RX_PMAC_MC] +
-				      port_counters[SCNT_RX_PMAC_BC];
-	mac_stats->FrameCheckSequenceErrors =
-		port_counters[SCNT_RX_CRC] +
-		port_counters[SCNT_RX_PMAC_CRC];
-	mac_stats->OctetsTransmittedOK =
-		port_counters[SCNT_TX_OCT] +
-		port_counters[SCNT_TX_PMAC_OCT];
-	mac_stats->OctetsReceivedOK =
-		port_counters[SCNT_RX_OCT] +
-		port_counters[SCNT_RX_PMAC_OCT];
-	mac_stats->MulticastFramesXmittedOK =
-		port_counters[SCNT_TX_MC] +
-		port_counters[SCNT_TX_PMAC_MC];
-	mac_stats->BroadcastFramesXmittedOK =
-		port_counters[SCNT_TX_BC] +
-		port_counters[SCNT_TX_PMAC_BC];
-	mac_stats->MulticastFramesReceivedOK =
-		port_counters[SCNT_RX_MC] +
-		port_counters[SCNT_RX_PMAC_MC];
-	mac_stats->BroadcastFramesReceivedOK =
-		port_counters[SCNT_RX_BC] +
-		port_counters[SCNT_RX_PMAC_BC];
-	mac_stats->FrameTooLongErrors =
-		port_counters[SCNT_RX_JABBER] +
-		port_counters[SCNT_RX_LONG] +
-		port_counters[SCNT_RX_PMAC_JABBER] +
-		port_counters[SCNT_RX_PMAC_LONG];
+	mac_stats->FramesTransmittedOK = c[x->tx_uc] + c[x->tx_mc] +
+					 c[x->tx_bc];
+	mac_stats->FramesReceivedOK = c[x->rx_uc] + c[x->rx_mc] +
+				      c[x->rx_bc];
+	mac_stats->FrameCheckSequenceErrors = c[x->rx_crc];
+	mac_stats->OctetsTransmittedOK = c[x->tx_oct];
+	mac_stats->OctetsReceivedOK = c[x->rx_oct];
+	mac_stats->MulticastFramesXmittedOK = c[x->tx_mc];
+	mac_stats->BroadcastFramesXmittedOK = c[x->tx_bc];
+	mac_stats->MulticastFramesReceivedOK = c[x->rx_mc];
+	mac_stats->BroadcastFramesReceivedOK = c[x->rx_bc];
+	mac_stats->FrameTooLongErrors = c[x->rx_jabber] + c[x->rx_long];
 
 	spin_unlock(&s->sw_lock);
 }
@@ -485,72 +552,38 @@ void lan9645x_stats_get_rmon_stats(struct lan9645x *lan9645x, int port,
 				   const struct ethtool_rmon_hist_range **ranges)
 {
 	struct lan9645x_stats *s = lan9645x->stats;
-	u64 *port_cnt;
+	const struct lan9645x_mac_cnt_idx *x;
+	u64 *c;
 
-	dev_dbg(lan9645x->dev, "port=%d", port);
+	dev_dbg(lan9645x->dev, "port=%d src=%d", port, rmon_stats->src);
 
-	port_cnt = lan9645x_stats_port_update(lan9645x, port);
+	*ranges = lan9645x_rmon_ranges;
+
+	if (rmon_stats->src == ETHTOOL_MAC_STATS_SRC_AGGREGATE) {
+		ethtool_aggregate_rmon_stats(lan9645x_stats_port_dev(lan9645x,
+								     port),
+					     rmon_stats);
+		return;
+	}
+
+	x = lan9645x_stats_src_idx(rmon_stats->src);
+
+	c = lan9645x_stats_port_update(lan9645x, port);
 
 	spin_lock(&s->sw_lock);
 
-	rmon_stats->undersize_pkts =
-		port_cnt[SCNT_RX_SHORT] +
-		port_cnt[SCNT_RX_PMAC_SHORT];
-	rmon_stats->oversize_pkts =
-		port_cnt[SCNT_RX_LONG] +
-		port_cnt[SCNT_RX_PMAC_LONG];
-	rmon_stats->fragments = port_cnt[SCNT_RX_PMAC_FRAG];
-	rmon_stats->jabbers =
-		port_cnt[SCNT_RX_JABBER] +
-		port_cnt[SCNT_RX_PMAC_JABBER];
+	rmon_stats->undersize_pkts = c[x->rx_short];
+	rmon_stats->oversize_pkts = c[x->rx_long];
+	if (rmon_stats->src == ETHTOOL_MAC_STATS_SRC_PMAC)
+		rmon_stats->fragments = c[SCNT_RX_PMAC_FRAG];
+	rmon_stats->jabbers = c[x->rx_jabber];
 
-	rmon_stats->hist[0] =
-		port_cnt[SCNT_RX_SZ_64] +
-		port_cnt[SCNT_RX_PMAC_SZ_64];
-	rmon_stats->hist[1] =
-		port_cnt[SCNT_RX_SZ_65_127] +
-		port_cnt[SCNT_RX_PMAC_SZ_65_127];
-	rmon_stats->hist[2] =
-		port_cnt[SCNT_RX_SZ_128_255] +
-		port_cnt[SCNT_RX_PMAC_SZ_128_255];
-	rmon_stats->hist[3] =
-		port_cnt[SCNT_RX_SZ_256_511] +
-		port_cnt[SCNT_RX_PMAC_SZ_256_511];
-	rmon_stats->hist[4] =
-		port_cnt[SCNT_RX_SZ_512_1023] +
-		port_cnt[SCNT_RX_PMAC_SZ_512_1023];
-	rmon_stats->hist[5] =
-		port_cnt[SCNT_RX_SZ_1024_1526] +
-		port_cnt[SCNT_RX_PMAC_SZ_1024_1526];
-	rmon_stats->hist[6] =
-		port_cnt[SCNT_RX_SZ_JUMBO] +
-		port_cnt[SCNT_RX_PMAC_SZ_JUMBO];
-
-	rmon_stats->hist_tx[0] =
-		port_cnt[SCNT_TX_SZ_64] +
-		port_cnt[SCNT_TX_PMAC_SZ_64];
-	rmon_stats->hist_tx[1] =
-		port_cnt[SCNT_TX_SZ_65_127] +
-		port_cnt[SCNT_TX_PMAC_SZ_65_127];
-	rmon_stats->hist_tx[2] =
-		port_cnt[SCNT_TX_SZ_128_255] +
-		port_cnt[SCNT_TX_PMAC_SZ_128_255];
-	rmon_stats->hist_tx[3] =
-		port_cnt[SCNT_TX_SZ_256_511] +
-		port_cnt[SCNT_TX_PMAC_SZ_256_511];
-	rmon_stats->hist_tx[4] =
-		port_cnt[SCNT_TX_SZ_512_1023] +
-		port_cnt[SCNT_TX_PMAC_SZ_512_1023];
-	rmon_stats->hist_tx[5] =
-		port_cnt[SCNT_TX_SZ_1024_1526] +
-		port_cnt[SCNT_TX_PMAC_SZ_1024_1526];
-	rmon_stats->hist_tx[6] =
-		port_cnt[SCNT_TX_SZ_JUMBO] +
-		port_cnt[SCNT_TX_PMAC_SZ_JUMBO];
+	for (int i = 0; i < ARRAY_SIZE(lan9645x_rmon_ranges) - 1; i++) {
+		rmon_stats->hist[i] = c[x->rx_sz_64 + i];
+		rmon_stats->hist_tx[i] = c[x->tx_sz_64 + i];
+	}
 
 	spin_unlock(&s->sw_lock);
-
-	*ranges = lan9645x_rmon_ranges;
 }
 
 /* Called in atomic context */
@@ -649,27 +682,24 @@ void lan9645x_stats_get_eth_phy_stats(struct lan9645x *lan9645x, int port,
 				      struct ethtool_eth_phy_stats *phy_stats)
 {
 	struct lan9645x_stats *s = lan9645x->stats;
-	u64 *port_cnt;
+	const struct lan9645x_mac_cnt_idx *x;
+	u64 *c;
 
 	dev_dbg(lan9645x->dev, "port=%d src=%d", port, phy_stats->src);
 
-	port_cnt = lan9645x_stats_port_update(lan9645x, port);
-
-	spin_lock(&s->sw_lock);
-
-	switch (phy_stats->src) {
-	case ETHTOOL_MAC_STATS_SRC_EMAC:
-		phy_stats->SymbolErrorDuringCarrier =
-			port_cnt[SCNT_RX_SYMBOL_ERR];
-		break;
-	case ETHTOOL_MAC_STATS_SRC_PMAC:
-		phy_stats->SymbolErrorDuringCarrier =
-			port_cnt[SCNT_RX_PMAC_SYMBOL_ERR];
-		break;
-	default:
-		break;
+	if (phy_stats->src == ETHTOOL_MAC_STATS_SRC_AGGREGATE) {
+		ethtool_aggregate_phy_stats(lan9645x_stats_port_dev(lan9645x,
+								    port),
+					    phy_stats);
+		return;
 	}
 
+	x = lan9645x_stats_src_idx(phy_stats->src);
+
+	c = lan9645x_stats_port_update(lan9645x, port);
+
+	spin_lock(&s->sw_lock);
+	phy_stats->SymbolErrorDuringCarrier = c[x->rx_symbol_err];
 	spin_unlock(&s->sw_lock);
 }
 
@@ -677,27 +707,24 @@ void lan9645x_stats_get_eth_ctrl_stats(struct lan9645x *lan9645x, int port,
 				       struct ethtool_eth_ctrl_stats *ctrl_stats)
 {
 	struct lan9645x_stats *s = lan9645x->stats;
-	u64 *port_cnt;
+	const struct lan9645x_mac_cnt_idx *x;
+	u64 *c;
 
 	dev_dbg(lan9645x->dev, "port=%d src=%d", port, ctrl_stats->src);
 
-	port_cnt = lan9645x_stats_port_update(lan9645x, port);
-
-	spin_lock(&s->sw_lock);
-
-	switch (ctrl_stats->src) {
-	case ETHTOOL_MAC_STATS_SRC_EMAC:
-		ctrl_stats->MACControlFramesReceived =
-			port_cnt[SCNT_RX_CONTROL];
-		break;
-	case ETHTOOL_MAC_STATS_SRC_PMAC:
-		ctrl_stats->MACControlFramesReceived =
-			port_cnt[SCNT_RX_PMAC_CONTROL];
-		break;
-	default:
-		break;
+	if (ctrl_stats->src == ETHTOOL_MAC_STATS_SRC_AGGREGATE) {
+		ethtool_aggregate_ctrl_stats(lan9645x_stats_port_dev(lan9645x,
+								     port),
+					     ctrl_stats);
+		return;
 	}
 
+	x = lan9645x_stats_src_idx(ctrl_stats->src);
+
+	c = lan9645x_stats_port_update(lan9645x, port);
+
+	spin_lock(&s->sw_lock);
+	ctrl_stats->MACControlFramesReceived = c[x->rx_control];
 	spin_unlock(&s->sw_lock);
 }
 
@@ -705,27 +732,25 @@ void lan9645x_stats_get_pause_stats(struct lan9645x *lan9645x, int port,
 				    struct ethtool_pause_stats *ps)
 {
 	struct lan9645x_stats *s = lan9645x->stats;
-	u64 *port_cnt;
+	const struct lan9645x_mac_cnt_idx *x;
+	u64 *c;
 
 	dev_dbg(lan9645x->dev, "port=%d src=%d", port, ps->src);
 
-	port_cnt = lan9645x_stats_port_update(lan9645x, port);
-
-	spin_lock(&s->sw_lock);
-
-	switch (ps->src) {
-	case ETHTOOL_MAC_STATS_SRC_EMAC:
-		ps->tx_pause_frames = port_cnt[SCNT_TX_PAUSE];
-		ps->rx_pause_frames = port_cnt[SCNT_RX_PAUSE];
-		break;
-	case ETHTOOL_MAC_STATS_SRC_PMAC:
-		ps->tx_pause_frames = port_cnt[SCNT_TX_PMAC_PAUSE];
-		ps->rx_pause_frames = port_cnt[SCNT_RX_PMAC_PAUSE];
-		break;
-	default:
-		break;
+	if (ps->src == ETHTOOL_MAC_STATS_SRC_AGGREGATE) {
+		ethtool_aggregate_pause_stats(lan9645x_stats_port_dev(lan9645x,
+								      port),
+					      ps);
+		return;
 	}
 
+	x = lan9645x_stats_src_idx(ps->src);
+
+	c = lan9645x_stats_port_update(lan9645x, port);
+
+	spin_lock(&s->sw_lock);
+	ps->tx_pause_frames = c[x->tx_pause];
+	ps->rx_pause_frames = c[x->rx_pause];
 	spin_unlock(&s->sw_lock);
 }
 
