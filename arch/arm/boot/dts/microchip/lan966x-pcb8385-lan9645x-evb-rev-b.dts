@@ -211,14 +211,17 @@
 };
 
 &flx4 {
+	compatible = "microchip,lan966x-flexcom";
+	reg = <0xe0070000 0x100>, <0xe2004188 0x8>;
 	atmel,flexcom-mode = <ATMEL_FLEXCOM_MODE_SPI>;
+	microchip,flx-shrd-pins = <7>;
+	microchip,flx-cs = <0>;
 	status = "okay";
 
 	spi4: spi@400 {
 		clock-names = "spi_clk";
 		pinctrl-0 = <&fc4_b_pins>, <&fc_shrd7_pins>;
 		pinctrl-names = "default";
-		cs-gpios = <&gpio 49 GPIO_ACTIVE_LOW>;
 		dmas = <0>, <0>;
 		status = "okay";
 
