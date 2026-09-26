@@ -519,8 +519,10 @@ static void lan9645x_hsr_prp_proxy_refresh_work(struct work_struct *work)
 		goto unlock;
 
 	list_for_each_entry(n, &h->proxy_nodes, list) {
+		isdx_cnt = lan9645x_stats_view_idx_update(lan9645x,
+							  LAN9645X_STAT_ISDX,
+							  n->isdx);
 		spin_lock(&lan9645x->stats->sw_lock);
-		isdx_cnt = STAT_COUNTERS(lan9645x, LAN9645X_STAT_ISDX, n->isdx);
 		pkts = isdx_cnt[SCNT_ISDX_GREEN_PKT] +
 		       isdx_cnt[SCNT_ISDX_YELLOW_PKT] +
 		       isdx_cnt[SCNT_ISDX_RED_PKT];

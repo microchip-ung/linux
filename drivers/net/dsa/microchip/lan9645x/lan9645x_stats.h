@@ -172,6 +172,7 @@
 
 struct lan9645x_stat_layout {
 	u32 offset;
+	bool fast;
 	char name[ETH_GSTRING_LEN];
 };
 
@@ -209,6 +210,7 @@ struct lan9645x_view_stats {
 	const struct lan9645x_stat_layout *layout;
 	/* Region description for this view, used for bulk reading */
 	struct lan9645x_stat_region *regions;
+	struct lan9645x_stat_region *fast_regions;
 	struct lan9645x_stats *stats;
 	char name[16];
 	/* 64bit software counters with the same addr layout hw */
@@ -221,6 +223,8 @@ struct lan9645x_view_stats {
 	u32 num_indexes;
 	/* Number of counter regions with counters at sequential addresses */
 	size_t num_regions;
+	size_t num_fast_regions;
+	u64 *updated;
 	enum lan9645x_view_stat_type type;
 };
 
@@ -230,6 +234,7 @@ struct lan9645x_stats {
 	spinlock_t sw_lock; /* lock access to u64 software counters */
 	struct delayed_work work;
 	struct delayed_work vcap_work;
+	struct work_struct refresh_work;
 	struct workqueue_struct *queue;
 
 	struct lan9645x_view_stats view[LAN9645X_STAT_NUM];

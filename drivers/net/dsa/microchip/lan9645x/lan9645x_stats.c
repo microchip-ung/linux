@@ -10,19 +10,21 @@
 #include "lan9645x_stats.h"
 
 #define LAN9645X_STATS_CHECK_DELAY	(3 * HZ)
+#define LAN9645X_STATS_FULL_DELAY	(60 * HZ)
+#define LAN9645X_STATS_REFRESH_AGE	(HZ / 2)
 #define LAN9645X_VCAP_STATS_CHECK_DELAY	(1 * HZ)
 
 static const struct lan9645x_stat_layout lan9645x_isdx_stats_layout[] = {
 	{ .name = "frer_sid_in_pkt",       .offset = 0x180 },
-	{ .name = "isdx_green_oct",        .offset = 0x280 },
+	{ .name = "isdx_green_oct",        .offset = 0x280, .fast = true },
 	{ .name = "isdx_green_pkt",        .offset = 0x281 },
-	{ .name = "isdx_yellow_oct",       .offset = 0x282 },
+	{ .name = "isdx_yellow_oct",       .offset = 0x282, .fast = true },
 	{ .name = "isdx_yellow_pkt",       .offset = 0x283 },
-	{ .name = "isdx_red_oct",          .offset = 0x284 },
+	{ .name = "isdx_red_oct",          .offset = 0x284, .fast = true },
 	{ .name = "isdx_red_pkt",          .offset = 0x285 },
-	{ .name = "isdx_drop_green_oct",   .offset = 0x286 },
+	{ .name = "isdx_drop_green_oct",   .offset = 0x286, .fast = true },
 	{ .name = "isdx_drop_green_pkt",   .offset = 0x287 },
-	{ .name = "isdx_drop_yellow_oct",  .offset = 0x288 },
+	{ .name = "isdx_drop_yellow_oct",  .offset = 0x288, .fast = true },
 	{ .name = "isdx_drop_yellow_pkt",  .offset = 0x289 },
 };
 
@@ -35,14 +37,14 @@ static const struct lan9645x_stat_layout lan9645x_sfid_stats_layout[] = {
 };
 
 static const struct lan9645x_stat_layout lan9645x_esdx_stats_layout[] = {
-	{ .name = "esdx_green_oct",        .offset = 0x300 },
+	{ .name = "esdx_green_oct",        .offset = 0x300, .fast = true },
 	{ .name = "esdx_green_pkt",        .offset = 0x301 },
-	{ .name = "esdx_yellow_oct",       .offset = 0x302 },
+	{ .name = "esdx_yellow_oct",       .offset = 0x302, .fast = true },
 	{ .name = "esdx_yellow_pkt",       .offset = 0x303 },
 };
 
 static const struct lan9645x_stat_layout lan9645x_port_stats_layout[] = {
-	{ .name = "rx_oct",                .offset = 0x0 },
+	{ .name = "rx_oct",                .offset = 0x0, .fast = true },
 	{ .name = "rx_uc",                 .offset = 0x1 },
 	{ .name = "rx_mc",                 .offset = 0x2 },
 	{ .name = "rx_bc",                 .offset = 0x3 },
@@ -90,7 +92,7 @@ static const struct lan9645x_stat_layout lan9645x_port_stats_layout[] = {
 	{ .name = "rx_smd_err",            .offset = 0x2d },
 	{ .name = "rx_assembly_ok",        .offset = 0x2e },
 	{ .name = "rx_merge_frag",         .offset = 0x2f },
-	{ .name = "rx_pmac_oct",           .offset = 0x30 },
+	{ .name = "rx_pmac_oct",           .offset = 0x30, .fast = true },
 	{ .name = "rx_pmac_uc",            .offset = 0x31 },
 	{ .name = "rx_pmac_mc",            .offset = 0x32 },
 	{ .name = "rx_pmac_bc",            .offset = 0x33 },
@@ -109,7 +111,7 @@ static const struct lan9645x_stat_layout lan9645x_port_stats_layout[] = {
 	{ .name = "rx_pmac_pause",         .offset = 0x40 },
 	{ .name = "rx_pmac_control",       .offset = 0x41 },
 	{ .name = "rx_pmac_long",          .offset = 0x42 },
-	{ .name = "tx_oct",                .offset = 0x80 },
+	{ .name = "tx_oct",                .offset = 0x80, .fast = true },
 	{ .name = "tx_uc",                 .offset = 0x81 },
 	{ .name = "tx_mc",                 .offset = 0x82 },
 	{ .name = "tx_bc",                 .offset = 0x83 },
@@ -145,7 +147,7 @@ static const struct lan9645x_stat_layout lan9645x_port_stats_layout[] = {
 	{ .name = "tx_bufdrop",            .offset = 0xa1 },
 	{ .name = "tx_mm_hold",            .offset = 0xa2 },
 	{ .name = "tx_merge_frag",         .offset = 0xa3 },
-	{ .name = "tx_pmac_oct",           .offset = 0xa4 },
+	{ .name = "tx_pmac_oct",           .offset = 0xa4, .fast = true },
 	{ .name = "tx_pmac_uc",            .offset = 0xa5 },
 	{ .name = "tx_pmac_mc",            .offset = 0xa6 },
 	{ .name = "tx_pmac_bc",            .offset = 0xa7 },
@@ -219,12 +221,27 @@ static void lan9645x_stats_update_counter(u64 *sw, u32 hw)
 	*sw = (*sw & ~(u64)U32_MAX) + hw;
 }
 
+static void lan9645x_stats_regions(struct lan9645x_view_stats *vstats,
+				   bool full,
+				   const struct lan9645x_stat_region **regions,
+				   size_t *num_regions)
+{
+	if (full) {
+		*regions = vstats->regions;
+		*num_regions = vstats->num_regions;
+	} else {
+		*regions = vstats->fast_regions;
+		*num_regions = vstats->num_fast_regions;
+	}
+}
+
 static int __lan9645x_stats_view_idx_hw_read(struct lan9645x *lan9645x,
 					     enum lan9645x_view_stat_type vtype,
-					     int idx)
+					     int idx, bool full)
 {
-	struct lan9645x_stat_region region;
+	const struct lan9645x_stat_region *regions;
 	struct lan9645x_view_stats *vstats;
+	size_t num_regions;
 	int err;
 
 	lockdep_assert_held(&lan9645x->stats->hw_lock);
@@ -233,16 +250,16 @@ static int __lan9645x_stats_view_idx_hw_read(struct lan9645x *lan9645x,
 	if (!vstats || idx < 0 || idx >= vstats->num_indexes)
 		return -EINVAL;
 
+	lan9645x_stats_regions(vstats, full, &regions, &num_regions);
+	if (!num_regions)
+		return 0;
+
 	lan_wr(SYS_STAT_CFG_STAT_VIEW_SET(idx), lan9645x, SYS_STAT_CFG);
 
-	/* Each region for this index contains counters which are at sequential
-	 * addresses, so we can use bulk reads to ease lock pressure a bit.
-	 */
-	for (int r = 0; r < vstats->num_regions; r++) {
-		region = vstats->regions[r];
-		err = lan_bulk_rd(&vstats->buf[region.cnts_base_idx],
-				  region.cnt, lan9645x,
-				  SYS_CNT(region.base_offset));
+	for (int r = 0; r < num_regions; r++) {
+		err = lan_bulk_rd(&vstats->buf[regions[r].cnts_base_idx],
+				  regions[r].cnt, lan9645x,
+				  SYS_CNT(regions[r].base_offset));
 		if (err) {
 			dev_err_ratelimited(lan9645x->dev,
 					    "stats bulk read err vtype=%d idx=%d err=%d\n",
@@ -256,33 +273,44 @@ static int __lan9645x_stats_view_idx_hw_read(struct lan9645x *lan9645x,
 
 static void
 __lan9645x_stats_view_idx_transfer(struct lan9645x *lan9645x,
-				   enum lan9645x_view_stat_type vtype, int idx)
+				   enum lan9645x_view_stat_type vtype, int idx,
+				   bool full)
 {
+	const struct lan9645x_stat_region *regions;
 	struct lan9645x_view_stats *vstats;
+	size_t num_regions;
 	u64 *idx_counters;
-	int cntr;
+	u32 cntr;
 
 	lockdep_assert_held(&lan9645x->stats->sw_lock);
 
 	vstats = lan9645x_get_vstats(lan9645x, vtype);
 	idx_counters = STATS_INDEX(vstats, idx);
 
-	for (cntr = 0; cntr < vstats->num_cnts; cntr++)
-		lan9645x_stats_update_counter(&idx_counters[cntr],
-					      vstats->buf[cntr]);
+	lan9645x_stats_regions(vstats, full, &regions, &num_regions);
+
+	for (int r = 0; r < num_regions; r++) {
+		for (cntr = regions[r].cnts_base_idx;
+		     cntr < regions[r].cnts_base_idx + regions[r].cnt; cntr++)
+			lan9645x_stats_update_counter(&idx_counters[cntr],
+						      vstats->buf[cntr]);
+	}
+
+	if (full)
+		vstats->updated[idx] = get_jiffies_64();
 }
 
 static void __lan9645x_stats_view_idx_update(struct lan9645x *lan9645x,
 					     enum lan9645x_view_stat_type vtype,
-					     int idx)
+					     int idx, bool full)
 {
 	struct lan9645x_stats *s = lan9645x->stats;
 
 	lockdep_assert_held(&s->hw_lock);
 
-	if (!__lan9645x_stats_view_idx_hw_read(lan9645x, vtype, idx)) {
+	if (!__lan9645x_stats_view_idx_hw_read(lan9645x, vtype, idx, full)) {
 		spin_lock(&s->sw_lock);
-		__lan9645x_stats_view_idx_transfer(lan9645x, vtype, idx);
+		__lan9645x_stats_view_idx_transfer(lan9645x, vtype, idx, full);
 		spin_unlock(&s->sw_lock);
 	}
 }
@@ -293,7 +321,7 @@ u64 *lan9645x_stats_view_idx_update(struct lan9645x *lan9645x,
 	struct lan9645x_stats *s = lan9645x->stats;
 
 	mutex_lock(&s->hw_lock);
-	__lan9645x_stats_view_idx_update(lan9645x, vtype, idx);
+	__lan9645x_stats_view_idx_update(lan9645x, vtype, idx, true);
 	mutex_unlock(&s->hw_lock);
 
 	return STAT_COUNTERS(lan9645x, vtype, idx);
@@ -305,8 +333,31 @@ static u64 *lan9645x_stats_port_update(struct lan9645x *lan9645x, int port)
 					      port);
 }
 
-void lan9645x_stats_view_update(struct lan9645x *lan9645x,
-				enum lan9645x_view_stat_type vtype)
+static bool lan9645x_stats_idx_stale(struct lan9645x_view_stats *vstats,
+				     int idx, unsigned long age)
+{
+	return time_after_eq64(get_jiffies_64(), vstats->updated[idx] + age);
+}
+
+static void lan9645x_stats_view_idx_poll(struct lan9645x *lan9645x,
+					 enum lan9645x_view_stat_type vtype,
+					 int idx, bool poll)
+{
+	struct lan9645x_view_stats *vstats;
+	bool full = true;
+
+	if (poll) {
+		vstats = lan9645x_get_vstats(lan9645x, vtype);
+		full = lan9645x_stats_idx_stale(vstats, idx,
+						LAN9645X_STATS_FULL_DELAY);
+	}
+
+	__lan9645x_stats_view_idx_update(lan9645x, vtype, idx, full);
+}
+
+static void __lan9645x_stats_view_update(struct lan9645x *lan9645x,
+					 enum lan9645x_view_stat_type vtype,
+					 bool poll)
 {
 	struct lan9645x_stats *s = lan9645x->stats;
 	struct lan9645x_view_stats *vstats;
@@ -321,8 +372,8 @@ void lan9645x_stats_view_update(struct lan9645x *lan9645x,
 		mutex_lock(&s->hw_lock);
 		for (idx = 0; idx < vstats->num_indexes; idx++) {
 			if (lan9645x_port_is_used(lan9645x, idx))
-				__lan9645x_stats_view_idx_update(lan9645x,
-								 vtype, idx);
+				lan9645x_stats_view_idx_poll(lan9645x, vtype,
+							     idx, poll);
 		}
 		mutex_unlock(&s->hw_lock);
 		return;
@@ -332,7 +383,8 @@ void lan9645x_stats_view_update(struct lan9645x *lan9645x,
 		idx = 1;
 		for_each_set_bit_from(idx, lan9645x->stream->isdx_mask,
 				      LAN9645X_ISDX_MAX) {
-			__lan9645x_stats_view_idx_update(lan9645x, vtype, idx);
+			lan9645x_stats_view_idx_poll(lan9645x, vtype, idx,
+						     poll);
 		}
 		mutex_unlock(&s->hw_lock);
 		mutex_unlock(&lan9645x->stream->lock);
@@ -343,7 +395,8 @@ void lan9645x_stats_view_update(struct lan9645x *lan9645x,
 		idx = 1;
 		for_each_set_bit_from(idx, lan9645x->esdx_mask,
 				      LAN9645X_ESDX_MAX) {
-			__lan9645x_stats_view_idx_update(lan9645x, vtype, idx);
+			lan9645x_stats_view_idx_poll(lan9645x, vtype, idx,
+						     poll);
 		}
 		mutex_unlock(&s->hw_lock);
 		mutex_unlock(&lan9645x->esdx_lock);
@@ -353,7 +406,8 @@ void lan9645x_stats_view_update(struct lan9645x *lan9645x,
 		mutex_lock(&s->hw_lock);
 		for_each_set_bit_from(idx, lan9645x->sfi_idx_mask,
 				      LAN9645X_SFID_MAX)
-			__lan9645x_stats_view_idx_update(lan9645x, vtype, idx);
+			lan9645x_stats_view_idx_poll(lan9645x, vtype, idx,
+						     poll);
 		mutex_unlock(&s->hw_lock);
 		mutex_unlock(&lan9645x->psfp_lock);
 		return;
@@ -362,10 +416,16 @@ void lan9645x_stats_view_update(struct lan9645x *lan9645x,
 	}
 }
 
-static void lan9645x_stats_update(struct lan9645x *lan9645x)
+void lan9645x_stats_view_update(struct lan9645x *lan9645x,
+				enum lan9645x_view_stat_type vtype)
+{
+	__lan9645x_stats_view_update(lan9645x, vtype, false);
+}
+
+static void lan9645x_stats_poll(struct lan9645x *lan9645x)
 {
 	for (int vtype = 0; vtype < LAN9645X_STAT_NUM; vtype++)
-		lan9645x_stats_view_update(lan9645x, vtype);
+		__lan9645x_stats_view_update(lan9645x, vtype, true);
 }
 
 void lan9645x_stats_get_strings(struct lan9645x *lan9645x, int port,
@@ -593,9 +653,16 @@ void lan9645x_stats_get_stats64(struct lan9645x *lan9645x, int port,
 {
 	u64 *port_cnt = STAT_COUNTERS(lan9645x, LAN9645X_STAT_PORTS, port);
 	struct lan9645x_stats *s = lan9645x->stats;
+	struct lan9645x_view_stats *vstats;
+	bool stale;
+
+	vstats = lan9645x_get_vstats(lan9645x, LAN9645X_STAT_PORTS);
 
 	/* Avoid stats update, as this is called very often by DSA. */
 	spin_lock(&s->sw_lock);
+
+	stale = lan9645x_stats_idx_stale(vstats, port,
+					 LAN9645X_STATS_REFRESH_AGE);
 
 	stats->rx_bytes = port_cnt[SCNT_RX_OCT] +
 			  port_cnt[SCNT_RX_PMAC_OCT];
@@ -677,6 +744,9 @@ void lan9645x_stats_get_stats64(struct lan9645x *lan9645x, int port,
 	stats->collisions = port_cnt[SCNT_TX_COL];
 
 	spin_unlock(&s->sw_lock);
+
+	if (stale)
+		queue_work(s->queue, &s->refresh_work);
 }
 
 void lan9645x_stats_get_eth_phy_stats(struct lan9645x *lan9645x, int port,
@@ -835,6 +905,7 @@ void lan9645x_stats_clear_counters(struct lan9645x *lan9645x,
 	idx_grp = STATS_INDEX(vstats, idx);
 	for (cntr = 0; cntr < vstats->num_cnts; cntr++)
 		idx_grp[cntr] = 0;
+	vstats->updated[idx] = get_jiffies_64();
 	spin_unlock(&lan9645x->stats->sw_lock);
 
 	mutex_unlock(&lan9645x->stats->hw_lock);
@@ -846,10 +917,32 @@ static void lan9645x_check_stats_work(struct work_struct *work)
 	struct lan9645x_stats *stats =
 		container_of(del_work, struct lan9645x_stats, work);
 
-	lan9645x_stats_update(stats->lan9645x);
+	lan9645x_stats_poll(stats->lan9645x);
 
 	queue_delayed_work(stats->queue, &stats->work,
 			   LAN9645X_STATS_CHECK_DELAY);
+}
+
+static void lan9645x_stats_refresh_work(struct work_struct *work)
+{
+	struct lan9645x_stats *s =
+		container_of(work, struct lan9645x_stats, refresh_work);
+	struct lan9645x *lan9645x = s->lan9645x;
+	struct lan9645x_view_stats *vstats;
+
+	vstats = lan9645x_get_vstats(lan9645x, LAN9645X_STAT_PORTS);
+
+	mutex_lock(&s->hw_lock);
+	for (int port = 0; port < vstats->num_indexes; port++) {
+		if (!lan9645x_port_is_used(lan9645x, port) ||
+		    !lan9645x_stats_idx_stale(vstats, port,
+					      LAN9645X_STATS_REFRESH_AGE))
+			continue;
+
+		__lan9645x_stats_view_idx_update(lan9645x, LAN9645X_STAT_PORTS,
+						 port, true);
+	}
+	mutex_unlock(&s->hw_lock);
 }
 
 static void lan9645x_check_vcap_stats_work(struct work_struct *work)
@@ -872,6 +965,8 @@ static int lan9645x_stats_debugfs_show(struct seq_file *m, void *unused)
 	u64 *snap;
 
 	total = vstats->num_cnts * vstats->num_indexes;
+
+	lan9645x_stats_view_update(vstats->stats->lan9645x, vstats->type);
 
 	/* Snapshot counters under lock to avoid holding sw_lock during
 	 * slow seq_printf output. Allocation sizes per view:
@@ -918,41 +1013,67 @@ static void lan9645x_stats_debugfs(struct lan9645x *lan9645x,
 				    &lan9645x_stats_debugfs_fops);
 }
 
+static bool lan9645x_stats_in_set(const struct lan9645x_stat_layout *layout,
+				  bool full)
+{
+	return full || layout->fast;
+}
+
+static bool
+lan9645x_stats_region_start(const struct lan9645x_stat_layout *layout,
+			    int prev, int i)
+{
+	return prev < 0 || prev != i - 1 ||
+	       layout[i].offset != layout[prev].offset + 1;
+}
+
 static int lan9645x_stats_prepare_regions(struct lan9645x *lan9645x,
-					  struct lan9645x_view_stats *vstat)
+					  struct lan9645x_view_stats *vstat,
+					  bool full,
+					  struct lan9645x_stat_region **out,
+					  size_t *num_out)
 {
 	const struct lan9645x_stat_layout *layout = vstat->layout;
 	struct lan9645x_stat_region *regions;
-	size_t num_regions = 1;
-	size_t r;
-	int i;
+	size_t num_regions = 0;
+	int i, prev = -1;
 
-	for (i = 1; i < vstat->num_cnts; i++)
-		if (layout[i].offset != layout[i - 1].offset + 1)
+	for (i = 0; i < vstat->num_cnts; i++) {
+		if (!lan9645x_stats_in_set(&layout[i], full))
+			continue;
+		if (lan9645x_stats_region_start(layout, prev, i))
 			num_regions++;
+		prev = i;
+	}
+
+	*out = NULL;
+	*num_out = 0;
+
+	if (!num_regions)
+		return 0;
 
 	regions = devm_kcalloc(lan9645x->dev, num_regions, sizeof(*regions),
 			       GFP_KERNEL);
 	if (!regions)
 		return -ENOMEM;
 
-	vstat->num_regions = num_regions;
-	vstat->regions = regions;
-
-	regions[0].base_offset = layout[0].offset;
-	regions[0].cnts_base_idx = 0;
-	regions[0].cnt = 1;
-
-	for (i = 1, r = 0; i < vstat->num_cnts; i++) {
-		if (layout[i].offset != layout[i - 1].offset + 1) {
-			r++;
-			regions[r].base_offset = layout[i].offset;
-			regions[r].cnts_base_idx = i;
-			regions[r].cnt = 1;
-		} else {
-			regions[r].cnt++;
+	num_regions = 0;
+	prev = -1;
+	for (i = 0; i < vstat->num_cnts; i++) {
+		if (!lan9645x_stats_in_set(&layout[i], full))
+			continue;
+		if (lan9645x_stats_region_start(layout, prev, i)) {
+			regions[num_regions].base_offset = layout[i].offset;
+			regions[num_regions].cnts_base_idx = i;
+			regions[num_regions].cnt = 0;
+			num_regions++;
 		}
+		regions[num_regions - 1].cnt++;
+		prev = i;
 	}
+
+	*out = regions;
+	*num_out = num_regions;
 
 	return 0;
 }
@@ -962,6 +1083,7 @@ static int lan9645x_view_stat_init(struct lan9645x *lan9645x,
 				   const struct lan9645x_view_stats *cfg)
 {
 	size_t total = cfg->num_cnts * cfg->num_indexes;
+	int err;
 
 	memcpy(vstat, cfg, sizeof(*cfg));
 
@@ -975,9 +1097,22 @@ static int lan9645x_view_stat_init(struct lan9645x *lan9645x,
 	if (!vstat->buf)
 		return -ENOMEM;
 
+	vstat->updated = devm_kcalloc(lan9645x->dev, cfg->num_indexes,
+				      sizeof(*vstat->updated), GFP_KERNEL);
+	if (!vstat->updated)
+		return -ENOMEM;
+
 	vstat->stats = lan9645x->stats;
 
-	return lan9645x_stats_prepare_regions(lan9645x, vstat);
+	err = lan9645x_stats_prepare_regions(lan9645x, vstat, true,
+					     &vstat->regions,
+					     &vstat->num_regions);
+	if (err)
+		return err;
+
+	return lan9645x_stats_prepare_regions(lan9645x, vstat, false,
+					      &vstat->fast_regions,
+					      &vstat->num_fast_regions);
 }
 
 int lan9645x_stats_alloc(struct lan9645x *lan9645x)
@@ -1009,6 +1144,8 @@ int lan9645x_stats_alloc(struct lan9645x *lan9645x)
 	spin_lock_init(&stats->sw_lock);
 	INIT_DELAYED_WORK(&stats->work, lan9645x_check_stats_work);
 	INIT_DELAYED_WORK(&stats->vcap_work, lan9645x_check_vcap_stats_work);
+	INIT_WORK(&stats->refresh_work, lan9645x_stats_refresh_work);
+	disable_work(&stats->refresh_work);
 
 	return 0;
 }
@@ -1017,6 +1154,7 @@ void lan9645x_stats_free(struct lan9645x *lan9645x)
 {
 	cancel_delayed_work_sync(&lan9645x->stats->work);
 	cancel_delayed_work_sync(&lan9645x->stats->vcap_work);
+	cancel_work_sync(&lan9645x->stats->refresh_work);
 	destroy_workqueue(lan9645x->stats->queue);
 	mutex_destroy(&lan9645x->stats->hw_lock);
 }
@@ -1051,11 +1189,14 @@ void lan9645x_stats_init(struct lan9645x *lan9645x)
 		memset(vstat->cnts, 0,
 		       array3_size(vstat->num_indexes, vstat->num_cnts,
 				   sizeof(*vstat->cnts)));
+		for (u32 idx = 0; idx < vstat->num_indexes; idx++)
+			vstat->updated[idx] = get_jiffies_64();
 	}
 	spin_unlock(&stats->sw_lock);
 
 	mutex_unlock(&stats->hw_lock);
 
+	enable_work(&stats->refresh_work);
 	queue_delayed_work(stats->queue, &stats->work,
 			   LAN9645X_STATS_CHECK_DELAY);
 	queue_delayed_work(stats->queue, &stats->vcap_work,
@@ -1066,6 +1207,7 @@ void lan9645x_stats_init(struct lan9645x *lan9645x)
 
 void lan9645x_stats_deinit(struct lan9645x *lan9645x)
 {
+	disable_work_sync(&lan9645x->stats->refresh_work);
 	cancel_delayed_work_sync(&lan9645x->stats->work);
 	cancel_delayed_work_sync(&lan9645x->stats->vcap_work);
 }
