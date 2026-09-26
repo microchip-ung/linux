@@ -1138,7 +1138,7 @@ void lan966x_fdma_netdev_init(struct lan966x *lan966x, struct net_device *dev)
 		return;
 
 	lan966x->fdma_ndev = dev;
-	netif_napi_add(dev, &lan966x->napi, ops->fdma_poll);
+	netif_napi_add_config(dev, &lan966x->napi, ops->fdma_poll, 0);
 	netif_napi_set_irq(&lan966x->napi, lan966x->fdma_irq);
 	napi_enable(&lan966x->napi);
 
@@ -1149,7 +1149,7 @@ void lan966x_fdma_netdev_init(struct lan966x *lan966x, struct net_device *dev)
 		      lan966x_fdma_tx_timer,
 		      CLOCK_MONOTONIC,
 		      HRTIMER_MODE_REL);
-	netif_napi_add(dev, &lan966x->napi_tx, ops->fdma_tx_poll);
+	netif_napi_add_config(dev, &lan966x->napi_tx, ops->fdma_tx_poll, 1);
 	netif_napi_set_irq(&lan966x->napi_tx, lan966x->fdma_irq);
 	napi_enable(&lan966x->napi_tx);
 	lan966x->fdma_tx_napi = true;
