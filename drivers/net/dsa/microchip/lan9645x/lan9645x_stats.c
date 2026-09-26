@@ -433,17 +433,18 @@ void lan9645x_stats_get_eth_mac_stats(struct lan9645x *lan9645x, int port,
 		port_counters[SCNT_TX_PMAC_UC] +
 		port_counters[SCNT_TX_PMAC_MC] +
 		port_counters[SCNT_TX_PMAC_BC];
-	mac_stats->SingleCollisionFrames = port_counters[SCNT_TX_COL];
 	mac_stats->FramesReceivedOK = port_counters[SCNT_RX_UC] +
 				      port_counters[SCNT_RX_MC] +
-				      port_counters[SCNT_RX_BC];
+				      port_counters[SCNT_RX_BC] +
+				      port_counters[SCNT_RX_PMAC_UC] +
+				      port_counters[SCNT_RX_PMAC_MC] +
+				      port_counters[SCNT_RX_PMAC_BC];
 	mac_stats->FrameCheckSequenceErrors =
 		port_counters[SCNT_RX_CRC] +
 		port_counters[SCNT_RX_PMAC_CRC];
 	mac_stats->OctetsTransmittedOK =
 		port_counters[SCNT_TX_OCT] +
 		port_counters[SCNT_TX_PMAC_OCT];
-	mac_stats->FramesWithDeferredXmissions = port_counters[SCNT_TX_MM_HOLD];
 	mac_stats->OctetsReceivedOK =
 		port_counters[SCNT_RX_OCT] +
 		port_counters[SCNT_RX_PMAC_OCT];
@@ -459,26 +460,17 @@ void lan9645x_stats_get_eth_mac_stats(struct lan9645x *lan9645x, int port,
 	mac_stats->BroadcastFramesReceivedOK =
 		port_counters[SCNT_RX_BC] +
 		port_counters[SCNT_RX_PMAC_BC];
-	mac_stats->InRangeLengthErrors =
-		port_counters[SCNT_RX_FRAG] +
-		port_counters[SCNT_RX_JABBER] +
-		port_counters[SCNT_RX_CRC] +
-		port_counters[SCNT_RX_PMAC_FRAG] +
-		port_counters[SCNT_RX_PMAC_JABBER] +
-		port_counters[SCNT_RX_PMAC_CRC];
-	mac_stats->OutOfRangeLengthField = port_counters[SCNT_RX_SHORT] +
-					   port_counters[SCNT_RX_PMAC_SHORT] +
-					   port_counters[SCNT_RX_LONG] +
-					   port_counters[SCNT_RX_PMAC_LONG];
 	mac_stats->FrameTooLongErrors =
+		port_counters[SCNT_RX_JABBER] +
 		port_counters[SCNT_RX_LONG] +
+		port_counters[SCNT_RX_PMAC_JABBER] +
 		port_counters[SCNT_RX_PMAC_LONG];
 
 	spin_unlock(&s->sw_lock);
 }
 
 static const struct ethtool_rmon_hist_range lan9645x_rmon_ranges[] = {
-	{    0,     64 },
+	{   64,     64 },
 	{   65,    127 },
 	{  128,    255 },
 	{  256,    511 },
@@ -507,9 +499,7 @@ void lan9645x_stats_get_rmon_stats(struct lan9645x *lan9645x, int port,
 	rmon_stats->oversize_pkts =
 		port_cnt[SCNT_RX_LONG] +
 		port_cnt[SCNT_RX_PMAC_LONG];
-	rmon_stats->fragments =
-		port_cnt[SCNT_RX_FRAG] +
-		port_cnt[SCNT_RX_PMAC_FRAG];
+	rmon_stats->fragments = port_cnt[SCNT_RX_PMAC_FRAG];
 	rmon_stats->jabbers =
 		port_cnt[SCNT_RX_JABBER] +
 		port_cnt[SCNT_RX_PMAC_JABBER];
@@ -577,10 +567,7 @@ void lan9645x_stats_get_stats64(struct lan9645x *lan9645x, int port,
 			  port_cnt[SCNT_RX_PMAC_OCT];
 
 	stats->rx_packets = port_cnt[SCNT_RX_SHORT] +
-			    port_cnt[SCNT_RX_FRAG] +
 			    port_cnt[SCNT_RX_JABBER] +
-			    port_cnt[SCNT_RX_CRC] +
-			    port_cnt[SCNT_RX_SYMBOL_ERR] +
 			    port_cnt[SCNT_RX_SZ_64] +
 			    port_cnt[SCNT_RX_SZ_65_127] +
 			    port_cnt[SCNT_RX_SZ_128_255] +
@@ -598,39 +585,36 @@ void lan9645x_stats_get_stats64(struct lan9645x *lan9645x, int port,
 			    port_cnt[SCNT_RX_PMAC_SZ_256_511] +
 			    port_cnt[SCNT_RX_PMAC_SZ_512_1023] +
 			    port_cnt[SCNT_RX_PMAC_SZ_1024_1526] +
-			    port_cnt[SCNT_RX_PMAC_SZ_JUMBO];
+			    port_cnt[SCNT_RX_PMAC_SZ_JUMBO] +
+			    port_cnt[SCNT_RX_PMAC_LONG];
 
 	stats->multicast = port_cnt[SCNT_RX_MC] +
 			   port_cnt[SCNT_RX_PMAC_MC];
 
 	stats->rx_errors = port_cnt[SCNT_RX_SHORT] +
-			   port_cnt[SCNT_RX_FRAG] +
 			   port_cnt[SCNT_RX_JABBER] +
 			   port_cnt[SCNT_RX_CRC] +
-			   port_cnt[SCNT_RX_SYMBOL_ERR] +
 			   port_cnt[SCNT_RX_LONG] +
 			   port_cnt[SCNT_RX_PMAC_SHORT] +
-			   port_cnt[SCNT_RX_PMAC_FRAG] +
 			   port_cnt[SCNT_RX_PMAC_JABBER] +
 			   port_cnt[SCNT_RX_PMAC_CRC] +
-			   port_cnt[SCNT_RX_PMAC_SYMBOL_ERR] +
 			   port_cnt[SCNT_RX_PMAC_LONG];
 
-	stats->rx_dropped = port_cnt[SCNT_RX_LONG] +
-			    port_cnt[SCNT_DR_LOCAL] +
-			    port_cnt[SCNT_DR_TAIL] +
-			    port_cnt[SCNT_RX_CAT_DROP] +
-			    port_cnt[SCNT_RX_RED_PRIO_0] +
-			    port_cnt[SCNT_RX_RED_PRIO_1] +
-			    port_cnt[SCNT_RX_RED_PRIO_2] +
-			    port_cnt[SCNT_RX_RED_PRIO_3] +
-			    port_cnt[SCNT_RX_RED_PRIO_4] +
-			    port_cnt[SCNT_RX_RED_PRIO_5] +
-			    port_cnt[SCNT_RX_RED_PRIO_6] +
-			    port_cnt[SCNT_RX_RED_PRIO_7];
+	stats->rx_length_errors = port_cnt[SCNT_RX_JABBER] +
+				  port_cnt[SCNT_RX_LONG] +
+				  port_cnt[SCNT_RX_PMAC_JABBER] +
+				  port_cnt[SCNT_RX_PMAC_LONG];
 
-	for (int i = 0; i < LAN9645X_NUM_TC; i++) {
-		stats->rx_dropped += port_cnt[SCNT_DR_YELLOW_PRIO_0 + i] +
+	stats->rx_crc_errors = port_cnt[SCNT_RX_CRC] +
+			       port_cnt[SCNT_RX_PMAC_CRC];
+
+	stats->rx_missed_errors = port_cnt[SCNT_DR_TAIL];
+
+	stats->rx_dropped = port_cnt[SCNT_DR_LOCAL];
+
+	for (int i = 0; i < NUM_PRIO_QUEUES; i++) {
+		stats->rx_dropped += port_cnt[SCNT_RX_RED_PRIO_0 + i] +
+				     port_cnt[SCNT_DR_YELLOW_PRIO_0 + i] +
 				     port_cnt[SCNT_DR_GREEN_PRIO_0 + i];
 	}
 
@@ -653,7 +637,8 @@ void lan9645x_stats_get_stats64(struct lan9645x *lan9645x, int port,
 			    port_cnt[SCNT_TX_PMAC_SZ_JUMBO];
 
 	stats->tx_dropped = port_cnt[SCNT_TX_DROP] +
-			    port_cnt[SCNT_TX_AGED];
+			    port_cnt[SCNT_TX_AGED] +
+			    port_cnt[SCNT_TX_BUFDROP];
 
 	stats->collisions = port_cnt[SCNT_TX_COL];
 
