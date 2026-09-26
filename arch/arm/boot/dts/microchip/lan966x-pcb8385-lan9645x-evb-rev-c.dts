@@ -347,8 +347,6 @@
 				compatible = "microchip,lan9645x-oic";
 				reg = <0>;
 				reg-names = "cpu_intr";
-				pinctrl-names = "default";
-				pinctrl-0 = <&irq_pins>;
 				microchip,dst_target = <2>;
 				microchip,drv_mode   = <1>;
 				interrupt-controller;
@@ -454,6 +452,11 @@
 				reg-names = "gcb_gpio";
 				gpio-controller;
 				#gpio-cells = <2>;
+				interrupts-extended = <&lan9645x_irq 18>;
+				interrupt-controller;
+				#interrupt-cells = <2>;
+				pinctrl-names = "default";
+				pinctrl-0 = <&irq_pins>;
 				gpio-ranges = <&gpio_lan9645x 0 0 51>;
 
 				irq_pins: irq-pins {
