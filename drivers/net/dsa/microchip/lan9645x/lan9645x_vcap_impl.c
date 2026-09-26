@@ -240,6 +240,8 @@ static void lan9645x_es0_read_esdx_counter(struct lan9645x *lan9645x,
 static void lan9645x_es0_write_esdx_counter(struct lan9645x *lan9645x,
 					    struct vcap_admin *admin, u32 id)
 {
+	u64 *esdx_cnt;
+
 	id = id & 0xff; /* counter limit */
 
 	mutex_lock(&lan9645x->stats->hw_lock);
@@ -249,6 +251,15 @@ static void lan9645x_es0_write_esdx_counter(struct lan9645x *lan9645x,
 	       SYS_CNT(LAN9645X_STAT_ESDX_GRN_PKTS));
 	lan_wr(0, lan9645x, SYS_CNT(LAN9645X_STAT_ESDX_YEL_BYTES));
 	lan_wr(0, lan9645x, SYS_CNT(LAN9645X_STAT_ESDX_YEL_PKTS));
+
+	spin_lock(&lan9645x->stats->sw_lock);
+	esdx_cnt = STAT_COUNTERS(lan9645x, LAN9645X_STAT_ESDX, id);
+	esdx_cnt[SCNT_ESDX_GREEN_OCT] = 0;
+	esdx_cnt[SCNT_ESDX_GREEN_PKT] = admin->cache.counter;
+	esdx_cnt[SCNT_ESDX_YELLOW_OCT] = 0;
+	esdx_cnt[SCNT_ESDX_YELLOW_PKT] = 0;
+	spin_unlock(&lan9645x->stats->sw_lock);
+
 	mutex_unlock(&lan9645x->stats->hw_lock);
 }
 
