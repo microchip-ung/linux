@@ -12,7 +12,7 @@
 #define LAN9645X_STATS_CHECK_DELAY	(3 * HZ)
 #define LAN9645X_STATS_FULL_DELAY	(60 * HZ)
 #define LAN9645X_STATS_REFRESH_AGE	(HZ / 2)
-#define LAN9645X_VCAP_STATS_CHECK_DELAY	(1 * HZ)
+#define LAN9645X_VCAP_STATS_CHECK_DELAY	(300 * HZ)
 
 static const struct lan9645x_stat_layout lan9645x_isdx_stats_layout[] = {
 	{ .name = "frer_sid_in_pkt",       .offset = 0x180 },
