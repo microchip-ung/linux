@@ -226,7 +226,8 @@ struct lan9645x_view_stats {
 
 struct lan9645x_stats {
 	struct lan9645x *lan9645x;
-	struct mutex hw_lock; /* lock r/w to stat registers */
+	struct mutex hw_lock; /* lock r/w to stat registers and u32 buf */
+	spinlock_t sw_lock; /* lock access to u64 software counters */
 	struct delayed_work work;
 	struct delayed_work vcap_work;
 	struct workqueue_struct *queue;
@@ -250,7 +251,6 @@ int lan9645x_stats_init(struct lan9645x *lan9645x);
 void lan9645x_stats_deinit(struct lan9645x *lan9645x);
 void lan9645x_stats_get_strings(struct lan9645x *lan9645x, int port,
 				u32 stringset, u8 *data);
-void lan9645x_stats_add_cnt(u64 *cnt, u32 val);
 int lan9645x_stats_get_sset_count(struct lan9645x *lan9645x, int port,
 				  int sset);
 void lan9645x_stats_get_ethtool_stats(struct lan9645x *lan9645x, int port,
@@ -272,7 +272,7 @@ void lan9645x_stats_get_eth_phy_stats(struct lan9645x *lan9645x, int port,
 				      struct ethtool_eth_phy_stats *phy_stats);
 void lan9645x_stats_view_update(struct lan9645x *lan9645x,
 				enum lan9645x_view_stat_type view_type);
-void lan9645x_stats_view_idx_update(struct lan9645x *lan9645x,
+u64 *lan9645x_stats_view_idx_update(struct lan9645x *lan9645x,
 				    enum lan9645x_view_stat_type vtype,
 				    int idx);
 

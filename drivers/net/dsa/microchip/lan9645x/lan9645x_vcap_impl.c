@@ -227,10 +227,12 @@ static void lan9645x_es0_read_esdx_counter(struct lan9645x *lan9645x,
 
 	id = id & 0xff; /* counter limit */
 
-	lan9645x_stats_view_idx_update(lan9645x, LAN9645X_STAT_ESDX, id);
+	esdx_cnt = lan9645x_stats_view_idx_update(lan9645x, LAN9645X_STAT_ESDX,
+						  id);
 
-	esdx_cnt = STAT_COUNTERS(lan9645x, LAN9645X_STAT_ESDX, id);
+	spin_lock(&lan9645x->stats->sw_lock);
 	counter = esdx_cnt[SCNT_ESDX_GREEN_PKT] + esdx_cnt[SCNT_ESDX_YELLOW_PKT];
+	spin_unlock(&lan9645x->stats->sw_lock);
 	if (counter)
 		admin->cache.counter = counter;
 }
