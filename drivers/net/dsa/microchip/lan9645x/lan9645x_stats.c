@@ -794,41 +794,59 @@ void lan9645x_stats_get_mm_stats(struct lan9645x *lan9645x, int port,
 	spin_unlock(&s->sw_lock);
 }
 
+static int lan9645x_stats_clear_view(struct lan9645x *lan9645x, u32 idx,
+				     u32 groups)
+{
+	u32 val;
+
+	lockdep_assert_held(&lan9645x->stats->hw_lock);
+
+	lan_wr(SYS_STAT_CFG_STAT_VIEW_SET(idx) |
+	       SYS_STAT_CFG_STAT_CLEAR_SHOT_SET(groups),
+	       lan9645x, SYS_STAT_CFG);
+
+	return lan9645x_rd_poll_timeout(lan9645x, SYS_STAT_CFG, val,
+					!SYS_STAT_CFG_STAT_CLEAR_SHOT_GET(val));
+}
+
+static u32 lan9645x_stats_view_groups(enum lan9645x_view_stat_type type)
+{
+	switch (type) {
+	case LAN9645X_STAT_PORTS:
+		/* Drop, TX and RX counters */
+		return BIT(2) | BIT(1) | BIT(0);
+	case LAN9645X_STAT_ISDX:
+		/* ISDX and FRER seq gen */
+		return BIT(5) | BIT(3);
+	case LAN9645X_STAT_ESDX:
+		/* ESDX */
+		return BIT(6);
+	case LAN9645X_STAT_SFID:
+		/* Stream filter */
+		return BIT(4);
+	default:
+		return 0;
+	}
+}
+
 void lan9645x_stats_clear_counters(struct lan9645x *lan9645x,
 				   enum lan9645x_view_stat_type type, int idx)
 {
 	struct lan9645x_view_stats *vstats =
 		lan9645x_get_vstats(lan9645x, type);
+	u32 groups = lan9645x_stats_view_groups(type);
 	u64 *idx_grp;
 	int cntr;
-	u32 sel;
 
-	switch (type) {
-	case LAN9645X_STAT_PORTS:
-		/* Drop, TX and RX counters */
-		sel = BIT(2) | BIT(1) | BIT(0);
-		break;
-	case LAN9645X_STAT_ISDX:
-		/* ISDX and FRER seq gen */
-		sel = BIT(5) | BIT(3);
-		break;
-	case LAN9645X_STAT_ESDX:
-		/* ESDX */
-		sel = BIT(6);
-		break;
-	case LAN9645X_STAT_SFID:
-		/* Stream filter */
-		sel = BIT(4);
-		break;
-	default:
+	if (!groups)
 		return;
-	}
 
 	mutex_lock(&lan9645x->stats->hw_lock);
 
-	lan_wr(SYS_STAT_CFG_STAT_CLEAR_SHOT_SET(sel) |
-	       SYS_STAT_CFG_STAT_VIEW_SET(idx),
-	       lan9645x, SYS_STAT_CFG);
+	if (lan9645x_stats_clear_view(lan9645x, idx, groups))
+		dev_err_ratelimited(lan9645x->dev,
+				    "Timeout clearing %s counters %d\n",
+				    vstats->name, idx);
 
 	spin_lock(&lan9645x->stats->sw_lock);
 	idx_grp = STATS_INDEX(vstats, idx);
@@ -837,7 +855,7 @@ void lan9645x_stats_clear_counters(struct lan9645x *lan9645x,
 	spin_unlock(&lan9645x->stats->sw_lock);
 
 	mutex_unlock(&lan9645x->stats->hw_lock);
-};
+}
 
 static void lan9645x_check_stats_work(struct work_struct *work)
 {
@@ -940,7 +958,7 @@ static int lan9645x_view_stat_init(struct lan9645x *lan9645x,
 	return 0;
 }
 
-int lan9645x_stats_init(struct lan9645x *lan9645x)
+int lan9645x_stats_alloc(struct lan9645x *lan9645x)
 {
 	const struct lan9645x_view_stats *vs;
 	struct lan9645x_stats *stats;
@@ -954,12 +972,6 @@ int lan9645x_stats_init(struct lan9645x *lan9645x)
 	stats = lan9645x->stats;
 	stats->lan9645x = lan9645x;
 
-	mutex_init(&stats->hw_lock);
-	spin_lock_init(&stats->sw_lock);
-	stats->queue = alloc_ordered_workqueue("lan9645x-stats", 0);
-	if (!stats->queue)
-		return -ENOMEM;
-
 	for (i = 0; i < ARRAY_SIZE(lan9645x_view_stat_cfgs); i++) {
 		vs = &lan9645x_view_stat_cfgs[i];
 
@@ -972,24 +984,72 @@ int lan9645x_stats_init(struct lan9645x *lan9645x)
 			return err;
 	}
 
+	stats->queue = alloc_ordered_workqueue("%s-stats", 0,
+					       dev_name(lan9645x->dev));
+	if (!stats->queue)
+		return -ENOMEM;
+
+	mutex_init(&stats->hw_lock);
+	spin_lock_init(&stats->sw_lock);
 	INIT_DELAYED_WORK(&stats->work, lan9645x_check_stats_work);
+	INIT_DELAYED_WORK(&stats->vcap_work, lan9645x_check_vcap_stats_work);
+
+	return 0;
+}
+
+void lan9645x_stats_free(struct lan9645x *lan9645x)
+{
+	cancel_delayed_work_sync(&lan9645x->stats->work);
+	cancel_delayed_work_sync(&lan9645x->stats->vcap_work);
+	destroy_workqueue(lan9645x->stats->queue);
+	mutex_destroy(&lan9645x->stats->hw_lock);
+}
+
+void lan9645x_stats_init(struct lan9645x *lan9645x)
+{
+	struct lan9645x_stats *stats = lan9645x->stats;
+	struct lan9645x_view_stats *vstat;
+	u32 num_indexes = 0;
+	u32 groups;
+
+	for (int t = 0; t < LAN9645X_STAT_NUM; t++)
+		num_indexes = max(num_indexes, stats->view[t].num_indexes);
+
+	mutex_lock(&stats->hw_lock);
+
+	for (u32 idx = 0; idx < num_indexes; idx++) {
+		groups = 0;
+		for (int t = 0; t < LAN9645X_STAT_NUM; t++) {
+			if (idx < stats->view[t].num_indexes)
+				groups |= lan9645x_stats_view_groups(t);
+		}
+
+		if (lan9645x_stats_clear_view(lan9645x, idx, groups))
+			dev_err(lan9645x->dev,
+				"Timeout clearing counters of index %u\n", idx);
+	}
+
+	spin_lock(&stats->sw_lock);
+	for (int t = 0; t < LAN9645X_STAT_NUM; t++) {
+		vstat = &stats->view[t];
+		memset(vstat->cnts, 0,
+		       array3_size(vstat->num_indexes, vstat->num_cnts,
+				   sizeof(*vstat->cnts)));
+	}
+	spin_unlock(&stats->sw_lock);
+
+	mutex_unlock(&stats->hw_lock);
+
 	queue_delayed_work(stats->queue, &stats->work,
 			   LAN9645X_STATS_CHECK_DELAY);
-
-	INIT_DELAYED_WORK(&stats->vcap_work, lan9645x_check_vcap_stats_work);
 	queue_delayed_work(stats->queue, &stats->vcap_work,
 			   LAN9645X_STATS_CHECK_DELAY);
 
 	lan9645x_stats_debugfs(lan9645x, lan9645x->debugfs_root);
-
-	return 0;
 }
 
 void lan9645x_stats_deinit(struct lan9645x *lan9645x)
 {
 	cancel_delayed_work_sync(&lan9645x->stats->work);
 	cancel_delayed_work_sync(&lan9645x->stats->vcap_work);
-	destroy_workqueue(lan9645x->stats->queue);
-	mutex_destroy(&lan9645x->stats->hw_lock);
-	lan9645x->stats->queue = NULL;
 }

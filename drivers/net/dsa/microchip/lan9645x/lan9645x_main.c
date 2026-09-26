@@ -124,6 +124,8 @@ static void lan9645x_teardown(struct dsa_switch *ds)
 {
 	struct lan9645x *lan9645x = ds->priv;
 
+	lan9645x_stats_deinit(lan9645x);
+
 	for (int port = 0; port < lan9645x->num_phys_ports; port++)
 		lan9645x_tc_flower_templates_free(lan9645x->ports[port]);
 
@@ -136,7 +138,6 @@ static void lan9645x_teardown(struct dsa_switch *ds)
 	lan9645x_netlink_qos_uninit();
 	lan9645x_taprio_deinit(lan9645x);
 	lan9645x_npi_port_deinit(lan9645x, lan9645x->npi);
-	lan9645x_stats_deinit(lan9645x);
 	lan9645x_mac_deinit(lan9645x);
 	lan9645x_mdb_deinit(lan9645x);
 	lan9645x_ptp_deinit(lan9645x);
@@ -771,12 +772,6 @@ static int lan9645x_setup(struct dsa_switch *ds)
 		ANA_CPUQ_CFG_CPUQ_IPMC_CTRL,
 		lan9645x, ANA_CPUQ_CFG);
 
-	err = lan9645x_stats_init(lan9645x);
-	if (err) {
-		dev_err(dev, "Lan9645x setup: failed to init stats.");
-		return err;
-	}
-
 	lan9645x_set_tail_drop_wm(lan9645x);
 
 	ds->mtu_enforcement_ingress = true;
@@ -843,6 +838,8 @@ static int lan9645x_setup(struct dsa_switch *ds)
 		dev_err(dev, "Failed to register devlink shared buffers. err=%d\n", err);
 		return err;
 	}
+
+	lan9645x_stats_init(lan9645x);
 
 	dev_info(lan9645x->dev,
 		 "Setup complete. SKU features: tsn_dis=%d hsr_dis=%d max_ports=%d",
@@ -2711,9 +2708,15 @@ static int lan9645x_probe(struct platform_device *pdev)
 
 	lan9645x_set_feat_dis(lan9645x);
 
-	err = dsa_register_switch(ds);
+	err = lan9645x_stats_alloc(lan9645x);
 	if (err)
+		return dev_err_probe(dev, err, "Failed to allocate stats");
+
+	err = dsa_register_switch(ds);
+	if (err) {
+		lan9645x_stats_free(lan9645x);
 		return dev_err_probe(dev, err, "Failed to register DSA switch");
+	}
 
 	return 0;
 }
@@ -2727,6 +2730,7 @@ static void lan9645x_remove(struct platform_device *pdev)
 
 	/* Calls lan9645x DSA .teardown */
 	dsa_unregister_switch(lan9645x->ds);
+	lan9645x_stats_free(lan9645x);
 	dev_set_drvdata(&pdev->dev, NULL);
 }
 
@@ -2736,6 +2740,8 @@ static void lan9645x_shutdown(struct platform_device *pdev)
 
 	if (!lan9645x)
 		return;
+
+	lan9645x_stats_deinit(lan9645x);
 
 	dsa_switch_shutdown(lan9645x->ds);
 
