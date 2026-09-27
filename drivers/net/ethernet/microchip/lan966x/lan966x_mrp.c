@@ -366,6 +366,7 @@ static int lan966x_mrp_port_hijack_test(struct mrp_port *mrp_port,
 {
 	struct lan966x_port *port = mrp_port->priv;
 	__be32 ifh[IFH_LEN];
+	netdev_tx_t ret;
 
 	memset(ifh, 0x0, sizeof(__be32) * IFH_LEN);
 	lan966x_ifh_set_bypass(ifh, 1);
@@ -376,7 +377,11 @@ static int lan966x_mrp_port_hijack_test(struct mrp_port *mrp_port,
 	lan966x_ifh_set_seq_num(ifh, NUM_PHYS_PORTS * 4 + port->chip_port);
 	lan966x_ifh_set_port(ifh, BIT_ULL(port->chip_port));
 
-	return lan966x_xmit(port, skb, ifh);
+	local_bh_disable();
+	ret = lan966x_xmit(port, skb, ifh);
+	local_bh_enable();
+
+	return ret;
 }
 
 static int lan966x_mrp_port_afi_cfg(struct mrp_port *mrp_port,
