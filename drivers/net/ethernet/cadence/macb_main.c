@@ -4747,6 +4747,7 @@ static int macb_init(struct platform_device *pdev)
 		dev->hw_features |= NETIF_F_HW_TC;
 
 	dev->features = dev->hw_features;
+	dev->vlan_features = dev->hw_features & NETIF_F_SG;
 
 	/* Check RX Flow Filters support.
 	 * Max Rx flows set by availability of screeners & compare regs:
