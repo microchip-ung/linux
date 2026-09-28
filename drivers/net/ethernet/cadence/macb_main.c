@@ -3089,6 +3089,19 @@ static void macb_set_rx_mode(struct net_device *dev)
 	macb_writel(bp, NCFGR, cfg);
 }
 
+static void macb_set_queue_napi(struct macb *bp, bool link)
+{
+	struct macb_queue *queue;
+	unsigned int q;
+
+	for (q = 0, queue = bp->queues; q < bp->num_queues; ++q, ++queue) {
+		netif_queue_set_napi(bp->dev, q, NETDEV_QUEUE_TYPE_RX,
+				     link ? &queue->napi_rx : NULL);
+		netif_queue_set_napi(bp->dev, q, NETDEV_QUEUE_TYPE_TX,
+				     link ? &queue->napi_tx : NULL);
+	}
+}
+
 static int macb_open(struct net_device *dev)
 {
 	size_t bufsz = dev->mtu + ETH_HLEN + ETH_FCS_LEN + NET_IP_ALIGN;
@@ -3122,6 +3135,7 @@ static int macb_open(struct net_device *dev)
 		napi_enable(&queue->napi_rx);
 		napi_enable(&queue->napi_tx);
 	}
+	macb_set_queue_napi(bp, true);
 
 	macb_init_hw(bp);
 
@@ -3145,6 +3159,7 @@ phy_off:
 
 reset_hw:
 	macb_reset_hw(bp);
+	macb_set_queue_napi(bp, false);
 	for (q = 0, queue = bp->queues; q < bp->num_queues; ++q, ++queue) {
 		napi_disable(&queue->napi_rx);
 		napi_disable(&queue->napi_tx);
@@ -3164,6 +3179,7 @@ static int macb_close(struct net_device *dev)
 
 	netif_tx_stop_all_queues(dev);
 
+	macb_set_queue_napi(bp, false);
 	for (q = 0, queue = bp->queues; q < bp->num_queues; ++q, ++queue) {
 		napi_disable(&queue->napi_rx);
 		napi_disable(&queue->napi_tx);
@@ -4704,6 +4720,8 @@ static int macb_init(struct platform_device *pdev)
 				queue->irq, err);
 			return err;
 		}
+		netif_napi_set_irq(&queue->napi_rx, queue->irq);
+		netif_napi_set_irq(&queue->napi_tx, queue->irq);
 
 		INIT_WORK(&queue->tx_error_task, macb_tx_error_task);
 		q++;
