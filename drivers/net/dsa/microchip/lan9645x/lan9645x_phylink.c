@@ -351,6 +351,10 @@ void lan9645x_phylink_mac_link_up(struct lan9645x *lan9645x, int port,
 		AFI_PORT_CFG_FRM_OUT_MAX,
 		lan9645x, AFI_PORT_CFG(p->chip_port));
 
+	/* Forward all CPU queues to the NPI port */
+	if (port == lan9645x->npi)
+		lan9645x_npi_cpuq_redirect(lan9645x, true);
+
 	lan9645x_fp_link_change(p, true);
 }
 
@@ -503,6 +507,12 @@ void lan9645x_phylink_mac_link_down(struct lan9645x *lan9645x, int port,
 
 	dev_dbg(lan9645x->dev, "port=%d link_an_mode=%u interface=%u\n", port,
 		link_an_mode, interface);
+
+	/* Stop forwarding all CPU queues to the NPI port before the port is put
+	 * in reset
+	 */
+	if (port == lan9645x->npi)
+		lan9645x_npi_cpuq_redirect(lan9645x, false);
 
 	lan9645x_phylink_port_down(lan9645x, port);
 
