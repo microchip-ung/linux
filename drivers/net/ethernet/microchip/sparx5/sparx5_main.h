@@ -501,6 +501,7 @@ struct sparx5_consts {
 	u32 n_gates;             /* Number of PSFP gates */
 	u32 n_sdlbs;             /* Number of service dual leaky buckets */
 	u32 n_dsm_cal_taxis;     /* Number of DSM calendar taxis */
+	u32 n_tas_gcl;           /* Number of TAS gate control list entries */
 	u32 buf_size;            /* Amount of QLIM watermark memory */
 	u32 qres_max_prio_idx;   /* Maximum QRES prio index */
 	u32 qres_max_colour_idx; /* Maximum QRES colour index */
@@ -639,6 +640,11 @@ struct sparx5 {
 	int ptp_ext_irq;
 	/* Time Aware Shaper */
 	struct mutex tas_lock;
+	/* Number of GCL entries owned by each TAS list, indexed by the
+	 * absolute list index. Used in place of HSCH_TAS_LIST_CFG_LIST_LENGTH
+	 * on lan969x, where that field does not exist.
+	 */
+	int *tas_gcl_count;
 	bool is_pcie_device;
 	/* L3 Forwarding */
 	struct sparx5_router *router;

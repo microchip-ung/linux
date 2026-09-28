@@ -1390,6 +1390,7 @@ static const struct sparx5_consts sparx5_consts = {
 	.n_gates             = 1024,
 	.n_sdlbs             = 4096,
 	.n_dsm_cal_taxis     = 8,
+	.n_tas_gcl           = 10000,
 	.n_pol_acl           = 64,
 	.buf_size            = 4194280,
 	.qres_max_prio_idx   = 630,

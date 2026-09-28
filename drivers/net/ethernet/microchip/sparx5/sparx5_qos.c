@@ -644,8 +644,9 @@ static int sparx5_tas_list_find(struct sparx5_port *port, int *new,
  */
 static int sparx5_tas_gcl_free_get(struct sparx5_port *port, unsigned long *free_list)
 {
+	u32 n_tas_gcl = port->sparx5->data->consts->n_tas_gcl;
 	struct sparx5 *sparx5 = port->sparx5;
-	int num_free = TAS_NUM_GCL;
+	int num_free = n_tas_gcl;
 	u32 base, curr, length;
 	int num_tas_lists;
 	int state, list;
@@ -653,7 +654,12 @@ static int sparx5_tas_gcl_free_get(struct sparx5_port *port, unsigned long *free
 
 	num_tas_lists = sparx5->port_count * SPX5_TAS_ENTRIES_PER_PORT;
 
-	bitmap_fill(free_list, TAS_NUM_GCL); /* Start with all free */
+	/* Only entries below n_tas_gcl exist on this chip */
+	bitmap_zero(free_list, TAS_NUM_GCL);
+	bitmap_set(free_list, 0, n_tas_gcl);
+	/* Never allocate entry 0: an unwritten NEXT_GCL reads back as 0 */
+	clear_bit(0, free_list);
+	num_free--;
 
 	for (list = 0; list < num_tas_lists; list++) {
 		spx5_rmw(HSCH_TAS_CFG_CTRL_LIST_NUM_SET(list),
@@ -663,12 +669,18 @@ static int sparx5_tas_gcl_free_get(struct sparx5_port *port, unsigned long *free
 
 		val = spx5_rd(sparx5, HSCH_TAS_LIST_STATE);
 		state = HSCH_TAS_LIST_STATE_LIST_STATE_GET(val);
-		if (state == SPX5_TAS_STATE_ADMIN)
+		if (state == SPX5_TAS_STATE_ADMIN) {
+			sparx5->tas_gcl_count[list] = 0;
 			continue;
+		}
 
 		cfg = spx5_rd(sparx5, HSCH_TAS_LIST_CFG);
 		base = HSCH_TAS_LIST_CFG_LIST_BASE_ADDR_GET(cfg);
-		length = HSCH_TAS_LIST_CFG_LIST_LENGTH_GET(cfg);
+		/* LIST_LENGTH only exists on sparx5 */
+		if (is_sparx5(sparx5))
+			length = HSCH_TAS_LIST_CFG_LIST_LENGTH_GET(cfg);
+		else
+			length = sparx5->tas_gcl_count[list];
 
 		for (curr = base; curr < base + length; curr++) {
 			if (!test_bit(curr, free_list)) {
@@ -817,6 +829,12 @@ static int sparx5_tas_gcl_setup(struct sparx5_port *port, int list,
 			sparx5,
 			HSCH_TAS_GCL_TIME_CFG);
 	}
+
+	/* Record the length for sparx5_tas_gcl_free_get()'s lan969x path,
+	 * since LIST_LENGTH doesn't exist on that chip.
+	 */
+	sparx5->tas_gcl_count[list] = qopt->num_entries;
+
 	return 0;
 }
 
@@ -940,6 +958,12 @@ static int sparx5_tas_init(struct sparx5 *sparx5)
 	/* There are only 128 TAS lists, not enough for the whole port range */
 	num_ports = consts->n_ports;
 	num_tas_lists = sparx5->port_count * SPX5_TAS_ENTRIES_PER_PORT;
+
+	sparx5->tas_gcl_count = devm_kcalloc(sparx5->dev, num_tas_lists,
+					     sizeof(*sparx5->tas_gcl_count),
+					     GFP_KERNEL);
+	if (!sparx5->tas_gcl_count)
+		return -ENOMEM;
 
 	mutex_init(&sparx5->tas_lock);
 	spx5_wr(HSCH_TAS_STATEMACHINE_CFG_REVISIT_DLY_SET((256 * 1000) /
