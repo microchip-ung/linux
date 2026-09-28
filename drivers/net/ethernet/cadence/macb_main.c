@@ -38,6 +38,7 @@
 #include <linux/types.h>
 #include <linux/udp.h>
 #include <linux/gcd.h>
+#include <net/dsa.h>
 #include <net/pkt_sched.h>
 #include "macb.h"
 
@@ -2283,6 +2284,15 @@ dma_error:
 	return 0;
 }
 
+static netdev_features_t macb_fix_features(struct net_device *dev,
+					   netdev_features_t features)
+{
+	if (netdev_uses_dsa(dev))
+		features &= ~NETIF_F_HW_CSUM;
+
+	return features;
+}
+
 static netdev_features_t macb_features_check(struct sk_buff *skb,
 					     struct net_device *dev,
 					     netdev_features_t features)
@@ -3092,6 +3102,8 @@ static int macb_open(struct net_device *dev)
 	err = pm_runtime_resume_and_get(&bp->pdev->dev);
 	if (err < 0)
 		return err;
+
+	netdev_update_features(dev);
 
 	/* RX buffers initialization */
 	macb_init_rx_buffer_size(bp, bufsz);
@@ -4453,6 +4465,7 @@ static const struct net_device_ops macb_netdev_ops = {
 #ifdef CONFIG_NET_POLL_CONTROLLER
 	.ndo_poll_controller	= macb_poll_controller,
 #endif
+	.ndo_fix_features	= macb_fix_features,
 	.ndo_set_features	= macb_set_features,
 	.ndo_features_check	= macb_features_check,
 	.ndo_hwtstamp_set	= macb_hwtstamp_set,
