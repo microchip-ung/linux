@@ -766,8 +766,14 @@ static int sparx5_tas_gcl_setup(struct sparx5_port *port, int list,
 	for (i = 0; i < qopt->num_entries; i++) {
 		u32 gcl_next = (i >= qopt->num_entries - 1) ? base :
 							      base + i + 1;
-		/* GCL index is relative to BASE_ADDR */
-		spx5_rmw(HSCH_TAS_CFG_CTRL_GCL_ENTRY_NUM_SET(i),
+		u32 entry;
+
+		/* On sparx5 GCL_ENTRY_NUM is relative to the list's BASE_ADDR.
+		 * On lan969x the GCL is a linked list and GCL_ENTRY_NUM is an
+		 * absolute index into the shared pool, same as NEXT_GCL.
+		 */
+		entry = is_sparx5(sparx5) ? i : base + i;
+		spx5_rmw(HSCH_TAS_CFG_CTRL_GCL_ENTRY_NUM_SET(entry),
 			 HSCH_TAS_CFG_CTRL_GCL_ENTRY_NUM,
 			 sparx5,
 			 HSCH_TAS_CFG_CTRL);
