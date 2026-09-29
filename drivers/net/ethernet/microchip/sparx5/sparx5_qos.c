@@ -315,6 +315,23 @@ enum sparx5_tas_link_speed {
 
 #define TAS_NUM_GCL		10000 /* Total number of TAS GCL entries */
 
+/* HSCH_TAS_GCL_CTRL_CFG.OP_TYPE (lan969x only).
+ *
+ * SetGateStates: queue states are updated according to GATE_STATE.
+ *
+ * Set-And-Release-MAC: as SetGateStates, and the MAC is signaled to release
+ * any hold of preemptible frames set by Set-And-Hold-MAC.
+ *
+ * Set-And-Hold-MAC: as SetGateStates, and the MAC is signaled to stop
+ * transmitting preemptible frames; a preemptible frame in flight is
+ * preempted if possible.
+ */
+enum sparx5_tas_op_type {
+	TAS_OP_SET_GATE_STATES = 0,
+	TAS_OP_SET_AND_RELEASE_MAC = 2,
+	TAS_OP_SET_AND_HOLD_MAC = 3,
+};
+
 /* We use 2 TAS list entries per port:
  * num_tas_lists = num_ports * SPX5_TAS_ENTRIES_PER_PORT;
  *
@@ -383,6 +400,27 @@ enum sparx5_tas_link_speed {
  * current time exceeds the configured base time in the new schedule.
  *
  */
+
+/* Traffic classes that are preemptible right now: frame preemption is
+ * enabled for transmit and the link can carry it. Mirrors the condition
+ * sparx5_fp_update() uses to program HSCH_L0_CFG.P_QUEUES.
+ */
+static u8 sparx5_fp_preemptible(struct sparx5_port *port)
+{
+	const struct sparx5_ops *ops = port->sparx5->data->ops;
+	struct sparx5_fp_port_conf *c = &port->fp;
+
+	if (ops->is_port_rgmii(port->portno))
+		return 0;
+
+	if (c->enable_tx &&
+	    netif_carrier_ok(port->ndev) &&
+	    port->conf.speed >= SPEED_100 &&
+	    port->conf.duplex == DUPLEX_FULL)
+		return c->admin_status;
+
+	return 0;
+}
 
 static int sparx5_tas_scheduler_get(struct sparx5 *sparx5, int portno)
 {
@@ -720,6 +758,25 @@ static int sparx5_tas_gcl_base_get(unsigned long *free_list, int num_entries)
 	return -1;
 }
 
+/* lan969x: set HOLDADVANCE (one minimum fragment) while preemption is
+ * active. Called with tas_lock held.
+ */
+static void sparx5_tas_fp_update(struct sparx5_port *port)
+{
+	struct sparx5 *sparx5 = port->sparx5;
+	u32 holdadv;
+
+	if (is_sparx5(sparx5))
+		return;
+
+	holdadv = sparx5_fp_preemptible(port) ? port->fp.add_frag_size + 1 : 0;
+
+	spx5_rmw(HSCH_TAS_PROFILE_CONFIG_HOLDADVANCE_SET(holdadv),
+		 HSCH_TAS_PROFILE_CONFIG_HOLDADVANCE,
+		 sparx5,
+		 HSCH_TAS_PROFILE_CONFIG(port->portno));
+}
+
 /* Setup GCLs for a specific list */
 static int sparx5_tas_gcl_setup(struct sparx5_port *port, int list,
 				struct tc_taprio_qopt_offload *qopt)
@@ -727,9 +784,11 @@ static int sparx5_tas_gcl_setup(struct sparx5_port *port, int list,
 	DECLARE_BITMAP(free_list, TAS_NUM_GCL);
 	struct sparx5 *sparx5 = port->sparx5;
 	int i, num_free, base;
+	u8 preemptible;
 	u32 sched;
 
 	sched = sparx5_tas_scheduler_get(sparx5, port->portno);
+	preemptible = sparx5_fp_preemptible(port);
 
 	num_free = sparx5_tas_gcl_free_get(port, free_list);
 	if (num_free < (int)qopt->num_entries) {
@@ -778,7 +837,8 @@ static int sparx5_tas_gcl_setup(struct sparx5_port *port, int list,
 	for (i = 0; i < qopt->num_entries; i++) {
 		u32 gcl_next = (i >= qopt->num_entries - 1) ? base :
 							      base + i + 1;
-		u32 entry;
+		u8 gate_mask = qopt->entries[i].gate_mask;
+		u32 entry, op_type;
 
 		/* On sparx5 GCL_ENTRY_NUM is relative to the list's BASE_ADDR.
 		 * On lan969x the GCL is a linked list and GCL_ENTRY_NUM is an
@@ -790,18 +850,7 @@ static int sparx5_tas_gcl_setup(struct sparx5_port *port, int list,
 			 sparx5,
 			 HSCH_TAS_CFG_CTRL);
 
-		/* These are configured through TAS Profiles */
-		switch (qopt->entries[i].command) {
-		case TC_TAPRIO_CMD_SET_GATES:
-			/*cmd = TAS_GCL_CMD_SET_GATE_STATES;*/
-			break;
-		/*case TC_TAPRIO_CMD_SET_AND_HOLD:*/
-			/*cmd = TAS_GCL_CMD_SET_AND_HOLD_MAC;*/
-			/*break;*/
-		/*case TC_TAPRIO_CMD_SET_AND_RELEASE:*/
-			/*cmd = TAS_GCL_CMD_SET_AND_RELEASE_MAC;*/
-			/*break;*/
-		default:
+		if (qopt->entries[i].command != TC_TAPRIO_CMD_SET_GATES) {
 			netdev_err(port->ndev,
 				   "TAS: Unsupported GCL command: %d\n",
 				   qopt->entries[i].command);
@@ -809,7 +858,7 @@ static int sparx5_tas_gcl_setup(struct sparx5_port *port, int list,
 		}
 
 		/* Set gate states for this GCL */
-		spx5_rmw(HSCH_TAS_GCL_CTRL_CFG_GATE_STATE_SET(qopt->entries[i].gate_mask),
+		spx5_rmw(HSCH_TAS_GCL_CTRL_CFG_GATE_STATE_SET(gate_mask),
 			 HSCH_TAS_GCL_CTRL_CFG_GATE_STATE, sparx5,
 			 HSCH_TAS_GCL_CTRL_CFG);
 
@@ -820,6 +869,24 @@ static int sparx5_tas_gcl_setup(struct sparx5_port *port, int list,
 				HSCH_TAS_GCL_CTRL_CFG_PORT_PROFILE, sparx5,
 				HSCH_TAS_GCL_CTRL_CFG);
 		} else {
+			/* A preemptible frame in flight at a gate close is
+			 * only preempted on an explicit Set-And-Hold-MAC, so
+			 * hold the MAC on entries that close every preemptible
+			 * queue and release it on entries that open one.
+			 * Without preemptible queues, stay with plain
+			 * SetGateStates.
+			 */
+			if (!preemptible)
+				op_type = TAS_OP_SET_GATE_STATES;
+			else if (gate_mask & preemptible)
+				op_type = TAS_OP_SET_AND_RELEASE_MAC;
+			else
+				op_type = TAS_OP_SET_AND_HOLD_MAC;
+
+			spx5_rmw(HSCH_TAS_GCL_CTRL_CFG_OP_TYPE_SET(op_type),
+				 HSCH_TAS_GCL_CTRL_CFG_OP_TYPE, sparx5,
+				 HSCH_TAS_GCL_CTRL_CFG);
+
 			/* The GCL list is a linked list on lan969x */
 			spx5_wr(HSCH_TAS_GCL_CTRL_CFG2_NEXT_GCL_SET(gcl_next),
 				sparx5, HSCH_TAS_GCL_CTRL_CFG2);
@@ -900,6 +967,8 @@ int sparx5_tas_enable(struct sparx5_port *port,
 		err = -EINVAL;
 		goto out;
 	}
+
+	sparx5_tas_fp_update(port);
 
 	/* Setup TAS list */
 	ts = ktime_to_timespec64(base_time);
@@ -1030,10 +1099,13 @@ void sparx5_tas_speed(struct sparx5_port *port, int speed)
 		return;
 	}
 
+	/* The TAS profile is also written by taprio offload */
+	mutex_lock(&sparx5->tas_lock);
 	spx5_rmw(HSCH_TAS_PROFILE_CONFIG_LINK_SPEED_SET(spd),
 		 HSCH_TAS_PROFILE_CONFIG_LINK_SPEED,
 		 sparx5,
 		 HSCH_TAS_PROFILE_CONFIG(port->portno));
+	mutex_unlock(&sparx5->tas_lock);
 }
 
 int sparx5_hsch_l0_get_idx(struct sparx5 *sparx5, int port, int queue)
@@ -1614,6 +1686,11 @@ static void sparx5_fp_update(struct sparx5_port *port, struct sparx5_fp_port_con
 		sparx5_fp_enable(port, c, true);
 	else
 		sparx5_fp_enable(port, c, false);
+
+	/* The TAS profile is also written by taprio offload */
+	mutex_lock(&port->sparx5->tas_lock);
+	sparx5_tas_fp_update(port);
+	mutex_unlock(&port->sparx5->tas_lock);
 }
 
 int sparx5_fp_set(struct sparx5_port *port,
@@ -1641,8 +1718,8 @@ int sparx5_fp_set(struct sparx5_port *port,
 
 	ASSERT_RTNL();
 
-	sparx5_fp_update(port, c);
 	port->fp = *c;
+	sparx5_fp_update(port, &port->fp);
 	return 0;
 }
 
