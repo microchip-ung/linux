@@ -315,6 +315,9 @@ enum sparx5_tas_link_speed {
 
 #define TAS_NUM_GCL		10000 /* Total number of TAS GCL entries */
 
+/* Reset value of HSCH_TAS_QMAXSDU_CFG.QMAXSDU_VAL, in units of 64 bytes */
+#define TAS_QMAXSDU_DEFAULT	24
+
 /* HSCH_TAS_GCL_CTRL_CFG.OP_TYPE (lan969x only).
  *
  * SetGateStates: queue states are updated according to GATE_STATE.
@@ -351,8 +354,8 @@ enum sparx5_tas_op_type {
  * We use 1 TAS profile per port:
  * index = portno;
  *
- * We do not yet support frame preemption and the default guard band
- * of 1536 bytes is always used on all queues.
+ * Without frame preemption the default guard band of 1536 bytes is used
+ * on all queues. With frame preemption, see sparx5_tas_fp_update().
  *
  * These are the possible combinations of states for the two TAS list in a
  * running system (the temporary states ADVANCING and TERMINATING are not
@@ -758,18 +761,39 @@ static int sparx5_tas_gcl_base_get(unsigned long *free_list, int num_entries)
 	return -1;
 }
 
-/* lan969x: set HOLDADVANCE (one minimum fragment) while preemption is
- * active. Called with tas_lock held.
+/* lan969x: set the guard bands (0 for preemptible classes) and HOLDADVANCE
+ * (one minimum fragment) while preemption is active. Called with tas_lock
+ * held.
  */
 static void sparx5_tas_fp_update(struct sparx5_port *port)
 {
 	struct sparx5 *sparx5 = port->sparx5;
+	u8 preemptible;
 	u32 holdadv;
+	u32 val;
+	int tc;
 
 	if (is_sparx5(sparx5))
 		return;
 
-	holdadv = sparx5_fp_preemptible(port) ? port->fp.add_frag_size + 1 : 0;
+	preemptible = sparx5_fp_preemptible(port);
+
+	/* QMAXSDU is the per traffic class guard band: how long before a gate
+	 * closes the scheduler stops selecting the class. A preemptible class
+	 * must not be guard banded, the Set-And-Hold-MAC at the gate close
+	 * preempts its in-flight frame instead. With the reset value (a full
+	 * frame) nothing is left in flight to preempt. Zero is the minimum;
+	 * express classes keep the reset value.
+	 */
+	for (tc = 0; tc < SPX5_PRIOS; tc++) {
+		val = preemptible & BIT(tc) ? 0 : TAS_QMAXSDU_DEFAULT;
+		spx5_rmw(HSCH_TAS_QMAXSDU_CFG_QMAXSDU_VAL_SET(val),
+			 HSCH_TAS_QMAXSDU_CFG_QMAXSDU_VAL,
+			 sparx5,
+			 HSCH_TAS_QMAXSDU_CFG(port->portno, tc));
+	}
+
+	holdadv = preemptible ? port->fp.add_frag_size + 1 : 0;
 
 	spx5_rmw(HSCH_TAS_PROFILE_CONFIG_HOLDADVANCE_SET(holdadv),
 		 HSCH_TAS_PROFILE_CONFIG_HOLDADVANCE,
@@ -1040,7 +1064,10 @@ static int sparx5_tas_init(struct sparx5 *sparx5)
 		sparx5,
 		HSCH_TAS_STATEMACHINE_CFG);
 
-	/* For now we always use guard band on all queues */
+	/* Guard band on all queues; lan969x preemptible traffic classes get a
+	 * zero length one while preemption is active, see
+	 * sparx5_tas_fp_update()
+	 */
 	spx5_rmw(HSCH_TAS_CFG_CTRL_LIST_NUM_MAX_SET(num_tas_lists) |
 		 HSCH_TAS_CFG_CTRL_ALWAYS_GUARD_BAND_SCH_Q_SET(1),
 		 HSCH_TAS_CFG_CTRL_LIST_NUM_MAX |
