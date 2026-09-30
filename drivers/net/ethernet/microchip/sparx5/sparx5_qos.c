@@ -404,25 +404,12 @@ enum sparx5_tas_op_type {
  *
  */
 
-/* Traffic classes that are preemptible right now: frame preemption is
- * enabled for transmit and the link can carry it. Mirrors the condition
- * sparx5_fp_update() uses to program HSCH_L0_CFG.P_QUEUES.
+/* Traffic classes whose preemption is active: the mask committed to
+ * HSCH_L0_CFG.P_QUEUES by sparx5_fp_commit_pqueues().
  */
 static u8 sparx5_fp_preemptible(struct sparx5_port *port)
 {
-	const struct sparx5_ops *ops = port->sparx5->data->ops;
-	struct sparx5_fp_port_conf *c = &port->fp;
-
-	if (ops->is_port_rgmii(port->portno))
-		return 0;
-
-	if (c->enable_tx &&
-	    netif_carrier_ok(port->ndev) &&
-	    port->conf.speed >= SPEED_100 &&
-	    port->conf.duplex == DUPLEX_FULL)
-		return c->admin_status;
-
-	return 0;
+	return port->fp_active_tcs;
 }
 
 static int sparx5_tas_scheduler_get(struct sparx5 *sparx5, int portno)
@@ -772,6 +759,8 @@ static void sparx5_tas_fp_update(struct sparx5_port *port)
 	u32 holdadv;
 	u32 val;
 	int tc;
+
+	lockdep_assert_held(&sparx5->tas_lock);
 
 	if (is_sparx5(sparx5))
 		return;
@@ -1654,7 +1643,7 @@ void sparx5_qos_port_setup(struct sparx5 *sparx5, int portno)
  ******************************************************************************/
 static void sparx5_fp_enable(struct sparx5_port *port, struct sparx5_fp_port_conf *c, bool enable_tx)
 {
-	u32 unit, val, i;
+	u32 unit;
 
 	switch (port->conf.speed) {
 	case SPEED_10:
@@ -1681,11 +1670,27 @@ static void sparx5_fp_enable(struct sparx5_port *port, struct sparx5_fp_port_con
 	spx5_wr(DSM_IPG_SHRINK_CFG_IPG_SHRINK_ENA_SET(enable_tx),
 			port->sparx5,
 			DSM_IPG_SHRINK_CFG(port->portno));
+}
+
+/* Commit admin_status to P_QUEUES only while PRMPT_ACTIVE_STATUS is set;
+ * before that the MAC sends preemptible frames as express. Returns true if
+ * the committed mask changed.
+ */
+static bool sparx5_fp_commit_pqueues(struct sparx5_port *port, bool enable_tx)
+{
+	u32 status, val, i;
+	u8 mask = 0;
+
+	if (enable_tx) {
+		SPX5_DEV_RD(status, port, MM_STATUS);
+		if (DEV2G5_MM_STATUS_PRMPT_ACTIVE_STATUS_GET(status))
+			mask = port->fp.admin_status;
+	}
 
 	for (i = 0; i < 8; i++) {
 		int idx = sparx5_hsch_l0_get_idx(port->sparx5, port->portno, i);
 		/* Set queue to be express (0) or preemtable (1) */
-		val = (enable_tx && (c->admin_status & BIT(i))) ? 0xff : 0;
+		val = (mask & BIT(i)) ? 0xff : 0;
 		spx5_rmw(HSCH_HSCH_L0_CFG_P_QUEUES_SET(val),
 			HSCH_HSCH_L0_CFG_P_QUEUES,
 			port->sparx5,
@@ -1697,27 +1702,58 @@ static void sparx5_fp_enable(struct sparx5_port *port, struct sparx5_fp_port_con
 			HSCH_HSCH_FORCE_CTRL_HFORCE_1SHOT_SET(1), port->sparx5,
 			HSCH_HSCH_FORCE_CTRL);
 	}
+
+	if (port->fp_active_tcs == mask)
+		return false;
+
+	port->fp_active_tcs = mask;
+	return true;
+}
+
+/* Preemption can be enabled: administratively on and the link supports it */
+static bool sparx5_fp_ena(struct sparx5_port *port,
+			  struct sparx5_fp_port_conf *c)
+{
+	return c->enable_tx &&
+	       netif_carrier_ok(port->ndev) &&
+	       port->conf.speed >= SPEED_100 &&
+	       port->conf.duplex == DUPLEX_FULL;
+}
+
+#define SPX5_FP_CHECK_DELAY	(2 * HZ)
+/* Poll period while a port waits for preemption to become active */
+#define SPX5_FP_CHECK_DELAY_FAST	(HZ / 10)
+/* Verification restarts after a failure, one per SPX5_FP_CHECK_DELAY, before
+ * giving up until the next reconfiguration or link change. The link partner
+ * may take a few seconds to enable preemption.
+ */
+#define SPX5_FP_VERIFY_RESTARTS	5
+
+/* Run the check now, activation follows verification */
+static void sparx5_fp_kick(struct sparx5_port *port)
+{
+	if (port->fp.enable_tx)
+		mod_delayed_work(system_wq, &port->sparx5->fp_work, 0);
 }
 
 static void sparx5_fp_update(struct sparx5_port *port, struct sparx5_fp_port_conf *c)
 {
 	const struct sparx5_ops *ops = port->sparx5->data->ops;
+	bool enable_tx;
+
+	lockdep_assert_held(&port->sparx5->tas_lock);
 
 	if (ops->is_port_rgmii(port->portno))
  		return;
 
-	if (c->enable_tx &&
-		netif_carrier_ok(port->ndev) &&
-		(port->conf.speed >= SPEED_100) &&
-		(port->conf.duplex == DUPLEX_FULL))
-		sparx5_fp_enable(port, c, true);
-	else
-		sparx5_fp_enable(port, c, false);
+	enable_tx = sparx5_fp_ena(port, c);
+	sparx5_fp_enable(port, c, enable_tx);
+	sparx5_fp_commit_pqueues(port, enable_tx);
+	port->fp_verify_restarts = 0;
+	/* Let the first check restart a failed verification right away */
+	port->fp_verify_restart_time = jiffies - SPX5_FP_CHECK_DELAY;
 
-	/* The TAS profile is also written by taprio offload */
-	mutex_lock(&port->sparx5->tas_lock);
 	sparx5_tas_fp_update(port);
-	mutex_unlock(&port->sparx5->tas_lock);
 }
 
 int sparx5_fp_set(struct sparx5_port *port,
@@ -1745,8 +1781,13 @@ int sparx5_fp_set(struct sparx5_port *port,
 
 	ASSERT_RTNL();
 
+	mutex_lock(&port->sparx5->tas_lock);
 	port->fp = *c;
 	sparx5_fp_update(port, &port->fp);
+
+	/* Activation follows verification, do not wait a full poll period */
+	sparx5_fp_kick(port);
+	mutex_unlock(&port->sparx5->tas_lock);
 	return 0;
 }
 
@@ -1755,7 +1796,9 @@ int sparx5_fp_get(struct sparx5_port *port,
 {
 	ASSERT_RTNL();
 
+	mutex_lock(&port->sparx5->tas_lock);
 	*c = port->fp;
+	mutex_unlock(&port->sparx5->tas_lock);
 	return 0;
 }
 
@@ -1784,6 +1827,7 @@ int sparx5_fp_status(struct sparx5_port *port,
 
 	ASSERT_RTNL();
 
+	mutex_lock(&port->sparx5->tas_lock);
 	SPX5_DEV_RD(status, port, MM_STATUS);
 	s->preemption_active = !!DEV2G5_MM_STATUS_PRMPT_ACTIVE_STATUS_GET(status);
 
@@ -1794,8 +1838,101 @@ int sparx5_fp_status(struct sparx5_port *port,
 	}
 
 	s->status_verify = val;
+	mutex_unlock(&port->sparx5->tas_lock);
 
 	return 0;
+}
+
+enum sparx5_fp_poll {
+	SPX5_FP_POLL_NONE,	/* Preemption not enabled */
+	SPX5_FP_POLL_SLOW,	/* Follow changes of the active state */
+	SPX5_FP_POLL_FAST,	/* Waiting for activation */
+};
+
+/* Follow PRMPT_ACTIVE_STATUS: re-commit the preemptible queues (and the TAS
+ * guard bands derived from them) when PRMPT_ACTIVE_STICKY reports a change,
+ * and restart verification after it failed, a few times at the slow pace.
+ */
+static enum sparx5_fp_poll sparx5_fp_check_port(struct sparx5_port *port)
+{
+	const struct sparx5_ops *ops = port->sparx5->data->ops;
+	u32 status, verify_state;
+	bool enable_tx;
+
+	lockdep_assert_held(&port->sparx5->tas_lock);
+
+	if (ops->is_port_rgmii(port->portno) || !port->fp.enable_tx)
+		return SPX5_FP_POLL_NONE;
+
+	enable_tx = sparx5_fp_ena(port, &port->fp);
+	if (!enable_tx)
+		return SPX5_FP_POLL_SLOW;
+
+	SPX5_DEV_RD(status, port, MM_STATUS);
+
+	if (DEV2G5_MM_STATUS_PRMPT_ACTIVE_STICKY_GET(status)) {
+		/* Write one to clear */
+		SPX5_DEV_WR(DEV2G5_MM_STATUS_PRMPT_ACTIVE_STICKY_SET(1), port,
+			    MM_STATUS);
+		if (sparx5_fp_commit_pqueues(port, enable_tx))
+			sparx5_tas_fp_update(port);
+	}
+
+	if (DEV2G5_MM_STATUS_PRMPT_ACTIVE_STATUS_GET(status))
+		return SPX5_FP_POLL_SLOW;
+
+	if (port->fp.verify_disable_tx)
+		return SPX5_FP_POLL_FAST;
+
+	verify_state = sparx5_fp_verify_state(port, status);
+	if (verify_state != MCHP_MM_STATUS_VERIFY_FAILED)
+		return SPX5_FP_POLL_FAST;
+
+	/* Give the restarted verification a full slow period */
+	if (port->fp_verify_restarts >= SPX5_FP_VERIFY_RESTARTS ||
+	    time_before(jiffies,
+			port->fp_verify_restart_time + SPX5_FP_CHECK_DELAY))
+		return SPX5_FP_POLL_SLOW;
+
+	port->fp_verify_restarts++;
+	port->fp_verify_restart_time = jiffies;
+	netdev_dbg(port->ndev, "Restart frame preemption verification\n");
+	SPX5_DEV_RMW(DEV2G5_VERIF_CONFIG_PRM_VERIFY_DIS_SET(1),
+		     DEV2G5_VERIF_CONFIG_PRM_VERIFY_DIS, port, VERIF_CONFIG);
+	SPX5_DEV_RMW(DEV2G5_VERIF_CONFIG_PRM_VERIFY_DIS_SET(0),
+		     DEV2G5_VERIF_CONFIG_PRM_VERIFY_DIS, port, VERIF_CONFIG);
+
+	return SPX5_FP_POLL_FAST;
+}
+
+/* Runs only while some port has preemption enabled; sparx5_fp_kick()
+ * starts it again.
+ */
+static void sparx5_fp_check(struct work_struct *work)
+{
+	struct sparx5 *sparx5 = container_of(to_delayed_work(work),
+					     struct sparx5, fp_work);
+	const struct sparx5_consts *consts = sparx5->data->consts;
+	enum sparx5_fp_poll poll = SPX5_FP_POLL_NONE;
+	int p;
+
+	mutex_lock(&sparx5->tas_lock);
+	for (p = 0; p < consts->n_ports; p++)
+		if (sparx5->ports[p])
+			poll = max(poll,
+				   sparx5_fp_check_port(sparx5->ports[p]));
+
+	if (poll != SPX5_FP_POLL_NONE)
+		queue_delayed_work(system_wq, &sparx5->fp_work,
+				   poll == SPX5_FP_POLL_FAST ?
+				   SPX5_FP_CHECK_DELAY_FAST :
+				   SPX5_FP_CHECK_DELAY);
+	mutex_unlock(&sparx5->tas_lock);
+}
+
+void sparx5_fp_deinit(struct sparx5 *sparx5)
+{
+	cancel_delayed_work_sync(&sparx5->fp_work);
 }
 
 static void sparx5_fp_init(struct sparx5 *sparx5)
@@ -1853,6 +1990,8 @@ static void sparx5_fp_init(struct sparx5 *sparx5)
 		val = spx5_rd(port->sparx5, DSM_PREEMPT_CFG(port->portno));
 		port->fp.add_frag_size = DSM_PREEMPT_CFG_P_MIN_SIZE_GET(val);
 	}
+
+	INIT_DELAYED_WORK(&sparx5->fp_work, sparx5_fp_check);
 }
 
 int sparx5_qos_port_event(struct net_device *dev, unsigned long event)
@@ -1864,7 +2003,10 @@ int sparx5_qos_port_event(struct net_device *dev, unsigned long event)
 		switch (event) {
 		case NETDEV_DOWN:
 		case NETDEV_CHANGE:
+			mutex_lock(&port->sparx5->tas_lock);
 			sparx5_fp_update(port, &port->fp);
+			sparx5_fp_kick(port);
+			mutex_unlock(&port->sparx5->tas_lock);
 			break;
 		default:
 			/* Nothing */

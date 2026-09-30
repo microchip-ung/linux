@@ -350,6 +350,11 @@ struct sparx5_port {
 	struct mchp_qos_port_conf qos_port_conf;
 	/* Frame preemption configuration */
 	struct sparx5_fp_port_conf fp;
+	/* Preemptible TCs committed to HSCH_L0_CFG.P_QUEUES */
+	u8 fp_active_tcs;
+	/* Verification restarts since the last reconfiguration */
+	u8 fp_verify_restarts;
+	unsigned long fp_verify_restart_time;
 	struct sparx5_port_tc tc;
 
 	struct mrp_port *mrp_port;
@@ -609,6 +614,8 @@ struct sparx5 {
 	/* mdb list mutex */
 	struct mutex mdb_lock;
 	struct delayed_work mact_work;
+	/* Frame preemption active-state poll */
+	struct delayed_work fp_work;
 	struct workqueue_struct *mact_queue;
 	/* Board specifics */
 	bool sd_sgpio_remapping;
@@ -638,7 +645,7 @@ struct sparx5 {
 	const struct sparx5_match_data *data;
 	enum sparx5_core_clockref coreclockref;
 	int ptp_ext_irq;
-	/* Time Aware Shaper */
+	/* Time Aware Shaper and frame preemption state of all ports */
 	struct mutex tas_lock;
 	/* Number of GCL entries owned by each TAS list, indexed by the
 	 * absolute list index. Used in place of HSCH_TAS_LIST_CFG_LIST_LENGTH

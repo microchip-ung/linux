@@ -43,6 +43,8 @@ int sparx5_fp_get(struct sparx5_port *port,
 int sparx5_fp_status(struct sparx5_port *port,
 		      struct mchp_qos_fp_port_status *status);
 
+void sparx5_fp_deinit(struct sparx5 *sparx5);
+
 /*******************************************************************************
  * QoS port notification
  ******************************************************************************/

@@ -1211,12 +1211,12 @@ static int mchp_sparx5_probe(struct platform_device *pdev)
 	err = sparx5_qos_init(sparx5);
 	if (err) {
 		dev_err(sparx5->dev, "Failed to initialize QoS\n");
-		goto cleanup_ports;
+		goto cleanup_qos;
 	}
 
 	err = sparx5_netlink_fp_init();
 	if (err)
-		goto cleanup_ports;
+		goto cleanup_qos;
 
 	err = sparx5_netlink_qos_init(sparx5);
 	if (err)
@@ -1313,6 +1313,8 @@ cleanup_netlink:
 	sparx5_netlink_qos_uninit();
 cleanup_netlink_fp:
 	sparx5_netlink_fp_uninit();
+cleanup_qos:
+	sparx5_fp_deinit(sparx5);
 cleanup_ports:
 	sparx5_destroy_netdevs(sparx5);
 cleanup_config:
@@ -1361,6 +1363,7 @@ static void mchp_sparx5_remove(struct platform_device *pdev)
 	sparx5_mrp_deinit(sparx5);
 	sparx5_afi_deinit(sparx5);
 	sparx5_ptp_deinit(sparx5);
+	sparx5_fp_deinit(sparx5);
 	ops->fdma_deinit(sparx5);
 	sparx5_destroy_netdevs(sparx5);
 }
