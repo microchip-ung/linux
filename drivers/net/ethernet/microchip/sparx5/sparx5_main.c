@@ -1201,8 +1201,6 @@ static int mchp_sparx5_probe(struct platform_device *pdev)
 	sparx5_pgid_init(sparx5);
 	sparx5_vlan_init(sparx5);
 	sparx5_board_init(sparx5);
-	sparx5_netlink_fp_init();
-	sparx5_netlink_qos_init(sparx5);
 
 	err = sparx5_calendar_init(sparx5);
 	if (err) {
@@ -1216,10 +1214,18 @@ static int mchp_sparx5_probe(struct platform_device *pdev)
 		goto cleanup_ports;
 	}
 
+	err = sparx5_netlink_fp_init();
+	if (err)
+		goto cleanup_ports;
+
+	err = sparx5_netlink_qos_init(sparx5);
+	if (err)
+		goto cleanup_netlink_fp;
+
 	err = sparx5_ptp_init(sparx5);
 	if (err) {
 		dev_err(sparx5->dev, "Failed to initialize PTP\n");
-		goto cleanup_ports;
+		goto cleanup_netlink;
 	}
 
 	err = sparx5_afi_init(sparx5);
@@ -1303,6 +1309,10 @@ cleanup_afi:
 	sparx5_afi_deinit(sparx5);
 cleanup_ptp:
 	sparx5_ptp_deinit(sparx5);
+cleanup_netlink:
+	sparx5_netlink_qos_uninit();
+cleanup_netlink_fp:
+	sparx5_netlink_fp_uninit();
 cleanup_ports:
 	sparx5_destroy_netdevs(sparx5);
 cleanup_config:
@@ -1339,6 +1349,8 @@ static void mchp_sparx5_remove(struct platform_device *pdev)
 		sparx5->oam_vop_irq = -ENXIO;
 	}
 
+	sparx5_netlink_qos_uninit();
+	sparx5_netlink_fp_uninit();
 	sparx5_unregister_netdevs(sparx5);
 	sparx5_watchdog_deinit(sparx5);
 	sparx5_unregister_notifier_blocks(sparx5);
