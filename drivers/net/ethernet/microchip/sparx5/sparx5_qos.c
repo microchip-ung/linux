@@ -2052,14 +2052,17 @@ static void sparx5_fp_enable(struct sparx5_port *port, struct sparx5_fp_port_con
  */
 static bool sparx5_fp_commit_pqueues(struct sparx5_port *port, bool enable_tx)
 {
+	bool active = false;
 	u32 status, val, i;
 	u8 mask = 0;
 
 	if (enable_tx) {
 		SPX5_DEV_RD(status, port, MM_STATUS);
-		if (DEV2G5_MM_STATUS_PRMPT_ACTIVE_STATUS_GET(status))
-			mask = port->fp.admin_status;
+		active = !!DEV2G5_MM_STATUS_PRMPT_ACTIVE_STATUS_GET(status);
 	}
+	if (active)
+		mask = port->fp.admin_status;
+	port->fp_active = active;
 
 	for (i = 0; i < 8; i++) {
 		int idx = sparx5_hsch_l0_get_idx(port->sparx5, port->portno, i);
@@ -2203,7 +2206,10 @@ int sparx5_fp_status(struct sparx5_port *port,
 
 	mutex_lock(&port->sparx5->tas_lock);
 	SPX5_DEV_RD(status, port, MM_STATUS);
-	s->preemption_active = !!DEV2G5_MM_STATUS_PRMPT_ACTIVE_STATUS_GET(status);
+	/* PRMPT_ACTIVE_STATUS is set on any port with verification disabled;
+	 * report the state P_QUEUES was committed with
+	 */
+	s->preemption_active = port->fp_active;
 
 	if (port->fp.verify_disable_tx) {
 		val = MCHP_MM_STATUS_VERIFY_DISABLED;

@@ -352,6 +352,8 @@ struct sparx5_port {
 	struct sparx5_fp_port_conf fp;
 	/* Preemptible TCs committed to HSCH_L0_CFG.P_QUEUES */
 	u8 fp_active_tcs;
+	/* Preemption active when P_QUEUES was last committed */
+	bool fp_active;
 	/* Verification restarts since the last reconfiguration */
 	u8 fp_verify_restarts;
 	unsigned long fp_verify_restart_time;
