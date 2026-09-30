@@ -355,6 +355,8 @@ struct sparx5_port {
 	/* Verification restarts since the last reconfiguration */
 	u8 fp_verify_restarts;
 	unsigned long fp_verify_restart_time;
+	/* A taprio schedule is installed on the port */
+	bool tas_active;
 	struct sparx5_port_tc tc;
 
 	struct mrp_port *mrp_port;

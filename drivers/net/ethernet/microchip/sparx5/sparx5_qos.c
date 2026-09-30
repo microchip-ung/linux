@@ -750,11 +750,14 @@ static int sparx5_tas_gcl_base_get(unsigned long *free_list, int num_entries)
 
 /* lan969x: hold the MAC on entries closing every preemptible queue, release
  * it on entries opening one. Release everywhere while preemption is not
- * active: only a gate operation can clear a hold.
+ * active or the schedule is being removed: only a gate operation can clear
+ * a hold.
  */
 static u32 sparx5_tas_op_type(struct sparx5_port *port, u8 gate_mask,
 			      u8 preemptible)
 {
+	if (!port->tas_active)
+		return TAS_OP_SET_AND_RELEASE_MAC;
 	if (!port->fp.admin_status)
 		return TAS_OP_SET_GATE_STATES;
 	if (!preemptible || (gate_mask & preemptible))
@@ -1071,6 +1074,7 @@ int sparx5_tas_enable(struct sparx5_port *port,
 		goto out;
 	}
 
+	port->tas_active = true;
 	__sparx5_tas_fp_update(port, new_list);
 
 	/* The update walks the lists of the port, select the new one again */
@@ -1118,6 +1122,14 @@ int sparx5_tas_disable(struct sparx5_port *port)
 	int err;
 
 	mutex_lock(&port->sparx5->tas_lock);
+
+	/* Release the MAC on every entry before stopping: a list ends its
+	 * cycle before it stops, and a hold left behind could only be cleared
+	 * by another list.
+	 */
+	port->tas_active = false;
+	__sparx5_tas_fp_update(port, -1);
+
 	err = sparx5_tas_shutdown_pending(port);
 	if (err)
 		goto out;
