@@ -620,7 +620,14 @@ bool lan966x_netdevice_check(const struct net_device *dev);
 void lan966x_register_notifier_blocks(void);
 void lan966x_unregister_notifier_blocks(void);
 
-bool lan966x_hw_offload(struct lan966x *lan966x, u32 port, struct sk_buff *skb);
+bool __lan966x_hw_offload(struct lan966x *lan966x, u32 port,
+			  struct sk_buff **pskb);
+
+static inline bool lan966x_hw_offload(struct lan966x *lan966x, u32 port,
+				      struct sk_buff *skb)
+{
+	return __lan966x_hw_offload(lan966x, port, &skb);
+}
 
 void lan966x_ifh_get_src_port(void *ifh, u64 *src_port);
 void lan966x_ifh_get_timestamp(void *ifh, u64 *timestamp);

@@ -515,8 +515,14 @@ static struct sk_buff *lan966x_fdma_rx_get_frame(struct lan966x_rx *rx,
 		skb->offload_fwd_mark = 1;
 
 		skb_reset_network_header(skb);
-		if (!lan966x_hw_offload(lan966x, src_port, skb))
+		if (!__lan966x_hw_offload(lan966x, src_port, &skb)) {
+			if (unlikely(!skb)) {
+				lan966x->ports[src_port]->dev->stats.rx_dropped++;
+				return NULL;
+			}
+
 			skb->offload_fwd_mark = 0;
+		}
 	}
 
 	skb->dev->stats.rx_bytes += skb->len;
