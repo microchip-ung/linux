@@ -748,39 +748,142 @@ static int sparx5_tas_gcl_base_get(unsigned long *free_list, int num_entries)
 	return -1;
 }
 
-/* lan969x: set the guard bands (0 for preemptible classes) and HOLDADVANCE
- * (one minimum fragment) while preemption is active. Called with tas_lock
- * held.
+/* lan969x: hold the MAC on entries closing every preemptible queue, release
+ * it on entries opening one. Release everywhere while preemption is not
+ * active: only a gate operation can clear a hold.
  */
-static void sparx5_tas_fp_update(struct sparx5_port *port)
+static u32 sparx5_tas_op_type(struct sparx5_port *port, u8 gate_mask,
+			      u8 preemptible)
+{
+	if (!port->fp.admin_status)
+		return TAS_OP_SET_GATE_STATES;
+	if (!preemptible || (gate_mask & preemptible))
+		return TAS_OP_SET_AND_RELEASE_MAC;
+	return TAS_OP_SET_AND_HOLD_MAC;
+}
+
+/* Select GCL entry i of the selected list and return its gate state */
+static u8 sparx5_tas_gcl_gate_get(struct sparx5 *sparx5, u32 base, u32 i)
+{
+	u32 entry, val;
+
+	/* On sparx5 GCL_ENTRY_NUM is relative to the list's BASE_ADDR.
+	 * On lan969x the GCL is a linked list and GCL_ENTRY_NUM is an
+	 * absolute index into the shared pool, same as NEXT_GCL.
+	 */
+	entry = is_sparx5(sparx5) ? i : base + i;
+	spx5_rmw(HSCH_TAS_CFG_CTRL_GCL_ENTRY_NUM_SET(entry),
+		 HSCH_TAS_CFG_CTRL_GCL_ENTRY_NUM,
+		 sparx5,
+		 HSCH_TAS_CFG_CTRL);
+
+	val = spx5_rd(sparx5, HSCH_TAS_GCL_CTRL_CFG);
+
+	return HSCH_TAS_GCL_CTRL_CFG_GATE_STATE_GET(val);
+}
+
+/* Rewrite the gate operations of the selected TAS list (lan969x) for the
+ * preemptible traffic classes. The gate states are read back from the list,
+ * so this works on running lists.
+ *
+ * Returns the preemptible classes that close at an entry that does not hold
+ * the MAC: nothing preempts their frame in flight there, so they need the
+ * full guard band.
+ */
+static u8 sparx5_tas_list_update(struct sparx5_port *port, int slot, int list,
+				 u8 preemptible)
 {
 	struct sparx5 *sparx5 = port->sparx5;
-	u8 preemptible;
-	u32 holdadv;
+	u8 gate, prev, unsafe = 0;
+	u32 base, length, i, op;
+
+	if (is_sparx5(sparx5))
+		return 0;
+
+	base = HSCH_TAS_LIST_CFG_LIST_BASE_ADDR_GET(spx5_rd(sparx5,
+							    HSCH_TAS_LIST_CFG));
+	length = sparx5->tas_gcl_count[list];
+	if (!length)
+		return 0;
+
+	/* The list is cyclic: the first entry follows the last one */
+	prev = sparx5_tas_gcl_gate_get(sparx5, base, length - 1);
+
+	for (i = 0; i < length; i++) {
+		gate = sparx5_tas_gcl_gate_get(sparx5, base, i);
+
+		op = sparx5_tas_op_type(port, gate, preemptible);
+		if (op != TAS_OP_SET_AND_HOLD_MAC)
+			unsafe |= prev & ~gate & preemptible;
+
+		spx5_rmw(HSCH_TAS_GCL_CTRL_CFG_OP_TYPE_SET(op),
+			 HSCH_TAS_GCL_CTRL_CFG_OP_TYPE, sparx5,
+			 HSCH_TAS_GCL_CTRL_CFG);
+		prev = gate;
+	}
+
+	return unsafe;
+}
+
+/* lan969x: program the per traffic class guard band. QMAXSDU is how long
+ * before a gate closes the scheduler stops selecting the class. A preemptible
+ * class must not be guard banded where the gate close holds the MAC, the
+ * Set-And-Hold-MAC preempts its in-flight frame instead. With the reset value
+ * (a full frame) nothing is left in flight to preempt. Zero is the minimum;
+ * the classes in zero_tcs get it, the others the reset value.
+ */
+static void sparx5_tas_qmaxsdu_set(struct sparx5_port *port, u8 zero_tcs)
+{
 	u32 val;
 	int tc;
 
+	for (tc = 0; tc < SPX5_PRIOS; tc++) {
+		val = zero_tcs & BIT(tc) ? 0 : TAS_QMAXSDU_DEFAULT;
+		spx5_rmw(HSCH_TAS_QMAXSDU_CFG_QMAXSDU_VAL_SET(val),
+			 HSCH_TAS_QMAXSDU_CFG_QMAXSDU_VAL,
+			 port->sparx5,
+			 HSCH_TAS_QMAXSDU_CFG(port->portno, tc));
+	}
+}
+
+/* Rewrite the port's running lists (and new_list) for the active preemptible
+ * set, then set the lan969x guard bands and HOLDADVANCE (one minimum
+ * fragment). Full guard bands during the rewrite, as entries change one by
+ * one. Called with tas_lock held.
+ */
+static void __sparx5_tas_fp_update(struct sparx5_port *port, int new_list)
+{
+	struct sparx5 *sparx5 = port->sparx5;
+	u8 preemptible, unsafe = 0;
+	int slot, list, state;
+	u32 holdadv, val;
+
 	lockdep_assert_held(&sparx5->tas_lock);
+
+	preemptible = sparx5_fp_preemptible(port);
+
+	if (!is_sparx5(sparx5))
+		sparx5_tas_qmaxsdu_set(port, 0);
+
+	for (slot = 0; slot < SPX5_TAS_ENTRIES_PER_PORT; slot++) {
+		list = sparx5_tas_list_index(port, slot);
+		spx5_rmw(HSCH_TAS_CFG_CTRL_LIST_NUM_SET(list),
+			 HSCH_TAS_CFG_CTRL_LIST_NUM,
+			 sparx5,
+			 HSCH_TAS_CFG_CTRL);
+
+		val = spx5_rd(sparx5, HSCH_TAS_LIST_STATE);
+		state = HSCH_TAS_LIST_STATE_LIST_STATE_GET(val);
+		if (state == SPX5_TAS_STATE_ADMIN && list != new_list)
+			continue;
+
+		unsafe |= sparx5_tas_list_update(port, slot, list, preemptible);
+	}
 
 	if (is_sparx5(sparx5))
 		return;
 
-	preemptible = sparx5_fp_preemptible(port);
-
-	/* QMAXSDU is the per traffic class guard band: how long before a gate
-	 * closes the scheduler stops selecting the class. A preemptible class
-	 * must not be guard banded, the Set-And-Hold-MAC at the gate close
-	 * preempts its in-flight frame instead. With the reset value (a full
-	 * frame) nothing is left in flight to preempt. Zero is the minimum;
-	 * express classes keep the reset value.
-	 */
-	for (tc = 0; tc < SPX5_PRIOS; tc++) {
-		val = preemptible & BIT(tc) ? 0 : TAS_QMAXSDU_DEFAULT;
-		spx5_rmw(HSCH_TAS_QMAXSDU_CFG_QMAXSDU_VAL_SET(val),
-			 HSCH_TAS_QMAXSDU_CFG_QMAXSDU_VAL,
-			 sparx5,
-			 HSCH_TAS_QMAXSDU_CFG(port->portno, tc));
-	}
+	sparx5_tas_qmaxsdu_set(port, preemptible & ~unsafe);
 
 	holdadv = preemptible ? port->fp.add_frag_size + 1 : 0;
 
@@ -790,18 +893,23 @@ static void sparx5_tas_fp_update(struct sparx5_port *port)
 		 HSCH_TAS_PROFILE_CONFIG(port->portno));
 }
 
-/* Setup GCLs for a specific list */
+static void sparx5_tas_fp_update(struct sparx5_port *port)
+{
+	__sparx5_tas_fp_update(port, -1);
+}
+
+/* Setup GCLs for a specific list. The gate operations are written by
+ * __sparx5_tas_fp_update().
+ */
 static int sparx5_tas_gcl_setup(struct sparx5_port *port, int list,
 				struct tc_taprio_qopt_offload *qopt)
 {
 	DECLARE_BITMAP(free_list, TAS_NUM_GCL);
 	struct sparx5 *sparx5 = port->sparx5;
 	int i, num_free, base;
-	u8 preemptible;
 	u32 sched;
 
 	sched = sparx5_tas_scheduler_get(sparx5, port->portno);
-	preemptible = sparx5_fp_preemptible(port);
 
 	num_free = sparx5_tas_gcl_free_get(port, free_list);
 	if (num_free < (int)qopt->num_entries) {
@@ -851,7 +959,7 @@ static int sparx5_tas_gcl_setup(struct sparx5_port *port, int list,
 		u32 gcl_next = (i >= qopt->num_entries - 1) ? base :
 							      base + i + 1;
 		u8 gate_mask = qopt->entries[i].gate_mask;
-		u32 entry, op_type;
+		u32 entry;
 
 		/* On sparx5 GCL_ENTRY_NUM is relative to the list's BASE_ADDR.
 		 * On lan969x the GCL is a linked list and GCL_ENTRY_NUM is an
@@ -882,24 +990,6 @@ static int sparx5_tas_gcl_setup(struct sparx5_port *port, int list,
 				HSCH_TAS_GCL_CTRL_CFG_PORT_PROFILE, sparx5,
 				HSCH_TAS_GCL_CTRL_CFG);
 		} else {
-			/* A preemptible frame in flight at a gate close is
-			 * only preempted on an explicit Set-And-Hold-MAC, so
-			 * hold the MAC on entries that close every preemptible
-			 * queue and release it on entries that open one.
-			 * Without preemptible queues, stay with plain
-			 * SetGateStates.
-			 */
-			if (!preemptible)
-				op_type = TAS_OP_SET_GATE_STATES;
-			else if (gate_mask & preemptible)
-				op_type = TAS_OP_SET_AND_RELEASE_MAC;
-			else
-				op_type = TAS_OP_SET_AND_HOLD_MAC;
-
-			spx5_rmw(HSCH_TAS_GCL_CTRL_CFG_OP_TYPE_SET(op_type),
-				 HSCH_TAS_GCL_CTRL_CFG_OP_TYPE, sparx5,
-				 HSCH_TAS_GCL_CTRL_CFG);
-
 			/* The GCL list is a linked list on lan969x */
 			spx5_wr(HSCH_TAS_GCL_CTRL_CFG2_NEXT_GCL_SET(gcl_next),
 				sparx5, HSCH_TAS_GCL_CTRL_CFG2);
@@ -981,7 +1071,13 @@ int sparx5_tas_enable(struct sparx5_port *port,
 		goto out;
 	}
 
-	sparx5_tas_fp_update(port);
+	__sparx5_tas_fp_update(port, new_list);
+
+	/* The update walks the lists of the port, select the new one again */
+	spx5_rmw(HSCH_TAS_CFG_CTRL_LIST_NUM_SET(new_list),
+		 HSCH_TAS_CFG_CTRL_LIST_NUM,
+		 sparx5,
+		 HSCH_TAS_CFG_CTRL);
 
 	/* Setup TAS list */
 	ts = ktime_to_timespec64(base_time);
