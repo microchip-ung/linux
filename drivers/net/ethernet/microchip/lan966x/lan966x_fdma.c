@@ -237,7 +237,7 @@ static int lan966x_fdma_tx_alloc(struct lan966x_tx *tx)
 	int err;
 
 	fcs_pad = dmam_alloc_coherent(lan966x->dev,
-				      ETH_FCS_LEN,
+				      ETH_ZLEN + ETH_FCS_LEN,
 				      &tx->fcs_pad_dma,
 				      GFP_KERNEL);
 	if (!fcs_pad)
@@ -713,6 +713,7 @@ int lan966x_fdma_xmit_xdpf(struct lan966x_port *port, void *ptr, u32 offset,
 	struct lan966x *lan966x = port->lan966x;
 	struct lan966x_tx_dcb_buf *next_dcb_buf;
 	struct lan966x_tx *tx = &lan966x->tx;
+	u32 pad_len = ETH_FCS_LEN;
 	struct xdp_frame *xdpf;
 	dma_addr_t dma_addr;
 	struct page *page;
@@ -777,10 +778,13 @@ int lan966x_fdma_xmit_xdpf(struct lan966x_port *port, void *ptr, u32 offset,
 		next_dcb_buf->map_len = len + IFH_LEN_BYTES;
 	}
 
+	if (next_dcb_buf->map_len < IFH_LEN_BYTES + ETH_ZLEN)
+		pad_len += IFH_LEN_BYTES + ETH_ZLEN - next_dcb_buf->map_len;
+
 	/* Fill up the buffer */
 	next_dcb_buf->use_skb = false;
 	next_dcb_buf->xdp_ndo = !len;
-	next_dcb_buf->len = next_dcb_buf->map_len + ETH_FCS_LEN;
+	next_dcb_buf->len = next_dcb_buf->map_len + pad_len;
 	next_dcb_buf->dma_addr = dma_addr;
 	next_dcb_buf->n_dbs = 2;
 	next_dcb_buf->used = true;
@@ -793,7 +797,7 @@ int lan966x_fdma_xmit_xdpf(struct lan966x_port *port, void *ptr, u32 offset,
 	status[1] = FDMA_DCB_STATUS_EOF |
 		    FDMA_DCB_STATUS_INTR |
 		    FDMA_DCB_STATUS_BLOCKO(0) |
-		    FDMA_DCB_STATUS_BLOCKL(ETH_FCS_LEN);
+		    FDMA_DCB_STATUS_BLOCKL(pad_len);
 
 	fdma_dcb_advance(tx->fdma);
 	tx->last_intr = true;
