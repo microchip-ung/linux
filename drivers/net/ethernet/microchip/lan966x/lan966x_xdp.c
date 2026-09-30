@@ -77,7 +77,8 @@ int lan966x_xdp_xmit(struct net_device *dev,
 	return nxmit;
 }
 
-int lan966x_xdp_run(struct lan966x_port *port, struct page *page, u32 data_len)
+int lan966x_xdp_run(struct lan966x_port *port, struct page *page, u32 *offset,
+		    u32 *len)
 {
 	struct bpf_prog *xdp_prog = port->xdp_prog;
 	struct lan966x *lan966x = port->lan966x;
@@ -86,17 +87,15 @@ int lan966x_xdp_run(struct lan966x_port *port, struct page *page, u32 data_len)
 
 	xdp_init_buff(&xdp, PAGE_SIZE << lan966x->rx.page_order,
 		      &port->xdp_rxq);
-	xdp_prepare_buff(&xdp, page_address(page),
-			 IFH_LEN_BYTES + XDP_PACKET_HEADROOM,
-			 data_len - IFH_LEN_BYTES - ETH_FCS_LEN, false);
+	xdp_prepare_buff(&xdp, page_address(page), *offset, *len, false);
 	act = bpf_prog_run_xdp(xdp_prog, &xdp);
 	switch (act) {
 	case XDP_PASS:
+		*offset = xdp.data - xdp.data_hard_start;
+		*len = xdp.data_end - xdp.data;
 		return FDMA_PASS;
 	case XDP_TX:
-		return lan966x_fdma_xmit_xdpf(port, page,
-					      data_len - IFH_LEN_BYTES -
-					      ETH_FCS_LEN) ?
+		return lan966x_fdma_xmit_xdpf(port, page, *len) ?
 		       FDMA_DROP : FDMA_TX;
 	case XDP_REDIRECT:
 		if (xdp_do_redirect(port->dev, &xdp, xdp_prog))

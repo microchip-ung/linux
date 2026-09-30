@@ -451,13 +451,14 @@ static int lan966x_fdma_tx_clear_buf(struct lan966x *lan966x, int weight,
 	return done;
 }
 
-static int lan966x_fdma_rx_check_frame(struct lan966x_rx *rx, u32 len,
-				       u64 *src_port)
+static int lan966x_fdma_rx_check_frame(struct lan966x_rx *rx, u32 *offset,
+				       u32 *len, u64 *src_port, u64 *timestamp)
 {
 	struct lan966x *lan966x = rx->lan966x;
 	struct fdma *fdma = rx->fdma;
 	struct lan966x_port *port;
 	struct page *page;
+	void *ifh;
 
 	page = rx->page[fdma->dcb_index][fdma->db_index];
 	if (unlikely(!page))
@@ -465,29 +466,34 @@ static int lan966x_fdma_rx_check_frame(struct lan966x_rx *rx, u32 len,
 
 	dma_sync_single_for_cpu(lan966x->dev,
 				page_pool_get_dma_addr(page) + XDP_PACKET_HEADROOM,
-				len,
+				*len,
 				DMA_FROM_DEVICE);
 
-	lan966x_ifh_get_src_port(page_address(page) + XDP_PACKET_HEADROOM,
-				 src_port);
+	ifh = page_address(page) + XDP_PACKET_HEADROOM;
+	lan966x_ifh_get_src_port(ifh, src_port);
 	if (WARN_ON(*src_port >= lan966x->num_phys_ports))
 		return FDMA_ERROR;
+
+	lan966x_ifh_get_timestamp(ifh, timestamp);
+
+	*offset = XDP_PACKET_HEADROOM + IFH_LEN_BYTES;
+	*len -= IFH_LEN_BYTES + ETH_FCS_LEN;
 
 	port = lan966x->ports[*src_port];
 	if (!lan966x_xdp_port_present(port))
 		return FDMA_PASS;
 
-	return lan966x_xdp_run(port, page, len);
+	return lan966x_xdp_run(port, page, offset, len);
 }
 
 static struct sk_buff *lan966x_fdma_rx_get_frame(struct lan966x_rx *rx,
-						 u64 src_port, u32 len)
+						 u64 src_port, u64 timestamp,
+						 u32 offset, u32 len)
 {
 	struct lan966x *lan966x = rx->lan966x;
 	struct fdma *fdma = rx->fdma;
 	struct sk_buff *skb;
 	struct page *page;
-	u64 timestamp;
 
 	page = rx->page[fdma->dcb_index][fdma->db_index];
 
@@ -497,16 +503,10 @@ static struct sk_buff *lan966x_fdma_rx_get_frame(struct lan966x_rx *rx,
 
 	skb_mark_for_recycle(skb);
 
-	skb_reserve(skb, XDP_PACKET_HEADROOM);
+	skb_reserve(skb, offset);
 	skb_put(skb, len);
 
-	lan966x_ifh_get_timestamp(skb->data, &timestamp);
-
 	skb->dev = lan966x->ports[src_port]->dev;
-	skb_pull(skb, IFH_LEN_BYTES);
-
-	if (likely(!(skb->dev->features & NETIF_F_RXFCS)))
-		skb_trim(skb, skb->len - ETH_FCS_LEN);
 
 	lan966x_ptp_rxtstamp(lan966x, skb, src_port, timestamp);
 	skb->protocol = eth_type_trans(skb, skb->dev);
@@ -544,9 +544,10 @@ int lan966x_fdma_napi_poll(struct napi_struct *napi, int weight)
 	struct fdma *fdma = rx->fdma;
 	bool redirect = false;
 	struct sk_buff *skb;
+	u32 offset, len;
+	u64 timestamp;
 	u64 src_port;
 	u64 status;
-	u32 len;
 
 	dcb_reload = fdma->dcb_index;
 
@@ -559,7 +560,8 @@ int lan966x_fdma_napi_poll(struct napi_struct *napi, int weight)
 		len = FDMA_DCB_STATUS_BLOCKL(status);
 		counter++;
 
-		switch (lan966x_fdma_rx_check_frame(rx, len, &src_port)) {
+		switch (lan966x_fdma_rx_check_frame(rx, &offset, &len,
+						    &src_port, &timestamp)) {
 		case FDMA_PASS:
 			break;
 		case FDMA_ERROR:
@@ -578,7 +580,8 @@ int lan966x_fdma_napi_poll(struct napi_struct *napi, int weight)
 			continue;
 		}
 
-		skb = lan966x_fdma_rx_get_frame(rx, src_port, len);
+		skb = lan966x_fdma_rx_get_frame(rx, src_port, timestamp,
+						offset, len);
 		fdma_dcb_advance(fdma);
 		if (!skb)
 			goto allocate_new;

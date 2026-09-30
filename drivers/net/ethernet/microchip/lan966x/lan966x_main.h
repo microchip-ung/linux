@@ -882,7 +882,8 @@ void lan966x_xdp_port_deinit(struct lan966x_port *port);
 int lan966x_xdp(struct net_device *dev, struct netdev_bpf *xdp);
 int lan966x_xdp_run(struct lan966x_port *port,
 		    struct page *page,
-		    u32 data_len);
+		    u32 *offset,
+		    u32 *len);
 int lan966x_xdp_xmit(struct net_device *dev,
 		     int n,
 		     struct xdp_frame **frames,
