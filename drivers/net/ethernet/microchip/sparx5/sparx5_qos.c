@@ -863,7 +863,7 @@ static void __sparx5_tas_fp_update(struct sparx5_port *port, int new_list)
 
 	lockdep_assert_held(&sparx5->tas_lock);
 
-	preemptible = sparx5_fp_preemptible(port);
+	preemptible = port->tas_active ? sparx5_fp_preemptible(port) : 0;
 
 	if (!is_sparx5(sparx5))
 		sparx5_tas_qmaxsdu_set(port, 0);
@@ -1123,9 +1123,10 @@ int sparx5_tas_disable(struct sparx5_port *port)
 
 	mutex_lock(&port->sparx5->tas_lock);
 
-	/* Release the MAC on every entry before stopping: a list ends its
-	 * cycle before it stops, and a hold left behind could only be cleared
-	 * by another list.
+	/* A stopped list keeps the state of its last gate operation, and only
+	 * a gate operation of another list clears a MAC hold. Release the MAC
+	 * on every entry and restore the guard bands before stopping; a list
+	 * ends its cycle before it stops, so its last operation releases.
 	 */
 	port->tas_active = false;
 	__sparx5_tas_fp_update(port, -1);
