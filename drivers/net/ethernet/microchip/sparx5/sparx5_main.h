@@ -355,6 +355,10 @@ struct sparx5_port {
 	/* Verification restarts since the last reconfiguration */
 	u8 fp_verify_restarts;
 	unsigned long fp_verify_restart_time;
+	/* sparx5 only: TAS profiles of the port's TAS lists, indexed by list
+	 * slot: the normal and the hold profile, or -1 when not allocated.
+	 */
+	int tas_prof[SPX5_TAS_ENTRIES_PER_PORT][SPX5_TAS_PROF_NUM];
 	/* A taprio schedule is installed on the port */
 	bool tas_active;
 	struct sparx5_port_tc tc;
@@ -654,6 +658,8 @@ struct sparx5 {
 	 * on lan969x, where that field does not exist.
 	 */
 	int *tas_gcl_count;
+	/* sparx5 only: TAS profiles allocated to TAS lists */
+	unsigned long *tas_profiles;
 	bool is_pcie_device;
 	/* L3 Forwarding */
 	struct sparx5_router *router;
