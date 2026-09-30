@@ -707,7 +707,8 @@ void lan966x_fdma_tx_start(struct lan966x_tx *tx)
 	}
 }
 
-int lan966x_fdma_xmit_xdpf(struct lan966x_port *port, void *ptr, u32 len)
+int lan966x_fdma_xmit_xdpf(struct lan966x_port *port, void *ptr, u32 offset,
+			   u32 len)
 {
 	struct lan966x *lan966x = port->lan966x;
 	struct lan966x_tx_dcb_buf *next_dcb_buf;
@@ -761,14 +762,14 @@ int lan966x_fdma_xmit_xdpf(struct lan966x_port *port, void *ptr, u32 len)
 	} else {
 		page = ptr;
 
-		ifh = page_address(page) + XDP_PACKET_HEADROOM;
+		offset -= IFH_LEN_BYTES;
+		ifh = page_address(page) + offset;
 		memset(ifh, 0x0, sizeof(__be32) * IFH_LEN);
 		lan966x_ifh_set_bypass(ifh, 1);
 		lan966x_ifh_set_port(ifh, BIT_ULL(port->chip_port));
 
-		dma_addr = page_pool_get_dma_addr(page) + XDP_PACKET_HEADROOM;
-		dma_sync_single_for_device(lan966x->dev,
-					   dma_addr,
+		dma_addr = page_pool_get_dma_addr(page) + offset;
+		dma_sync_single_for_device(lan966x->dev, dma_addr,
 					   len + IFH_LEN_BYTES,
 					   DMA_TO_DEVICE);
 

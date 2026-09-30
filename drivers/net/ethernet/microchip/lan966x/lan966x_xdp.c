@@ -67,7 +67,7 @@ int lan966x_xdp_xmit(struct net_device *dev,
 		struct xdp_frame *xdpf = frames[i];
 		int err;
 
-		err = lan966x_fdma_xmit_xdpf(port, xdpf, 0);
+		err = lan966x_fdma_xmit_xdpf(port, xdpf, 0, 0);
 		if (err)
 			break;
 
@@ -95,7 +95,9 @@ int lan966x_xdp_run(struct lan966x_port *port, struct page *page, u32 *offset,
 		*len = xdp.data_end - xdp.data;
 		return FDMA_PASS;
 	case XDP_TX:
-		return lan966x_fdma_xmit_xdpf(port, page, *len) ?
+		return lan966x_fdma_xmit_xdpf(port, page,
+					      xdp.data - xdp.data_hard_start,
+					      xdp.data_end - xdp.data) ?
 		       FDMA_DROP : FDMA_TX;
 	case XDP_REDIRECT:
 		if (xdp_do_redirect(port->dev, &xdp, xdp_prog))
