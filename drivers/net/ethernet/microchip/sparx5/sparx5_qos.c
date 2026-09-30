@@ -1589,8 +1589,6 @@ static void sparx5_fp_update(struct sparx5_port *port, struct sparx5_fp_port_con
 int sparx5_fp_set(struct sparx5_port *port,
 		   struct sparx5_fp_port_conf *c)
 {
-	bool unlock = false;
-
 	netdev_dbg(port->ndev,
 		   "sparx5_fp_set() as %u et %d vdt %d vt %u afs %u\n",
 		   c->admin_status,
@@ -1611,36 +1609,19 @@ int sparx5_fp_set(struct sparx5_port *port,
 		return -EINVAL;
 	}
 
-	/* Manually take rtnl_lock() if it isn't locked.
-	 * This can be removed later when frame preemption is controlled by
-	 * a standard user space tool such as ethtool, which aquires the lock.
-	 */
-	if (!rtnl_is_locked()) {
-		unlock = true;
-		rtnl_lock();
-	}
+	ASSERT_RTNL();
 
 	sparx5_fp_update(port, c);
 	port->fp = *c;
-	if (unlock)
-		rtnl_unlock();
 	return 0;
 }
 
 int sparx5_fp_get(struct sparx5_port *port,
 		   struct sparx5_fp_port_conf *c)
 {
-	bool unlock = false;
-
-	if (!rtnl_is_locked()) {
-		unlock = true;
-		rtnl_lock();
-	}
+	ASSERT_RTNL();
 
 	*c = port->fp;
-
-	if (unlock)
-		rtnl_unlock();
 	return 0;
 }
 
@@ -1665,13 +1646,9 @@ static u32 sparx5_fp_verify_state(struct sparx5_port *port, u32 status)
 int sparx5_fp_status(struct sparx5_port *port,
 			struct mchp_qos_fp_port_status *s)
 {
-	bool unlock = false;
 	u32 status, val;
 
-	if (!rtnl_is_locked()) {
-		unlock = true;
-		rtnl_lock();
-	}
+	ASSERT_RTNL();
 
 	SPX5_DEV_RD(status, port, MM_STATUS);
 	s->preemption_active = !!DEV2G5_MM_STATUS_PRMPT_ACTIVE_STATUS_GET(status);
@@ -1683,9 +1660,6 @@ int sparx5_fp_status(struct sparx5_port *port,
 	}
 
 	s->status_verify = val;
-
-	if (unlock)
-		rtnl_unlock();
 
 	return 0;
 }
