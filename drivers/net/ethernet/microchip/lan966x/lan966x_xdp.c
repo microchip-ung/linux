@@ -88,14 +88,15 @@ int lan966x_xdp_run(struct lan966x_port *port, struct page *page, u32 data_len)
 		      &port->xdp_rxq);
 	xdp_prepare_buff(&xdp, page_address(page),
 			 IFH_LEN_BYTES + XDP_PACKET_HEADROOM,
-			 data_len - IFH_LEN_BYTES, false);
+			 data_len - IFH_LEN_BYTES - ETH_FCS_LEN, false);
 	act = bpf_prog_run_xdp(xdp_prog, &xdp);
 	switch (act) {
 	case XDP_PASS:
 		return FDMA_PASS;
 	case XDP_TX:
 		return lan966x_fdma_xmit_xdpf(port, page,
-					      data_len - IFH_LEN_BYTES) ?
+					      data_len - IFH_LEN_BYTES -
+					      ETH_FCS_LEN) ?
 		       FDMA_DROP : FDMA_TX;
 	case XDP_REDIRECT:
 		if (xdp_do_redirect(port->dev, &xdp, xdp_prog))

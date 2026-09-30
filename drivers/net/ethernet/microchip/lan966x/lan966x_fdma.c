@@ -32,7 +32,14 @@ static inline int lan966x_fdma_xdp_tx_dataptr_cb(struct fdma *fdma, int dcb,
 {
 	struct lan966x *lan966x = (struct lan966x *)fdma->priv;
 
-	*dataptr = lan966x->tx.dcbs_buf[dcb].dma_addr + XDP_PACKET_HEADROOM;
+	switch (db) {
+	case 0:
+		*dataptr = lan966x->tx.dcbs_buf[dcb].dma_addr;
+		break;
+	default:
+		*dataptr = lan966x->tx.fcs_pad_dma;
+		break;
+	}
 
 	return 0;
 }
@@ -417,7 +424,7 @@ static int lan966x_fdma_tx_clear_buf(struct lan966x *lan966x, int weight,
 			if (dcb_buf->xdp_ndo)
 				dma_unmap_single(lan966x->dev,
 						 dcb_buf->dma_addr,
-						 dcb_buf->len,
+						 dcb_buf->map_len,
 						 DMA_TO_DEVICE);
 
 			if (dcb_buf->xdp_ndo)
@@ -700,9 +707,9 @@ int lan966x_fdma_xmit_xdpf(struct lan966x_port *port, void *ptr, u32 len)
 	dma_addr_t dma_addr;
 	struct page *page;
 	int next_to_use;
+	u64 status[2];
 	__be32 *ifh;
 	int ret = 0;
-	u64 status;
 
 	spin_lock(&lan966x->tx_lock);
 
@@ -741,7 +748,7 @@ int lan966x_fdma_xmit_xdpf(struct lan966x_port *port, void *ptr, u32 len)
 		}
 
 		next_dcb_buf->data.xdpf = xdpf;
-		next_dcb_buf->len = xdpf->len + IFH_LEN_BYTES;
+		next_dcb_buf->map_len = xdpf->len + IFH_LEN_BYTES;
 	} else {
 		page = ptr;
 
@@ -750,42 +757,44 @@ int lan966x_fdma_xmit_xdpf(struct lan966x_port *port, void *ptr, u32 len)
 		lan966x_ifh_set_bypass(ifh, 1);
 		lan966x_ifh_set_port(ifh, BIT_ULL(port->chip_port));
 
-		dma_addr = page_pool_get_dma_addr(page);
+		dma_addr = page_pool_get_dma_addr(page) + XDP_PACKET_HEADROOM;
 		dma_sync_single_for_device(lan966x->dev,
-					   dma_addr + XDP_PACKET_HEADROOM,
+					   dma_addr,
 					   len + IFH_LEN_BYTES,
 					   DMA_TO_DEVICE);
 
 		next_dcb_buf->data.page = page;
-		next_dcb_buf->len = len + IFH_LEN_BYTES;
+		next_dcb_buf->map_len = len + IFH_LEN_BYTES;
 	}
 
 	/* Fill up the buffer */
 	next_dcb_buf->use_skb = false;
 	next_dcb_buf->xdp_ndo = !len;
+	next_dcb_buf->len = next_dcb_buf->map_len + ETH_FCS_LEN;
 	next_dcb_buf->dma_addr = dma_addr;
-	next_dcb_buf->n_dbs = 1;
+	next_dcb_buf->n_dbs = 2;
 	next_dcb_buf->used = true;
 	next_dcb_buf->ptp = false;
 	next_dcb_buf->dev = port->dev;
 
-	status = FDMA_DCB_STATUS_SOF |
-		 FDMA_DCB_STATUS_EOF |
-		 FDMA_DCB_STATUS_BLOCKO(0) |
-		 FDMA_DCB_STATUS_BLOCKL(next_dcb_buf->len);
+	status[0] = FDMA_DCB_STATUS_SOF |
+		    FDMA_DCB_STATUS_BLOCKO(0) |
+		    FDMA_DCB_STATUS_BLOCKL(next_dcb_buf->map_len);
+	status[1] = FDMA_DCB_STATUS_EOF |
+		    FDMA_DCB_STATUS_INTR |
+		    FDMA_DCB_STATUS_BLOCKO(0) |
+		    FDMA_DCB_STATUS_BLOCKL(ETH_FCS_LEN);
 
 	fdma_dcb_advance(tx->fdma);
-	status |= FDMA_DCB_STATUS_INTR;
 	tx->last_intr = true;
 
 	__fdma_dcb_add(tx->fdma,
 		       next_to_use,
 		       0,
-		       &status,
-		       1,
+		       status,
+		       next_dcb_buf->n_dbs,
 		       &fdma_nextptr_cb,
-		       len ? &lan966x_fdma_xdp_tx_dataptr_cb :
-			     &lan966x_fdma_tx_dataptr_cb);
+		       &lan966x_fdma_xdp_tx_dataptr_cb);
 
 	/* Start the transmission */
 	lan966x_fdma_tx_start(tx);
