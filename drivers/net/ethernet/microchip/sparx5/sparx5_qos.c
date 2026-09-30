@@ -318,8 +318,8 @@ enum sparx5_tas_link_speed {
 /* We use 2 TAS list entries per port:
  * num_tas_lists = num_ports * SPX5_TAS_ENTRIES_PER_PORT;
  *
- * The index for the 2 entries per port is calculated as:
- * index_1 = portno * SPX5_TAS_ENTRIES_PER_PORT;
+ * The index for the 2 entries of the n'th present port is calculated as:
+ * index_1 = n * SPX5_TAS_ENTRIES_PER_PORT;
  * index_2 = index_1 + 1;
  *
  * GCL entries are allocated from a free list which is generated each time we
@@ -397,12 +397,15 @@ int sparx5_tas_list_index(struct sparx5_port *port, u8 tas_entry)
 	const struct sparx5_consts *consts = port->sparx5->data->consts;
 	int portno, pidx = 0;
 
-	/* Limit the index to available ports */
+	/* Limit the index to available ports: the n'th present port uses
+	 * lists 2n and 2n + 1, so the lists of all ports fit in
+	 * port_count * SPX5_TAS_ENTRIES_PER_PORT.
+	 */
 	for (portno = 0; portno < consts->n_ports; ++portno) {
-		if (port->sparx5->ports[portno])
-			pidx++;
 		if (portno == port->portno)
 			return (pidx * SPX5_TAS_ENTRIES_PER_PORT) + tas_entry;
+		if (port->sparx5->ports[portno])
+			pidx++;
 	}
 	return 0;
 }
