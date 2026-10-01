@@ -3,6 +3,7 @@
  */
 
 #include "lan9645x_main.h"
+#include "lan9645x_mac_debugfs.h"
 
 #define LAN9645X_MAC_COLUMNS	4
 
@@ -100,8 +101,7 @@ static void lan9645x_mact_entry_dealloc(struct lan9645x *lan9645x,
 	kfree(entry);
 }
 
-static int lan9645x_mac_wait_for_completion(struct lan9645x *lan9645x,
-					    u32 *maca)
+int lan9645x_mac_wait_for_completion(struct lan9645x *lan9645x, u32 *maca)
 {
 	u32 val = 0;
 	int err;
@@ -288,6 +288,20 @@ static int __lan9645x_mact_learn_cpu_copy(struct lan9645x *lan9645x, int port,
 	return lan9645x_mac_wait_for_completion(lan9645x, NULL);
 }
 
+int lan9645x_mact_learn_cpu_copy(struct lan9645x *lan9645x, int port,
+				 const unsigned char *addr, u16 vid,
+				 enum macaccess_entry_type type, bool cpu_copy)
+{
+	int err;
+
+	mutex_lock(&lan9645x->mact_lock);
+	err = __lan9645x_mact_learn_cpu_copy(lan9645x, port, addr, vid, type,
+					     cpu_copy);
+	mutex_unlock(&lan9645x->mact_lock);
+
+	return err;
+}
+
 static int __lan9645x_mact_learn(struct lan9645x *lan9645x, int port,
 				 const unsigned char *addr, u16 vid,
 				 enum macaccess_entry_type type)
@@ -444,6 +458,8 @@ void lan9645x_mac_init(struct lan9645x *lan9645x)
 	mutex_init(&lan9645x->mact_lock);
 	mutex_init(&lan9645x->fwd_domain_lock);
 	INIT_LIST_HEAD(&lan9645x->mac_entries);
+
+	lan9645x_mac_debugfs_init(lan9645x);
 }
 
 void lan9645x_mac_deinit(struct lan9645x *lan9645x)

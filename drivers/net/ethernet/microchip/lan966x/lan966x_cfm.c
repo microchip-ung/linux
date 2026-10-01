@@ -499,7 +499,9 @@ int lan966x_handle_cfm_cc_ccm_tx_add(struct lan966x_port *port,
 	lan966x_ifh_set_timestamp(ifh, 0);
 	lan966x_ifh_set_seq_num(ifh, NUM_PHYS_PORTS * 4 + port->chip_port);
 	lan966x_ifh_set_port(ifh, BIT_ULL(mep->voe_idx));
+	local_bh_disable();
 	lan966x_xmit(port, config->skb, ifh);
+	local_bh_enable();
 	if (!afi_slow_inj_frm_hijack(mep->port->lan966x->afi_ctrl, mep->afi_id)) {
 		if (mep->afi_id != MEP_AFI_ID_NONE)
 			/* AFI must be freed */

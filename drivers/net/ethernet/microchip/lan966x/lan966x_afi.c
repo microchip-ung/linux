@@ -137,10 +137,11 @@ static int lan966x_afi_frm_get_ctrl(struct lan966x *lan966x)
 	return lan_rd(lan966x, AFI_NEW_FRM_CTRL);
 }
 
-static bool lan966x_afi_frm_hijack(struct lan966x *lan966x, s32 frm_idx)
+static int lan966x_afi_frm_hijack(struct lan966x *lan966x, s32 frm_idx)
 {
 	struct afi_frm *frm = &lan966x->afi_ctrl->frm_tbl[frm_idx];
-	u32 frm_info, ret, val;
+	u32 frm_info, val;
+	int ret;
 
 	/* Wait for frame to be hijacked. This can take up to an unspecified
 	 * amount of time, because it depends on the time between the
@@ -150,7 +151,7 @@ static bool lan966x_afi_frm_hijack(struct lan966x *lan966x, s32 frm_idx)
 	 * before invoking the hijack function. The problem is that this
 	 * acknowledgment may come way before the frame has actually hit the
 	 * hardware (under Linux). Let's compensate for that and allow up to
-	 * ten seconds to elapse here.
+	 * one second to elapse here.
 	 */
 	ret = readx_poll_timeout(lan966x_afi_frm_get_ctrl, lan966x, val,
 				 (AFI_NEW_FRM_CTRL_VLD_GET(val) == 1),

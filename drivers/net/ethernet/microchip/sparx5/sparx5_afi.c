@@ -291,11 +291,11 @@ static inline int sparx5_afi_frm_get_ctrl(struct sparx5 *sparx5)
 	return spx5_rd(sparx5, AFI_NEW_FRM_CTRL);
 }
 
-static bool sparx5_afi_frm_hijack(struct sparx5 *sparx5,
-				  s32 frm_idx)
+static int sparx5_afi_frm_hijack(struct sparx5 *sparx5, s32 frm_idx)
 {
 	struct afi_frm *frm = &sparx5->afi_ctrl->frm_tbl[frm_idx];
-	u32 frm_info, ret, val;
+	u32 frm_info, val;
+	int ret;
 
 	/* Wait for frame to be hijacked. This can take up to an unspecified
 	 * amount of time, because it depends on the time between the
@@ -305,7 +305,7 @@ static bool sparx5_afi_frm_hijack(struct sparx5 *sparx5,
 	 * before invoking the hijack function. The problem is that this
 	 * acknowledgment may come way before the frame has actually hit the
 	 * hardware (under Linux). Let's compensate for that and allow up to
-	 * ten seconds to elapse here.
+	 * one second to elapse here.
 	 */
 	ret = readx_poll_timeout(sparx5_afi_frm_get_ctrl, sparx5, val,
 				 (AFI_NEW_FRM_CTRL_VLD_GET(val) == 1),

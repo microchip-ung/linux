@@ -9,6 +9,7 @@ config NET_DSA_MICROCHIP_LAN9645X
 	select VCAP
 	select AFI
 	select MCHP_MRP
+	select MCHP_MACT_DEBUGFS if DEBUG_FS
 	help
 	  This driver adds support for Microchip Lan9645x switch chips, configured
 	  through SPI.

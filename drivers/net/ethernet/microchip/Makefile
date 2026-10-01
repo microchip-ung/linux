@@ -18,3 +18,4 @@ obj-$(CONFIG_VCAP) += vcap/
 obj-$(CONFIG_FDMA) += fdma/
 obj-$(CONFIG_AFI) += afi/
 obj-$(CONFIG_MCHP_MRP) += mrp/
+obj-$(CONFIG_MCHP_MACT_DEBUGFS) += mact/

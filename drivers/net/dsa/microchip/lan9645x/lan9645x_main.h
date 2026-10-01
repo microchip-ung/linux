@@ -154,10 +154,24 @@
 #define RD_SLEEP_US 3
 #define RD_SLEEPTIMEOUT_US 100000
 
-#define lan9645x_rd_poll_timeout(_lan9645x, _reg_macro, _val, _cond)     \
-	regmap_read_poll_timeout(lan_rmap((_lan9645x), _reg_macro),	\
-				 lan_rel_addr(_reg_macro), (_val),	\
-				 (_cond), RD_SLEEP_US, RD_SLEEPTIMEOUT_US)
+#define lan9645x_rd_poll_us(_lan9645x, _reg_macro, _val, _cond, _sleep_us,	\
+			    _timeout_us)					\
+({										\
+	struct regmap *__map = lan_rmap((_lan9645x), _reg_macro);		\
+	u32 __addr = lan_rel_addr(_reg_macro);					\
+										\
+	regmap_read_poll_timeout(__map, __addr, (_val), (_cond),		\
+				 (_sleep_us), (_timeout_us));			\
+})
+
+#define lan9645x_rd_poll_timeout(_lan9645x, _reg_macro, _val, _cond)		\
+({										\
+	struct regmap *__map = lan_rmap((_lan9645x), _reg_macro);		\
+	u32 __addr = lan_rel_addr(_reg_macro);					\
+										\
+	regmap_read_poll_timeout(__map, __addr, (_val), (_cond),		\
+				 RD_SLEEP_US, RD_SLEEPTIMEOUT_US);		\
+})
 
 #define LAN9645X_VCAP_CID_IS1_L0 VCAP_CID_INGRESS_L0 /* IS1 lookup 0 */
 #define LAN9645X_VCAP_CID_IS1_L1 VCAP_CID_INGRESS_L1 /* IS1 lookup 1 */
@@ -1039,6 +1053,10 @@ void lan9645x_migrate_lag_fdb(struct lan9645x *lan9645x,
 			      int new_lag_id);
 int lan9645x_mac_bc_flood_add(struct lan9645x *lan9645x, u16 vid);
 int lan9645x_mac_bc_flood_del(struct lan9645x *lan9645x, u16 vid);
+int lan9645x_mact_learn_cpu_copy(struct lan9645x *lan9645x, int port,
+				 const unsigned char *addr, u16 vid,
+				 enum macaccess_entry_type type, bool cpu_copy);
+int lan9645x_mac_wait_for_completion(struct lan9645x *lan9645x, u32 *maca);
 
 /* VLAN lan9645x_vlan.c */
 int lan9645x_vlan_init(struct lan9645x *lan9645x);
