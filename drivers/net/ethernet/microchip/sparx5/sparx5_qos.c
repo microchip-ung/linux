@@ -1641,11 +1641,29 @@ int sparx5_fp_get(struct sparx5_port *port,
 	return 0;
 }
 
+/* DEV2G5 reports a reduced verify state set: 0 initial, 1 verifying, 2
+ * verified, 3 failed and 4 disabled. The offset maps 1-4 onto
+ * WAIT_FOR_RESPONSE..DISABLED of enum mchp_mm_status_verify.
+ */
+#define SPX5_FP_DEV2G5_VERIFY_STATE_OFFSET	2
+
+/* PRMPT_VERIFY_STATE of MM_STATUS as enum mchp_mm_status_verify */
+static u32 sparx5_fp_verify_state(struct sparx5_port *port, u32 status)
+{
+	u32 val = DEV2G5_MM_STATUS_PRMPT_VERIFY_STATE_GET(status);
+
+	if (val && !sparx5_port_is_high_speed(port->sparx5, port->portno,
+					      port->conf.portmode))
+		val += SPX5_FP_DEV2G5_VERIFY_STATE_OFFSET;
+
+	return val;
+}
+
 int sparx5_fp_status(struct sparx5_port *port,
 			struct mchp_qos_fp_port_status *s)
 {
 	bool unlock = false;
-	u32 status, v;
+	u32 status, val;
 
 	if (!rtnl_is_locked()) {
 		unlock = true;
@@ -1656,16 +1674,12 @@ int sparx5_fp_status(struct sparx5_port *port,
 	s->preemption_active = !!DEV2G5_MM_STATUS_PRMPT_ACTIVE_STATUS_GET(status);
 
 	if (port->fp.verify_disable_tx) {
-		v = MCHP_MM_STATUS_VERIFY_DISABLED;
+		val = MCHP_MM_STATUS_VERIFY_DISABLED;
 	} else {
-		v = DEV2G5_MM_STATUS_PRMPT_VERIFY_STATE_GET(status);
-		/* DEV2G5 does not support full state */
-		v = sparx5_port_is_high_speed(port->sparx5, port->portno,
-					      port->conf.portmode) ||
-			v == 0 ? v : (v + 2);
+		val = sparx5_fp_verify_state(port, status);
 	}
 
-	s->status_verify = v;
+	s->status_verify = val;
 
 	if (unlock)
 		rtnl_unlock();
