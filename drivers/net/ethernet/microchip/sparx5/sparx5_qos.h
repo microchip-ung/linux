@@ -72,6 +72,8 @@ int sparx5_tas_disable(struct sparx5_port *port);
 /* The current speed is needed in order to calculate the guard band */
 void sparx5_tas_speed(struct sparx5_port *port, int speed);
 
+void sparx5_tas_mtu_update(struct sparx5_port *port);
+
 /* Provide state info */
 char *sparx5_tas_state_to_str(int state);
 
