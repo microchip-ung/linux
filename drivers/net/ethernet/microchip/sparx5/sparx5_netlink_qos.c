@@ -2,6 +2,7 @@
 /* Copyright (C) 2020 Microchip Technology Inc. */
 
 #include <net/genetlink.h>
+#include <linux/rtnetlink.h>
 #include <linux/netdevice.h>
 #include <net/net_namespace.h>
 #include <net/sock.h>
@@ -31,6 +32,7 @@ static int sparx5_qos_genl_port_cfg_set(struct sk_buff *skb,
 	struct sparx5_port *port;
 	struct net_device *dev;
 	u32 ifindex;
+	int err;
 
 	if (!info->attrs[MCHP_QOS_ATTR_DEV]) {
 		pr_err("ATTR_DEV is missing\n");
@@ -43,15 +45,22 @@ static int sparx5_qos_genl_port_cfg_set(struct sk_buff *skb,
 	}
 
 	ifindex = nla_get_u32(info->attrs[MCHP_QOS_ATTR_DEV]);
-	dev = __dev_get_by_index(net, ifindex);
-	if (!sparx5_netdevice_check(dev))
-		return -EOPNOTSUPP;
-	port = netdev_priv(dev);
-
 	nla_memcpy(&cfg, info->attrs[MCHP_QOS_ATTR_PORT_CFG],
 		   nla_len(info->attrs[MCHP_QOS_ATTR_PORT_CFG]));
 
-	return sparx5_qos_port_conf_set(port, &cfg);
+	/* rtnl keeps the netdev alive while it is configured */
+	rtnl_lock();
+	dev = __dev_get_by_index(net, ifindex);
+	if (!sparx5_netdevice_check(dev)) {
+		err = -EOPNOTSUPP;
+		goto unlock;
+	}
+	port = netdev_priv(dev);
+
+	err = sparx5_qos_port_conf_set(port, &cfg);
+unlock:
+	rtnl_unlock();
+	return err;
 }
 
 static int sparx5_qos_genl_port_cfg_get(struct sk_buff *skb,
@@ -72,12 +81,16 @@ static int sparx5_qos_genl_port_cfg_get(struct sk_buff *skb,
 	}
 
 	ifindex = nla_get_u32(info->attrs[MCHP_QOS_ATTR_DEV]);
+	rtnl_lock();
 	dev = __dev_get_by_index(net, ifindex);
-	if (!sparx5_netdevice_check(dev))
+	if (!sparx5_netdevice_check(dev)) {
+		rtnl_unlock();
 		return -EOPNOTSUPP;
+	}
 	port = netdev_priv(dev);
 
 	err = sparx5_qos_port_conf_get(port, &cfg);
+	rtnl_unlock();
 	if (err) {
 		goto invalid_info;
 	}

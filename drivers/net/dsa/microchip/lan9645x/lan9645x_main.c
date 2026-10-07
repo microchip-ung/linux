@@ -636,6 +636,12 @@ static int lan9645x_setup(struct dsa_switch *ds)
 	/* Map the 8 CPU extraction queues to CPU port 9 (datasheet is wrong) */
 	lan_wr(0, lan9645x, QSYS_CPU_GROUP_MAP);
 
+	/* Configure extraction mode for groups as manual extraction. */
+	for (int grp = 0; grp < 2; grp++)
+		lan_rmw(QS_XTR_GRP_CFG_MODE_SET(1),
+			QS_XTR_GRP_CFG_MODE,
+			lan9645x, QS_XTR_GRP_CFG(grp));
+
 	/* Configure second cpu port (chip_port 10) for manual frame injection.
 	 * The AFI can not inject frames via the NPI port, unless frame aging is
 	 * disabled on frontports, so we use manual injection for AFI frames.

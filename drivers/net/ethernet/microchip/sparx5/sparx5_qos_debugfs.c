@@ -342,6 +342,13 @@ DEFINE_SHOW_ATTRIBUTE(sparx5_psfp_debugfs);
 	seq_printf(m, "%-20s: %12llu.%09llu sec\n",\
 		   X, (unsigned long long)S, (unsigned long long)NS)
 
+static void sparx5_tas_gcl_select(struct sparx5 *sparx5, u32 entry)
+{
+	spx5_rmw(HSCH_TAS_CFG_CTRL_GCL_ENTRY_NUM_SET(entry),
+		 HSCH_TAS_CFG_CTRL_GCL_ENTRY_NUM,
+		 sparx5, HSCH_TAS_CFG_CTRL);
+}
+
 static int sparx5_tas_show(struct seq_file *m, void *unused)
 {
 	u32 sec, nsec, val, base, time, ctrl, gcl, length;
@@ -396,26 +403,30 @@ static int sparx5_tas_show(struct seq_file *m, void *unused)
 			if (is_sparx5(sparx5)) {
 				length = HSCH_TAS_LIST_CFG_LIST_LENGTH_GET(val);
 			} else {
-				/* The GCL list is a linked list on lan969x. */
-				length = 0;
-				for (;;) {
-					spx5_rmw(HSCH_TAS_CFG_CTRL_GCL_ENTRY_NUM_SET(length),
-						 HSCH_TAS_CFG_CTRL_GCL_ENTRY_NUM,
-						 sparx5, HSCH_TAS_CFG_CTRL);
+				/* lan969x: linked list from the base, bounded
+				 * by the pool
+				 */
+				for (length = 1;
+				     base + length <= consts->n_tas_gcl;
+				     length++) {
+					gcl = base + length - 1;
+					sparx5_tas_gcl_select(sparx5, gcl);
 
 					if (spx5_rd(sparx5, HSCH_TAS_GCL_CTRL_CFG2) == base)
 						break;
-
-					length++;
+				}
+				if (base + length > consts->n_tas_gcl) {
+					P(" gcl base", base);
+					seq_puts(m, " gcl chain does not return to the base\n");
+					continue;
 				}
 			}
 			P(" gcl base", base);
 			P(" gcl length", length);
 			for (gcl = 0; gcl < length; gcl++) {
-				spx5_rmw(HSCH_TAS_CFG_CTRL_GCL_ENTRY_NUM_SET(gcl),
-					 HSCH_TAS_CFG_CTRL_GCL_ENTRY_NUM,
-					 sparx5,
-					 HSCH_TAS_CFG_CTRL);
+				/* sparx5 entries are relative to the base */
+				val = is_sparx5(sparx5) ? gcl : base + gcl;
+				sparx5_tas_gcl_select(sparx5, val);
 
 				ctrl = spx5_rd(sparx5, HSCH_TAS_GCL_CTRL_CFG);
 				time = spx5_rd(sparx5, HSCH_TAS_GCL_TIME_CFG);

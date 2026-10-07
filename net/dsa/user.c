@@ -2849,11 +2849,21 @@ static int dsa_user_hwtstamp_set(struct net_device *dev,
 {
 	struct dsa_port *dp = dsa_user_to_port(dev);
 	struct dsa_switch *ds = dp->ds;
+	bool rx_needed;
+	int err;
 
 	if (!ds->ops->port_hwtstamp_set)
 		return -EOPNOTSUPP;
 
-	return ds->ops->port_hwtstamp_set(ds, dp->index, cfg, extack);
+	err = ds->ops->port_hwtstamp_set(ds, dp->index, cfg, extack);
+	if (err)
+		return err;
+
+	rx_needed = cfg->rx_filter != HWTSTAMP_FILTER_NONE ||
+		    cfg->tx_type == HWTSTAMP_TX_ONESTEP_P2P;
+	WRITE_ONCE(dp->hwts_rx_needed, rx_needed);
+
+	return 0;
 }
 
 static const struct net_device_ops dsa_user_netdev_ops = {

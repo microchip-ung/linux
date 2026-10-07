@@ -3,6 +3,7 @@
 
 #include <net/genetlink.h>
 #include <linux/netdevice.h>
+#include <linux/rtnetlink.h>
 #include <net/net_namespace.h>
 #include <net/sock.h>
 #include "sparx5_main_regs.h"
@@ -29,6 +30,7 @@ static int sparx5_qos_fp_port_genl_conf_set(struct sk_buff *skb,
 	struct sparx5_port *port;
 	struct net_device *dev;
 	u32 ifindex;
+	int err;
 
 	if (!info->attrs[MCHP_QOS_FP_PORT_ATTR_IDX]) {
 		pr_err("ATTR_IDX is missing\n");
@@ -36,10 +38,6 @@ static int sparx5_qos_fp_port_genl_conf_set(struct sk_buff *skb,
 	}
 
 	ifindex = nla_get_u32(info->attrs[MCHP_QOS_FP_PORT_ATTR_IDX]);
-
-	dev = __dev_get_by_index(net, ifindex);
-	if (!sparx5_netdevice_check(dev))
-		return -EOPNOTSUPP;
 
 	if (!info->attrs[MCHP_QOS_FP_PORT_ATTR_CONF]) {
 		pr_err("LAN966X_QOS_PORT_ATTR_CONF is missing\n");
@@ -55,8 +53,21 @@ static int sparx5_qos_fp_port_genl_conf_set(struct sk_buff *skb,
 	conf.verify_time = nl_conf.verify_time;
 	conf.add_frag_size = nl_conf.add_frag_size;
 
+	/* rtnl keeps the netdev alive and serializes with the rest of the
+	 * port configuration
+	 */
+	rtnl_lock();
+	dev = __dev_get_by_index(net, ifindex);
+	if (!sparx5_netdevice_check(dev)) {
+		err = -EOPNOTSUPP;
+		goto unlock;
+	}
+
 	port = netdev_priv(dev);
-	return sparx5_fp_set(port, &conf);
+	err = sparx5_fp_set(port, &conf);
+unlock:
+	rtnl_unlock();
+	return err;
 }
 
 static int sparx5_qos_fp_port_genl_conf_get(struct sk_buff *skb,
@@ -79,12 +90,16 @@ static int sparx5_qos_fp_port_genl_conf_get(struct sk_buff *skb,
 
 	ifindex = nla_get_u32(info->attrs[MCHP_QOS_FP_PORT_ATTR_IDX]);
 
+	rtnl_lock();
 	dev = __dev_get_by_index(net, ifindex);
-	if (!sparx5_netdevice_check(dev))
+	if (!sparx5_netdevice_check(dev)) {
+		rtnl_unlock();
 		return -EOPNOTSUPP;
+	}
 
 	port = netdev_priv(dev);
 	err = sparx5_fp_get(port, &conf);
+	rtnl_unlock();
 	if (err)
 		return -EINVAL;
 
@@ -150,12 +165,16 @@ static int sparx5_qos_fp_port_genl_status_get(struct sk_buff *skb,
 
 	ifindex = nla_get_u32(info->attrs[MCHP_QOS_FP_PORT_ATTR_IDX]);
 
+	rtnl_lock();
 	dev = __dev_get_by_index(net, ifindex);
-	if (!sparx5_netdevice_check(dev))
+	if (!sparx5_netdevice_check(dev)) {
+		rtnl_unlock();
 		return -EOPNOTSUPP;
+	}
 
 	port = netdev_priv(dev);
 	err = sparx5_fp_status(port, &status);
+	rtnl_unlock();
 	if (err)
 		return -EINVAL;
 

@@ -36,6 +36,9 @@ static bool dsa_skb_defer_rx_timestamp(struct dsa_user_priv *p,
 	if (!ds->ops->port_rxtstamp)
 		return false;
 
+	if (!READ_ONCE(p->dp->hwts_rx_needed))
+		return false;
+
 	if (skb_headroom(skb) < ETH_HLEN)
 		return false;
 

@@ -7046,6 +7046,29 @@ static const struct lanphy_reg_data force_dac_tx_errata[] = {
 	  0xbd3f },
 };
 
+static void lan9645x_get_phy_stats(struct phy_device *phydev,
+				   struct ethtool_eth_phy_stats *eth_stats,
+				   struct ethtool_phy_stats *stats)
+{
+	int rx_packets_regs[] = {88, 61, 60};
+	int tx_packets_regs[] = {89, 85, 84};
+	int rx_errors_regs[] = {63, 62};
+	int tx_errors_regs[] = {87, 86};
+
+	stats->rx_packets = lan8842_get_stat(phydev,
+					     ARRAY_SIZE(rx_packets_regs),
+					     rx_packets_regs);
+	stats->rx_errors = lan8842_get_stat(phydev,
+					    ARRAY_SIZE(rx_errors_regs),
+					    rx_errors_regs);
+	stats->tx_packets = lan8842_get_stat(phydev,
+					     ARRAY_SIZE(tx_packets_regs),
+					     tx_packets_regs);
+	stats->tx_errors = lan8842_get_stat(phydev,
+					    ARRAY_SIZE(tx_errors_regs),
+					    tx_errors_regs);
+}
+
 static int lan9645x_config_init(struct phy_device *phydev)
 {
 	int ret;
@@ -7062,6 +7085,13 @@ static int lan9645x_config_init(struct phy_device *phydev)
 
 	/* Apply erratas from previous generations.  */
 	ret = lan8842_erratas(phydev);
+	if (ret < 0)
+		return ret;
+
+	ret = lanphy_write_page_reg(phydev, LAN8814_PAGE_PCS_DIGITAL,
+				    LAN8842_SELF_TEST,
+				    LAN8842_SELF_TEST_RX_CNT_ENA |
+				    LAN8842_SELF_TEST_TX_CNT_ENA);
 	if (ret < 0)
 		return ret;
 
@@ -7380,8 +7410,7 @@ static struct phy_driver ksphy_driver[] = {
 	.handle_interrupt = lan9645x_handle_interrupt,
 	.get_tunable	= lan8842_get_tunable,
 	.set_tunable	= lan8842_set_tunable,
-	.get_phy_stats	= lan8842_get_phy_stats,
-	.update_stats	= lan8842_update_stats,
+	.get_phy_stats	= lan9645x_get_phy_stats,
 }, {
 	PHY_ID_MATCH_MODEL(PHY_ID_LAN8841),
 	.name		= "Microchip LAN8841 Gigabit PHY",

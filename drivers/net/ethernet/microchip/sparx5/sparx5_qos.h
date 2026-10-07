@@ -43,6 +43,8 @@ int sparx5_fp_get(struct sparx5_port *port,
 int sparx5_fp_status(struct sparx5_port *port,
 		      struct mchp_qos_fp_port_status *status);
 
+void sparx5_fp_deinit(struct sparx5 *sparx5);
+
 /*******************************************************************************
  * QoS port notification
  ******************************************************************************/
@@ -52,6 +54,13 @@ int sparx5_qos_port_event(struct net_device *dev, unsigned long event);
  * TAS (Time Aware Shaper - 802.1Qbv)
  ******************************************************************************/
 #define SPX5_TAS_ENTRIES_PER_PORT 2
+
+/* sparx5 TAS profiles of a TAS list that holds the MAC */
+enum sparx5_tas_prof {
+	SPX5_TAS_PROF_NORMAL,
+	SPX5_TAS_PROF_HOLD,
+	SPX5_TAS_PROF_NUM,
+};
 
 int sparx5_tas_list_index(struct sparx5_port *port, u8 tas_entry);
 
