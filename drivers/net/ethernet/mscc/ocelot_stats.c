@@ -1009,6 +1009,7 @@ int ocelot_stats_init(struct ocelot *ocelot)
 	ret = ocelot_prepare_stats_regions(ocelot);
 	if (ret) {
 		destroy_workqueue(ocelot->stats_queue);
+		ocelot->stats_queue = NULL;
 		return ret;
 	}
 
@@ -1021,6 +1022,10 @@ int ocelot_stats_init(struct ocelot *ocelot)
 
 void ocelot_stats_deinit(struct ocelot *ocelot)
 {
+	if (!ocelot->stats_queue)
+		return;
+
 	disable_delayed_work_sync(&ocelot->stats_work);
 	destroy_workqueue(ocelot->stats_queue);
+	ocelot->stats_queue = NULL;
 }
