@@ -320,6 +320,8 @@ struct sparx5_port {
 	struct device_node *of_node;
 	struct phy *serdes;
 	struct sparx5_port_config conf;
+	struct mutex wm_lock; /* Protects the QSYS watermarks and wm_pause */
+	u8 wm_pause;
 	struct phylink_config phylink_config;
 	struct phylink *phylink;
 	struct phylink_pcs phylink_pcs;
@@ -928,6 +930,7 @@ int sparx5_get_internal_port(struct sparx5 *sparx5, int port);
 int sparx5_port_get_10g_qxgmii_idx(struct sparx5 *sparx5,
 				   struct sparx5_port *port,
 				   size_t idx);
+void sparx5_port_mtu_wm_set(struct sparx5 *sparx5, struct sparx5_port *port);
 
 /* sparx5_sdlb.c */
 #define SPX5_SDLB_PUP_TOKEN_DISABLE 0x1FFF

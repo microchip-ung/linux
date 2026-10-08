@@ -126,5 +126,7 @@ int sparx5_mtu_change(struct net_device *dev, int new_mtu)
 	/* Let the stack know */
 	WRITE_ONCE(dev->mtu, new_mtu);
 
+	sparx5_port_mtu_wm_set(sparx5, port);
+
 	return 0;
 }
