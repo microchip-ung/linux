@@ -319,6 +319,13 @@ enum sparx5_tas_link_speed {
 /* HSCH_TAS_QMAXSDU_CFG.QMAXSDU_VAL, the guard band, counts 64 byte units */
 #define TAS_QMAXSDU_UNIT	64
 
+/* sparx5 only: a frame selected just before the guard band still waits
+ * behind earlier frames in the port's transmit buffer. Measured as up to
+ * about 950 bytes at 1G and 770 bytes at 10G, so add 1 KB (16 units) to
+ * the guard band. lan969x compensates in hardware.
+ */
+#define TAS_SPARX5_TX_LEAD	(1024 / TAS_QMAXSDU_UNIT)
+
 /* HSCH_TAS_GCL_CTRL_CFG.OP_TYPE (lan969x only).
  *
  * SetGateStates: queue states are updated according to GATE_STATE.
@@ -358,8 +365,8 @@ enum sparx5_tas_op_type {
  * hold profile of its own instead, see sparx5_tas_prof_get().
  *
  * Without frame preemption all queues are guard banded for a frame of the
- * port MTU, see sparx5_tas_gb(). With frame preemption, see
- * sparx5_tas_fp_update().
+ * port MTU, plus the transmit lead on sparx5, see sparx5_tas_gb(). With frame
+ * preemption, see sparx5_tas_fp_update().
  *
  * These are the possible combinations of states for the two TAS list in a
  * running system (the temporary states ADVANCING and TERMINATING are not
@@ -904,11 +911,17 @@ static u32 sparx5_tas_frame_size(struct sparx5_port *port, int tc)
 }
 
 /* Guard band of a traffic class, in units of 64 bytes. Rounded up, so the
- * frame fits.
+ * frame fits, plus the sparx5 transmit lead.
  */
 static u32 sparx5_tas_gb(struct sparx5_port *port, int tc)
 {
-	return DIV_ROUND_UP(sparx5_tas_frame_size(port, tc), TAS_QMAXSDU_UNIT);
+	u32 gb = DIV_ROUND_UP(sparx5_tas_frame_size(port, tc),
+			      TAS_QMAXSDU_UNIT);
+
+	if (is_sparx5(port->sparx5))
+		gb += TAS_SPARX5_TX_LEAD;
+
+	return min_t(u32, gb, HSCH_TAS_QMAXSDU_CFG_QMAXSDU_VAL_GET(U32_MAX));
 }
 
 /* Program a list profile: port and speed from the per port profile, the
