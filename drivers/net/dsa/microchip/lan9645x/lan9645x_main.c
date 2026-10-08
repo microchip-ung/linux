@@ -128,6 +128,7 @@ static void lan9645x_teardown(struct dsa_switch *ds)
 		lan9645x_tc_flower_templates_free(lan9645x->ports[port]);
 
 	debugfs_remove_recursive(lan9645x->debugfs_root);
+	lan9645x_devlink_sb_unregister(lan9645x);
 	lan9645x_afi_deinit(lan9645x);
 	lan9645x_mrp_uninit(lan9645x);
 	lan9645x_netlink_fp_uninit();
@@ -705,11 +706,8 @@ static int lan9645x_setup(struct dsa_switch *ds)
 		       lan9645x, ANA_CPU_FWD_BPDU_CFG(p));
 	}
 
-	/* Set source buffer size for each priority and each port to 1700 bytes */
-	for (int i = 0; i <= QSYS_Q_RSRV; ++i) {
-		lan_wr(1700 / 64, lan9645x, QSYS_RES_CFG(i));
-		lan_wr(1700 / 64, lan9645x, QSYS_RES_CFG(512 + i));
-	}
+	/* The queue system watermark defaults */
+	lan9645x_watermark_init(lan9645x);
 
 	/* The CPU will only use its reserved buffer in the shared queue system
 	 * and none of the shared buffer space, therefore we disable resource
@@ -833,6 +831,12 @@ static int lan9645x_setup(struct dsa_switch *ds)
 	err = lan9645x_netlink_fp_init(lan9645x);
 	if (err) {
 		dev_err(dev, "Failed to init Frame Preemption netlink api. err=%d", err);
+		return err;
+	}
+
+	err = lan9645x_devlink_sb_register(lan9645x);
+	if (err) {
+		dev_err(dev, "Failed to register devlink shared buffers. err=%d\n", err);
 		return err;
 	}
 
@@ -2622,6 +2626,17 @@ static const struct dsa_switch_ops lan9645x_switch_ops = {
 	.port_mrp_add_in_ring_role	= lan9645x_port_mrp_add_in_ring_role,
 	.port_mrp_del_in_ring_role	= lan9645x_port_mrp_del_in_ring_role,
 
+	/* Shared queue system watermarks */
+	.devlink_sb_pool_get		= lan9645x_sb_pool_get,
+	.devlink_sb_pool_set		= lan9645x_sb_pool_set,
+	.devlink_sb_port_pool_get	= lan9645x_sb_port_pool_get,
+	.devlink_sb_port_pool_set	= lan9645x_sb_port_pool_set,
+	.devlink_sb_tc_pool_bind_get	= lan9645x_sb_tc_pool_bind_get,
+	.devlink_sb_tc_pool_bind_set	= lan9645x_sb_tc_pool_bind_set,
+	.devlink_sb_occ_snapshot	= lan9645x_sb_occ_snapshot,
+	.devlink_sb_occ_max_clear	= lan9645x_sb_occ_max_clear,
+	.devlink_sb_occ_port_pool_get	= lan9645x_sb_occ_port_pool_get,
+	.devlink_sb_occ_tc_port_bind_get = lan9645x_sb_occ_tc_port_bind_get,
 };
 
 static int lan9645x_request_target_regmaps(struct lan9645x *lan9645x)
