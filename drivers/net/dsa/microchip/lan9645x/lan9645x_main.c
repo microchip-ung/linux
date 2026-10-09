@@ -56,14 +56,6 @@ static const char *lan9645x_resource_names[NUM_TARGETS] = {
 	[TARGET_WDT]          = "wdt",
 };
 
-struct lan9645x_host_flood_work {
-	struct work_struct work;
-	struct lan9645x *lan9645x;
-	int port;
-	bool uc;
-	bool mc;
-};
-
 static struct regmap *lan9645x_request_regmap(struct lan9645x *lan9645x,
 					      enum lan9645x_target target)
 {
@@ -125,6 +117,7 @@ static void lan9645x_teardown(struct dsa_switch *ds)
 	struct lan9645x *lan9645x = ds->priv;
 
 	lan9645x_stats_deinit(lan9645x);
+	cancel_work_sync(&lan9645x->host_flood_work);
 
 	for (int port = 0; port < lan9645x->num_phys_ports; port++)
 		lan9645x_tc_flower_templates_free(lan9645x->ports[port]);
@@ -1178,22 +1171,6 @@ void lan9645x_update_fwd_mask(struct lan9645x *lan9645x, bool joining)
 		lan9645x_cut_through_fwd(lan9645x);
 }
 
-static void __lan9645x_port_mark_host_flood(struct lan9645x *lan9645x, int port,
-					    bool uc, bool mc)
-{
-	lockdep_assert_held(&lan9645x->fwd_domain_lock);
-
-	if (uc)
-		lan9645x->host_flood_uc_mask |= BIT(port);
-	else
-		lan9645x->host_flood_uc_mask &= ~BIT(port);
-
-	if (mc)
-		lan9645x->host_flood_mc_mask |= BIT(port);
-	else
-		lan9645x->host_flood_mc_mask &= ~BIT(port);
-}
-
 static void __lan9645x_port_set_host_flood(struct lan9645x *lan9645x)
 {
 	struct lan9645x_port *p;
@@ -1230,14 +1207,14 @@ static void __lan9645x_port_set_host_flood(struct lan9645x *lan9645x)
 
 static void lan9645x_host_flood_work_fn(struct work_struct *work)
 {
-	struct lan9645x_host_flood_work *w =
-		container_of(work, struct lan9645x_host_flood_work, work);
+	struct lan9645x *lan9645x =
+		container_of(work, struct lan9645x, host_flood_work);
 
-	mutex_lock(&w->lan9645x->fwd_domain_lock);
-	__lan9645x_port_mark_host_flood(w->lan9645x, w->port, w->uc, w->mc);
-	__lan9645x_port_set_host_flood(w->lan9645x);
-	mutex_unlock(&w->lan9645x->fwd_domain_lock);
-	kfree(w);
+	mutex_lock(&lan9645x->fwd_domain_lock);
+	lan9645x->host_flood_uc_mask = READ_ONCE(lan9645x->host_flood_uc_req);
+	lan9645x->host_flood_mc_mask = READ_ONCE(lan9645x->host_flood_mc_req);
+	__lan9645x_port_set_host_flood(lan9645x);
+	mutex_unlock(&lan9645x->fwd_domain_lock);
 }
 
 /* Called in atomic context */
@@ -1245,18 +1222,10 @@ static void lan9645x_port_set_host_flood(struct dsa_switch *ds, int port,
 					 bool uc, bool mc)
 {
 	struct lan9645x *lan9645x = ds->priv;
-	struct lan9645x_host_flood_work *w;
 
-	w = kzalloc(sizeof(*w), GFP_ATOMIC);
-	if (!w)
-		return;
-
-	INIT_WORK(&w->work, lan9645x_host_flood_work_fn);
-	w->lan9645x = lan9645x;
-	w->port = port;
-	w->uc = uc;
-	w->mc = mc;
-	schedule_work(&w->work);
+	assign_bit(port, &lan9645x->host_flood_uc_req, uc);
+	assign_bit(port, &lan9645x->host_flood_mc_req, mc);
+	schedule_work(&lan9645x->host_flood_work);
 }
 
 static int lan9645x_port_bridge_join(struct dsa_switch *ds, int port,
@@ -2708,6 +2677,7 @@ static int lan9645x_probe(struct platform_device *pdev)
 	lan9645x->ds = ds;
 	lan9645x->tag_proto = DSA_TAG_PROTO_LAN9645X;
 	lan9645x->shared_queue_sz = LAN9645X_BUFFER_MEMORY;
+	INIT_WORK(&lan9645x->host_flood_work, lan9645x_host_flood_work_fn);
 
 	lan9645x_set_feat_dis(lan9645x);
 

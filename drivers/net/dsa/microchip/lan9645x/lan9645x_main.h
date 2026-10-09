@@ -546,6 +546,9 @@ struct lan9645x {
 
 	u32 host_flood_uc_mask;
 	u32 host_flood_mc_mask;
+	unsigned long host_flood_uc_req;
+	unsigned long host_flood_mc_req;
+	struct work_struct host_flood_work;
 
 	int shared_queue_sz;
 
