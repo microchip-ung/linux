@@ -127,7 +127,8 @@ static int lan966x_fdma_rx_alloc_page_pool(struct lan966x_rx *rx)
 		.dma_dir = DMA_FROM_DEVICE,
 		.offset = XDP_PACKET_HEADROOM,
 		.max_len = rx->max_mtu -
-			   SKB_DATA_ALIGN(sizeof(struct skb_shared_info)),
+			   SKB_DATA_ALIGN(sizeof(struct skb_shared_info)) -
+			   XDP_PACKET_HEADROOM,
 	};
 
 	if (lan966x_xdp_present(lan966x))

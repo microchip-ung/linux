@@ -240,7 +240,7 @@ struct lan966x_rx {
 	u8 page_order;
 
 	/* Represents the max size frame that it can receive to the CPU. This
-	 * includes the IFH + VLAN tags + frame + skb_shared_info
+	 * includes the XDP headroom + IFH + VLAN tags + frame + skb_shared_info
 	 */
 	u32 max_mtu;
 
