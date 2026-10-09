@@ -379,6 +379,19 @@ int lan9645x_fp_init(struct lan9645x *lan9645x)
 	return 0;
 }
 
+void lan9645x_fp_deinit(struct lan9645x *lan9645x)
+{
+	struct lan9645x_port *p;
+	int port;
+
+	cancel_delayed_work_sync(&lan9645x->fp_work);
+	destroy_workqueue(lan9645x->queue);
+	lan9645x->queue = NULL;
+
+	lan9645x_for_each_port(lan9645x, port, p)
+		mutex_destroy(&p->fp_lock);
+}
+
 int lan9645x_fp_ethtool_set_mm(struct lan9645x *lan9645x, int port,
 			       struct ethtool_mm_cfg *cfg,
 			       struct netlink_ext_ack *extack)

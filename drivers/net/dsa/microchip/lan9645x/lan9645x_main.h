@@ -1479,6 +1479,7 @@ int lan9645x_fp_set(struct lan9645x_port *p,
 int lan9645x_fp_get(struct lan9645x_port *p,
 		    struct lan9645x_fp_port_conf *c);
 int lan9645x_fp_init(struct lan9645x *lan9645x);
+void lan9645x_fp_deinit(struct lan9645x *lan9645x);
 void lan9645x_fp_link_change(struct lan9645x_port *p, bool link);
 void lan9645x_fp_change_preemptable_tcs(struct lan9645x_port *p,
 					unsigned long preemptible_tcs);

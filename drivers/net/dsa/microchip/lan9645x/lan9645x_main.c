@@ -136,6 +136,7 @@ static void lan9645x_teardown(struct dsa_switch *ds)
 	lan9645x_netlink_fp_uninit();
 	lan9645x_netlink_frer_uninit();
 	lan9645x_netlink_qos_uninit();
+	lan9645x_fp_deinit(lan9645x);
 	lan9645x_taprio_deinit(lan9645x);
 	lan9645x_npi_port_deinit(lan9645x, lan9645x->npi);
 	lan9645x_mac_deinit(lan9645x);
@@ -591,7 +592,9 @@ static int lan9645x_setup(struct dsa_switch *ds)
 
 	/* ESDX index 0 is not useful and counts as no-esdx, similar to ISDX */
 	set_bit(0, lan9645x->esdx_mask);
-	lan9645x_fp_init(lan9645x);
+	err = lan9645x_fp_init(lan9645x);
+	if (err)
+		return dev_err_probe(dev, err, "FP init error");
 
 	err = lan9645x_bum_init(lan9645x);
 	if (err)
