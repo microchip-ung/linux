@@ -99,6 +99,7 @@
 #define FDMA_RX_DCB_MAX_DBS		1
 #define FDMA_TX_DCB_MAX_DBS		3
 #define LAN966X_FDMA_TX_TIMER_US	1000
+#define FDMA_TX_HEAD_SZ			256
 
 #define FDMA_XTR_CHANNEL		6
 #define FDMA_INJ_CHANNEL		0
@@ -267,6 +268,7 @@ struct lan966x_tx_dcb_buf {
 	u32 ptp : 1;
 	u32 use_skb : 1;
 	u32 xdp_ndo : 1;
+	u32 head_mapped : 1;
 };
 
 struct lan966x_tx {
@@ -283,6 +285,12 @@ struct lan966x_tx {
 	int next_to_clean;
 
 	dma_addr_t fcs_pad_dma;
+
+	/* Coherent buffer of FDMA_TX_HEAD_SZ bytes per TX DCB, linear parts
+	 * of up to that length are copied into it instead of being mapped.
+	 */
+	void *head;
+	dma_addr_t head_dma;
 
 	struct hrtimer timer;
 	bool last_intr;

@@ -243,6 +243,13 @@ static int lan966x_fdma_tx_alloc(struct lan966x_tx *tx)
 	if (!fcs_pad)
 		return -ENOMEM;
 
+	tx->head = dmam_alloc_coherent(lan966x->dev,
+				       fdma->n_dcbs * FDMA_TX_HEAD_SZ,
+				       &tx->head_dma,
+				       GFP_KERNEL);
+	if (!tx->head)
+		return -ENOMEM;
+
 	tx->dcbs_buf = kcalloc(fdma->n_dcbs, sizeof(struct lan966x_tx_dcb_buf),
 			       GFP_KERNEL);
 	if (!tx->dcbs_buf)
@@ -407,10 +414,11 @@ static int lan966x_fdma_tx_clear_buf(struct lan966x *lan966x, int weight,
 
 		dcb_buf->used = false;
 		if (dcb_buf->use_skb) {
-			dma_unmap_single(lan966x->dev,
-					 dcb_buf->dma_addr,
-					 dcb_buf->map_len,
-					 DMA_TO_DEVICE);
+			if (dcb_buf->head_mapped)
+				dma_unmap_single(lan966x->dev,
+						 dcb_buf->dma_addr,
+						 dcb_buf->map_len,
+						 DMA_TO_DEVICE);
 
 			if (dcb_buf->frag_len)
 				dma_unmap_page(lan966x->dev,
@@ -832,9 +840,11 @@ int lan966x_fdma_xmit(struct sk_buff *skb, __be32 *ifh, struct net_device *dev,
 	int needed_tailroom;
 	dma_addr_t dma_addr;
 	u32 frag_len = 0;
+	bool head_mapped;
 	int next_to_use;
 	int n_dbs = 1;
 	u32 head_len;
+	u32 head_off;
 	u64 intr = 0;
 	int err;
 
@@ -882,14 +892,21 @@ int lan966x_fdma_xmit(struct sk_buff *skb, __be32 *ifh, struct net_device *dev,
 		skb_put(skb, ETH_FCS_LEN);
 
 	head_len = skb_headlen(skb);
-	dma_addr = dma_map_single(lan966x->dev,
-				  skb->data,
-				  head_len,
-				  DMA_TO_DEVICE);
-	if (dma_mapping_error(lan966x->dev, dma_addr)) {
-		dev->stats.tx_dropped++;
-		err = NETDEV_TX_OK;
-		goto release;
+	head_mapped = head_len > FDMA_TX_HEAD_SZ;
+	if (head_mapped) {
+		dma_addr = dma_map_single(lan966x->dev,
+					  skb->data,
+					  head_len,
+					  DMA_TO_DEVICE);
+		if (dma_mapping_error(lan966x->dev, dma_addr)) {
+			dev->stats.tx_dropped++;
+			err = NETDEV_TX_OK;
+			goto release;
+		}
+	} else {
+		head_off = next_to_use * FDMA_TX_HEAD_SZ;
+		memcpy(tx->head + head_off, skb->data, head_len);
+		dma_addr = tx->head_dma + head_off;
 	}
 
 	if (skb_is_nonlinear(skb)) {
@@ -902,10 +919,11 @@ int lan966x_fdma_xmit(struct sk_buff *skb, __be32 *ifh, struct net_device *dev,
 						 frag_len,
 						 DMA_TO_DEVICE);
 		if (dma_mapping_error(lan966x->dev, frag_dma_addr)) {
-			dma_unmap_single(lan966x->dev,
-					 dma_addr,
-					 head_len,
-					 DMA_TO_DEVICE);
+			if (head_mapped)
+				dma_unmap_single(lan966x->dev,
+						 dma_addr,
+						 head_len,
+						 DMA_TO_DEVICE);
 			dev->stats.tx_dropped++;
 			err = NETDEV_TX_OK;
 			goto release;
@@ -920,6 +938,7 @@ int lan966x_fdma_xmit(struct sk_buff *skb, __be32 *ifh, struct net_device *dev,
 	next_dcb_buf->len = skb->len + (frag_len ? ETH_FCS_LEN : 0);
 	next_dcb_buf->dma_addr = dma_addr;
 	next_dcb_buf->map_len = head_len;
+	next_dcb_buf->head_mapped = head_mapped;
 	next_dcb_buf->frag_dma_addr = frag_dma_addr;
 	next_dcb_buf->frag_len = frag_len;
 	next_dcb_buf->used = true;
