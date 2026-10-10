@@ -497,7 +497,7 @@ static int lan966x_fdma_rx_check_frame(struct lan966x_rx *rx, u32 *offset,
 
 static struct sk_buff *lan966x_fdma_rx_get_frame(struct lan966x_rx *rx,
 						 u64 src_port, u64 timestamp,
-						 u32 offset, u32 len)
+						 u32 offset, u32 len, u32 sync_len)
 {
 	struct lan966x *lan966x = rx->lan966x;
 	struct fdma *fdma = rx->fdma;
@@ -506,14 +506,24 @@ static struct sk_buff *lan966x_fdma_rx_get_frame(struct lan966x_rx *rx,
 
 	page = rx->page[fdma->dcb_index][fdma->db_index];
 
-	skb = build_skb(page_address(page), fdma->db_size);
-	if (unlikely(!skb))
-		goto free_page;
+	if (len <= FDMA_RX_COPYBREAK &&
+	    page_pool_get_dma_dir(rx->page_pool) == DMA_FROM_DEVICE) {
+		skb = napi_alloc_skb(&lan966x->napi, len);
+		if (unlikely(!skb))
+			goto free_page;
 
-	skb_mark_for_recycle(skb);
+		skb_put_data(skb, page_address(page) + offset, len);
+		page_pool_put_page(rx->page_pool, page, sync_len, true);
+	} else {
+		skb = build_skb(page_address(page), fdma->db_size);
+		if (unlikely(!skb))
+			goto free_page;
 
-	skb_reserve(skb, offset);
-	skb_put(skb, len);
+		skb_mark_for_recycle(skb);
+
+		skb_reserve(skb, offset);
+		skb_put(skb, len);
+	}
 
 	skb->dev = lan966x->ports[src_port]->dev;
 
@@ -551,9 +561,9 @@ int lan966x_fdma_napi_poll(struct napi_struct *napi, int weight)
 	struct lan966x_rx *rx = &lan966x->rx;
 	int dcb_reload, old_dcb, counter = 0;
 	struct fdma *fdma = rx->fdma;
+	u32 offset, len, sync_len;
 	bool redirect = false;
 	struct sk_buff *skb;
-	u32 offset, len;
 	u64 timestamp;
 	u64 src_port;
 	u64 status;
@@ -567,6 +577,7 @@ int lan966x_fdma_napi_poll(struct napi_struct *napi, int weight)
 			break;
 
 		len = FDMA_DCB_STATUS_BLOCKL(status);
+		sync_len = len;
 		counter++;
 
 		switch (lan966x_fdma_rx_check_frame(rx, &offset, &len,
@@ -590,7 +601,7 @@ int lan966x_fdma_napi_poll(struct napi_struct *napi, int weight)
 		}
 
 		skb = lan966x_fdma_rx_get_frame(rx, src_port, timestamp,
-						offset, len);
+						offset, len, sync_len);
 		fdma_dcb_advance(fdma);
 		if (!skb)
 			goto allocate_new;
