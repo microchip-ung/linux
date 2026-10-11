@@ -515,7 +515,7 @@ static struct sk_buff *lan966x_fdma_rx_get_frame(struct lan966x_rx *rx,
 		skb_put_data(skb, page_address(page) + offset, len);
 		page_pool_put_page(rx->page_pool, page, sync_len, true);
 	} else {
-		skb = build_skb(page_address(page), fdma->db_size);
+		skb = napi_build_skb(page_address(page), fdma->db_size);
 		if (unlikely(!skb))
 			goto free_page;
 
