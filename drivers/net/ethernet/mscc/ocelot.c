@@ -3006,11 +3006,16 @@ err_reset_tc:
 }
 EXPORT_SYMBOL_GPL(ocelot_port_mqprio);
 
-void ocelot_init_port(struct ocelot *ocelot, int port)
+int ocelot_init_port(struct ocelot *ocelot, int port)
 {
 	struct ocelot_port *ocelot_port = ocelot->ports[port];
+	int err;
 
 	skb_queue_head_init(&ocelot_port->tx_skbs);
+
+	err = ocelot_stats_init_ts(ocelot, port);
+	if (err)
+		return err;
 
 	/* Basic L2 initialization */
 
@@ -3068,6 +3073,8 @@ void ocelot_init_port(struct ocelot *ocelot, int port)
 
 	/* Enable vcap lookups */
 	ocelot_vcap_enable(ocelot, port);
+
+	return 0;
 }
 EXPORT_SYMBOL(ocelot_init_port);
 
