@@ -298,11 +298,6 @@ void lan9645x_phylink_mac_link_up(struct lan9645x *lan9645x, int port,
 	       DEV_MAC_ENA_CFG_TX_ENA_SET(1),
 	       lan9645x, DEV_MAC_ENA_CFG(p->chip_port));
 
-	/* port _must_ be taken out of reset before MAC. */
-	lan_rmw(DEV_CLOCK_CFG_PORT_RST_SET(0),
-		DEV_CLOCK_CFG_PORT_RST,
-		lan9645x, DEV_CLOCK_CFG(p->chip_port));
-
 	/* Take out the clock from reset. Note this write will set all these
 	 * fields to zero:
 	 *
@@ -313,7 +308,7 @@ void lan9645x_phylink_mac_link_up(struct lan9645x *lan9645x, int port,
 	 * DEV_CLOCK_CFG[*].PORT_RST
 	 * DEV_CLOCK_CFG[*].PHY_RST
 	 *
-	 * Note link_down will assert PORT_RST, MAC_RX_RST and MAC_TX_RST, so
+	 * Note link_down will assert MAC_RX_RST and MAC_TX_RST, so
 	 * we are effectively taking the mac tx/rx clocks out of reset.
 	 *
 	 * This linkspeed field has a slightly different encoding from others:
@@ -361,40 +356,17 @@ void lan9645x_phylink_mac_link_up(struct lan9645x *lan9645x, int port,
 void lan9645x_phylink_port_down(struct lan9645x *lan9645x, int port)
 {
 	struct lan9645x_port *p = lan9645x->ports[port];
-	u32 val, delay = 0;
 
 	dev_dbg(lan9645x->dev, "port=%d\n", port);
 
-	/* 0.5: Disable any AFI */
+	/* Disable any AFI */
 	lan_rmw(AFI_PORT_CFG_FC_SKIP_TTI_INJ_SET(1) |
 		AFI_PORT_CFG_FRM_OUT_MAX_SET(0),
 		AFI_PORT_CFG_FC_SKIP_TTI_INJ |
 		AFI_PORT_CFG_FRM_OUT_MAX,
 		lan9645x, AFI_PORT_CFG(p->chip_port));
 
-	/* wait for reg afi_port_frm_out to become 0 for the port */
-	while (true) {
-		val = lan_rd(lan9645x, AFI_PORT_FRM_OUT(p->chip_port));
-		if (!AFI_PORT_FRM_OUT_FRM_OUT_CNT_GET(val))
-			break;
-
-		usleep_range(USEC_PER_MSEC, 2 * USEC_PER_MSEC);
-		delay++;
-		if (delay == 2000) {
-			dev_err(lan9645x->dev, "AFI timeout chip port %u",
-				p->chip_port);
-			break;
-		}
-	}
-
-	delay = 0;
-
-	/* 2: Disable MAC frame reception */
-	lan_rmw(DEV_MAC_ENA_CFG_RX_ENA_SET(0),
-		DEV_MAC_ENA_CFG_RX_ENA,
-		lan9645x, DEV_MAC_ENA_CFG(p->chip_port));
-
-	/* 1: Reset the PCS Rx clock domain  */
+	/* Reset the PCS Rx clock domain  */
 	lan_rmw(DEV_CLOCK_CFG_PCS_RX_RST_SET(1),
 		DEV_CLOCK_CFG_PCS_RX_RST,
 		lan9645x, DEV_CLOCK_CFG(p->chip_port));
@@ -416,87 +388,27 @@ void lan9645x_phylink_port_down(struct lan9645x *lan9645x, int port)
 	lan9645x_cut_through_fwd(lan9645x);
 	mutex_unlock(&lan9645x->fwd_domain_lock);
 
-	/* 3: Disable traffic being sent to or from switch port */
+	/* Disable traffic being sent to or from switch port */
 	lan_rmw(QSYS_SW_PORT_MODE_PORT_ENA_SET(0),
 		QSYS_SW_PORT_MODE_PORT_ENA,
 		lan9645x, QSYS_SW_PORT_MODE(p->chip_port));
 
-	/* 4: Disable dequeuing from the egress queues  */
-	lan_rmw(QSYS_PORT_MODE_DEQUEUE_DIS_SET(1),
-		QSYS_PORT_MODE_DEQUEUE_DIS,
-		lan9645x, QSYS_PORT_MODE(p->chip_port));
-
-	/* 5: Disable Flowcontrol */
-	lan_rmw(SYS_PAUSE_CFG_PAUSE_ENA_SET(0),
-		SYS_PAUSE_CFG_PAUSE_ENA,
-		lan9645x, SYS_PAUSE_CFG(p->chip_port));
-
-	/* 5.1: Disable PFC */
+	/* Disable PFC */
 	lan_rmw(QSYS_SW_PORT_MODE_TX_PFC_ENA_SET(0),
 		QSYS_SW_PORT_MODE_TX_PFC_ENA,
 		lan9645x, QSYS_SW_PORT_MODE(p->chip_port));
 
-	/* 6: Wait a worst case time 8ms (10K jumbo/10Mbit) */
-	usleep_range(8 * USEC_PER_MSEC, 9 * USEC_PER_MSEC);
-
-	/* 7: Disable HDX backpressure. */
-	lan_rmw(SYS_FRONT_PORT_MODE_HDX_MODE_SET(0),
-		SYS_FRONT_PORT_MODE_HDX_MODE,
-		lan9645x, SYS_FRONT_PORT_MODE(p->chip_port));
-
-	/* 7.1: Release any MAC HOLD before flushing */
 	lan_rmw(SYS_FPORT_STATE_MAC_HOLD_SET(0),
 		SYS_FPORT_STATE_MAC_HOLD,
 		lan9645x, SYS_FPORT_STATE(p->chip_port));
 
-	/* 8: Flush the queues accociated with the port */
-	lan_rmw(QSYS_SW_PORT_MODE_AGING_MODE_SET(3),
-		QSYS_SW_PORT_MODE_AGING_MODE,
-		lan9645x, QSYS_SW_PORT_MODE(p->chip_port));
-
-	/* 9: Enable dequeuing from the egress queues */
-	lan_rmw(QSYS_PORT_MODE_DEQUEUE_DIS_SET(0),
-		QSYS_PORT_MODE_DEQUEUE_DIS,
-		lan9645x, QSYS_PORT_MODE(p->chip_port));
-
-	/* 10: Wait until flushing is complete */
-	while (true) {
-		val = lan_rd(lan9645x, QSYS_SW_STATUS(p->chip_port));
-		if (!QSYS_SW_STATUS_EQ_AVAIL_GET(val))
-			break;
-
-		usleep_range(USEC_PER_MSEC, 2 * USEC_PER_MSEC);
-		delay++;
-		if (delay >= 2000) {
-			dev_err(lan9645x->dev, "Flush timeout chip port %u", port);
-			break;
-		}
-	}
-
-	/* 11: Disable MAC tx */
-	lan_rmw(DEV_MAC_ENA_CFG_TX_ENA_SET(0),
-		DEV_MAC_ENA_CFG_TX_ENA,
-		lan9645x, DEV_MAC_ENA_CFG(p->chip_port));
-
-	/* 12: Reset the Port and MAC clock domains */
-	lan_rmw(DEV_CLOCK_CFG_PORT_RST_SET(1),
-		DEV_CLOCK_CFG_PORT_RST,
-		lan9645x, DEV_CLOCK_CFG(p->chip_port));
-
-	usleep_range(USEC_PER_MSEC, 2 * USEC_PER_MSEC);
-
 	lan_rmw(DEV_CLOCK_CFG_MAC_TX_RST_SET(1) |
 		DEV_CLOCK_CFG_MAC_RX_RST_SET(1) |
-		DEV_CLOCK_CFG_PORT_RST_SET(1),
+		DEV_CLOCK_CFG_PORT_RST_SET(0),
 		DEV_CLOCK_CFG_MAC_TX_RST |
 		DEV_CLOCK_CFG_MAC_RX_RST |
 		DEV_CLOCK_CFG_PORT_RST,
 		lan9645x, DEV_CLOCK_CFG(p->chip_port));
-
-	/* 13: Clear flushing */
-	lan_rmw(QSYS_SW_PORT_MODE_AGING_MODE_SET(1),
-		QSYS_SW_PORT_MODE_AGING_MODE,
-		lan9645x, QSYS_SW_PORT_MODE(p->chip_port));
 }
 
 void lan9645x_phylink_mac_link_down(struct lan9645x *lan9645x, int port,
@@ -516,7 +428,7 @@ void lan9645x_phylink_mac_link_down(struct lan9645x *lan9645x, int port,
 
 	lan9645x_phylink_port_down(lan9645x, port);
 
-	/* 14: Take PCS out of reset */
+	/* Take PCS out of reset */
 	lan_rmw(DEV_CLOCK_CFG_PCS_RX_RST_SET(0) |
 		DEV_CLOCK_CFG_PCS_TX_RST_SET(0),
 		DEV_CLOCK_CFG_PCS_RX_RST |

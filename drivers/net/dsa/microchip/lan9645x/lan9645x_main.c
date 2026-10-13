@@ -241,6 +241,10 @@ static int lan9645x_port_init(struct lan9645x *lan9645x, int port)
 
 	lan9645x_phylink_port_down(lan9645x, port);
 
+	lan_rmw(QSYS_SW_PORT_MODE_AGING_MODE_SET(1),
+		QSYS_SW_PORT_MODE_AGING_MODE,
+		lan9645x, QSYS_SW_PORT_MODE(p->chip_port));
+
 	if (phy_interface_num_ports(p->phy_mode) == 4)
 		lan_rmw(DEV_CLOCK_CFG_PCS_RX_RST_SET(0) |
 			DEV_CLOCK_CFG_PCS_TX_RST_SET(0),
