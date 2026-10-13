@@ -1574,6 +1574,8 @@ static int felix_init_structs(struct felix *felix, int num_phys_ports)
 			return PTR_ERR(target);
 		}
 
+		skb_queue_head_init(&ocelot_port->tx_skbs);
+
 		ocelot_port->phy_mode = port_phy_modes[port];
 		ocelot_port->ocelot = ocelot;
 		ocelot_port->target = target;
@@ -1704,7 +1706,9 @@ static int felix_setup(struct dsa_switch *ds)
 	}
 
 	dsa_switch_for_each_available_port(dp, ds) {
-		ocelot_init_port(ocelot, dp->index);
+		err = ocelot_init_port(ocelot, dp->index);
+		if (err)
+			goto out_deinit_ports;
 
 		if (felix->info->configure_serdes)
 			felix->info->configure_serdes(ocelot, dp->index,

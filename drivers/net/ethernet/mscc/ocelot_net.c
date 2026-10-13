@@ -1873,7 +1873,9 @@ int ocelot_probe_port(struct ocelot *ocelot, int port, struct regmap *target,
 	ocelot_mact_learn(ocelot, PGID_CPU, dev->dev_addr,
 			  OCELOT_STANDALONE_PVID, ENTRYTYPE_LOCKED);
 
-	ocelot_init_port(ocelot, port);
+	err = ocelot_init_port(ocelot, port);
+	if (err)
+		goto out;
 
 	err = ocelot_port_phylink_create(ocelot, port, portnp);
 	if (err)

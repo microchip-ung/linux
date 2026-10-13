@@ -969,6 +969,24 @@ static int ocelot_prepare_stats_regions(struct ocelot *ocelot)
 	return 0;
 }
 
+int ocelot_stats_init_ts(struct ocelot *ocelot, int port)
+{
+	struct ocelot_port *ocelot_port = ocelot->ports[port];
+
+	if (!ocelot->ptp)
+		return 0;
+
+	ocelot_port->ts_stats = devm_kzalloc(ocelot->dev,
+					     sizeof(*ocelot_port->ts_stats),
+					     GFP_KERNEL);
+	if (!ocelot_port->ts_stats)
+		return -ENOMEM;
+
+	u64_stats_init(&ocelot_port->ts_stats->syncp);
+
+	return 0;
+}
+
 int ocelot_stats_init(struct ocelot *ocelot)
 {
 	char queue_name[32];
@@ -979,23 +997,6 @@ int ocelot_stats_init(struct ocelot *ocelot)
 				     sizeof(u64), GFP_KERNEL);
 	if (!ocelot->stats)
 		return -ENOMEM;
-
-	if (ocelot->ptp) {
-		for (int port = 0; port < ocelot->num_phys_ports; port++) {
-			struct ocelot_port *ocelot_port = ocelot->ports[port];
-
-			if (!ocelot_port)
-				continue;
-
-			ocelot_port->ts_stats = devm_kzalloc(ocelot->dev,
-							     sizeof(*ocelot_port->ts_stats),
-							     GFP_KERNEL);
-			if (!ocelot_port->ts_stats)
-				return -ENOMEM;
-
-			u64_stats_init(&ocelot_port->ts_stats->syncp);
-		}
-	}
 
 	snprintf(queue_name, sizeof(queue_name), "%s-stats",
 		 dev_name(ocelot->dev));
@@ -1009,6 +1010,7 @@ int ocelot_stats_init(struct ocelot *ocelot)
 	ret = ocelot_prepare_stats_regions(ocelot);
 	if (ret) {
 		destroy_workqueue(ocelot->stats_queue);
+		ocelot->stats_queue = NULL;
 		return ret;
 	}
 
@@ -1021,6 +1023,10 @@ int ocelot_stats_init(struct ocelot *ocelot)
 
 void ocelot_stats_deinit(struct ocelot *ocelot)
 {
+	if (!ocelot->stats_queue)
+		return;
+
 	disable_delayed_work_sync(&ocelot->stats_work);
 	destroy_workqueue(ocelot->stats_queue);
+	ocelot->stats_queue = NULL;
 }
