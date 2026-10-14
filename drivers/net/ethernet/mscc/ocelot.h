@@ -112,6 +112,7 @@ void ocelot_mirror_put(struct ocelot *ocelot);
 
 int ocelot_stats_init(struct ocelot *ocelot);
 void ocelot_stats_deinit(struct ocelot *ocelot);
+int ocelot_stats_init_ts(struct ocelot *ocelot, int port);
 
 int ocelot_mm_init(struct ocelot *ocelot);
 void ocelot_port_change_fp(struct ocelot *ocelot, int port,

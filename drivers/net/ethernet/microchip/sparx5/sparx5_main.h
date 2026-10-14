@@ -85,6 +85,7 @@ enum sparx5_feature {
 	SPX5_FEATURE_PSFP = BIT(0),
 	SPX5_FEATURE_PTP  = BIT(1),
 	SPX5_FEATURE_REDBOX = BIT(2),
+	SPX5_FEATURE_FRER = BIT(3),
 };
 
 #ifdef CONFIG_SPARX5_SWITCH_APPL
@@ -319,6 +320,8 @@ struct sparx5_port {
 	struct device_node *of_node;
 	struct phy *serdes;
 	struct sparx5_port_config conf;
+	struct mutex wm_lock; /* Protects the QSYS watermarks and wm_pause */
+	u8 wm_pause;
 	struct phylink_config phylink_config;
 	struct phylink *phylink;
 	struct phylink_pcs phylink_pcs;
@@ -927,6 +930,7 @@ int sparx5_get_internal_port(struct sparx5 *sparx5, int port);
 int sparx5_port_get_10g_qxgmii_idx(struct sparx5 *sparx5,
 				   struct sparx5_port *port,
 				   size_t idx);
+void sparx5_port_mtu_wm_set(struct sparx5 *sparx5, struct sparx5_port *port);
 
 /* sparx5_sdlb.c */
 #define SPX5_SDLB_PUP_TOKEN_DISABLE 0x1FFF
@@ -1069,6 +1073,47 @@ u32 sparx5_psfp_sf_get_sg(struct sparx5 *sparx5, u32 sfid);
 void sparx5_isdx_conf_set(struct sparx5 *sparx5, u32 isdx, u32 sfid, u32 fmid);
 
 void sparx5_psfp_init(struct sparx5 *sparx5);
+
+/* sparx5_frer.c */
+int sparx5_frer_init(struct sparx5 *sparx5);
+int sparx5_frer_cs_cfg_get(struct sparx5 *sparx5, u16 cs_id,
+			   struct mchp_frer_stream_cfg *cfg);
+int sparx5_frer_cs_cfg_set(struct sparx5 *sparx5, u16 cs_id,
+			   const struct mchp_frer_stream_cfg *cfg);
+int sparx5_frer_ms_cfg_get(struct sparx5 *sparx5, u16 ms_id,
+			   struct mchp_frer_stream_cfg *cfg);
+int sparx5_frer_ms_cfg_set(struct sparx5 *sparx5, u16 ms_id,
+			   const struct mchp_frer_stream_cfg *cfg);
+int sparx5_frer_ms_alloc(struct sparx5 *sparx5, const unsigned long *port_mask,
+			 u16 *ms_id);
+int sparx5_frer_ms_free(struct sparx5 *sparx5, u16 ms_id);
+int sparx5_frer_ms_check(struct sparx5 *sparx5, u8 portno, u16 ms_id);
+int sparx5_frer_cs_cnt_get(struct sparx5 *sparx5, u16 cs_id,
+			   struct mchp_frer_cnt *cnt);
+int sparx5_frer_ms_cnt_get(struct sparx5 *sparx5, u16 ms_id,
+			   struct mchp_frer_cnt *cnt);
+void sparx5_frer_update_stats(struct sparx5 *sparx5);
+int sparx5_frer_cs_cnt_clear(struct sparx5 *sparx5, u16 cs_id);
+int sparx5_frer_ms_cnt_clear(struct sparx5 *sparx5, u16 ms_id);
+int sparx5_frer_iflow_cfg_get(struct sparx5 *sparx5, u16 id,
+			      struct mchp_iflow_cfg *cfg,
+			      unsigned long *ports);
+int sparx5_frer_iflow_cfg_set(struct sparx5 *sparx5, u16 id,
+			      const struct mchp_iflow_cfg *cfg,
+			      const unsigned long *ports);
+
+void sparx5_frer_release_all(struct sparx5 *sparx5);
+int sparx5_frer_isdx_alloc(struct sparx5 *sparx5, u16 *isdx);
+int sparx5_frer_isdx_free(struct sparx5 *sparx5, u16 isdx);
+int sparx5_frer_vlan_cfg_set(struct sparx5 *sparx5, u16 vid,
+			     const struct mchp_frer_vlan_cfg *cfg);
+int sparx5_frer_vlan_cfg_get(struct sparx5 *sparx5, u16 vid,
+			     struct mchp_frer_vlan_cfg *cfg);
+
+/* sparx5_netlink_frer.c */
+int sparx5_netlink_frer_init(struct sparx5 *sparx5);
+void sparx5_netlink_frer_uninit(struct sparx5 *sparx5);
+void sparx5_netlink_frer_update_stats(struct sparx5 *sparx5);
 
 /* Needed for qos_debugfs */
 extern struct sparx5_pool_entry sparx5_psfp_sf_pool[SPX5_PSFP_SF_CNT];
