@@ -509,7 +509,7 @@ int lan969x_fdma_xmit(struct sparx5 *sparx5, u32 *ifh, struct sk_buff *skb,
 
 	skb_push(skb, IFH_LEN * 4);
 	memcpy(skb->data, ifh, IFH_LEN * 4);
-	skb_put(skb, ETH_FCS_LEN);
+	skb_put_zero(skb, ETH_FCS_LEN);
 
 	db_buf = &tx->dbs[next_dcb];
 	db_buf->dma_addr = dma_map_single(sparx5->dev,
