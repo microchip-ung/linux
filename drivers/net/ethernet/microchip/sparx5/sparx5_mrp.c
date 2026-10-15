@@ -708,7 +708,9 @@ static int sparx5_mrp_port_hijack_test(struct mrp_port *mrp_port,
 	sparx5_set_port_ifh_pdu_type(sparx5, ifh, 10);
 	sparx5_set_port_ifh_pdu_w16_offset(sparx5, ifh, 7);
 
+	local_bh_disable();
 	sparx5_port_xmit_mrp(port, skb, ifh);
+	local_bh_enable();
 
 	return 0;
 }
