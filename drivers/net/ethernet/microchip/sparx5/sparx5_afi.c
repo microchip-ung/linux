@@ -135,31 +135,28 @@ static int sparx5_afi_frm_set_rm(struct sparx5 *sparx5, s32 frm_idx)
 	return 0;
 }
 
-static void sparx5_afi_frm_gone_get(struct sparx5 *sparx5,
-				    u8 *const frm_gone, s32 frm_idx)
+static u32 sparx5_afi_frm_part1_get(struct sparx5 *sparx5, s32 frm_idx)
 {
-	u32 frm_tbl_part1;
-
-	frm_tbl_part1 = spx5_rd(sparx5, AFI_FRM_ENTRY_PART1(frm_idx));
-	*frm_gone = FIELD_GET(SPARX5_AFI_FRM_TBL_PART1_GONE_MASK,
-			      frm_tbl_part1);
+	return spx5_rd(sparx5, AFI_FRM_ENTRY_PART1(frm_idx));
 }
 
-static bool sparx5_afi_frm_gone_wait(struct sparx5 *sparx5, u32 idx,
-				     u32 port_no, s32 frm_idx, bool is_dti)
+static int sparx5_afi_frm_gone_wait(struct sparx5 *sparx5, u32 idx,
+				    u32 port_no, s32 frm_idx, bool is_dti)
 {
-	u32 poll_cnt, poll_cnt_max;
-	u8 frm_gone = 0;
+	u32 val;
+	int err;
 
-	poll_cnt_max = (sparx5->afi_ctrl->consts->slow_inj_cnt * 4) / 50;
+	err = read_poll_timeout(sparx5_afi_frm_part1_get, val,
+				FIELD_GET(SPARX5_AFI_FRM_TBL_PART1_GONE_MASK, val),
+				SPARX5_WAIT_AFI_SLEEP_US,
+				SPARX5_WAIT_AFI_TIMEOUT_US, false,
+				sparx5, frm_idx);
+	if (err)
+		dev_warn(sparx5->dev,
+			 "%s %u port %u: frame %d not removed\n",
+			 is_dti ? "DTI" : "TTI", idx, port_no, frm_idx);
 
-	/* Poll for FRM_GONE == 1 for last frame */
-	/* Replace with a readx_poll_timeout */
-	poll_cnt = 0;
-	while (!frm_gone && poll_cnt++ < poll_cnt_max)
-		sparx5_afi_frm_gone_get(sparx5, &frm_gone, frm_idx);
-
-	return frm_gone != 0;
+	return err;
 }
 
 static void sparx5_afi_tti_pause_resume(struct sparx5 *sparx5,
