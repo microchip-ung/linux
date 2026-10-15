@@ -20,6 +20,34 @@
 
 #define SPARX5_MRP_RULE_ID_OFFSET	3072
 
+/* LOC base tick in system clock cycles */
+#define VOP_LOC_BASE_TICK_CNT		50
+
+#define VOP_LOC_INTERVAL_MULT		2
+
+#define VOP_MAX_MISS_CNT_MAX		15
+
+static u32 sparx5_mrp_loc_period(struct sparx5 *sparx5, u32 interval_us)
+{
+	/* A LOC miss count scan is initiated at half the configured LOC period,
+	 * so program twice the test interval to make the LOC event land after
+	 * max_miss intervals.
+	 */
+	u64 ticks = (u64)interval_us * NSEC_PER_USEC * PSEC_PER_NSEC *
+		    VOP_LOC_INTERVAL_MULT;
+
+	ticks = DIV_ROUND_CLOSEST_ULL(ticks, VOP_LOC_BASE_TICK_CNT *
+					     sparx5_clk_period(sparx5->coreclock));
+
+	return min_t(u64, ticks, FIELD_MAX(VOP_LOC_PERIOD_CFG_LOC_PERIOD_VAL));
+}
+
+/* max_miss is a u8 in the switchdev MRP objects. */
+static u32 sparx5_mrp_max_miss(u32 max_miss)
+{
+	return min_t(u32, max_miss, VOP_MAX_MISS_CNT_MAX);
+}
+
 static const u8 mrp_test_dmac[ETH_ALEN] = { 0x1, 0x15, 0x4e, 0x0, 0x0, 0x1 };
 static const u8 mrp_in_test_dmac[ETH_ALEN] = { 0x1, 0x15, 0x4e, 0x0, 0x0, 0x3 };
 static const u8 mrp_dmac_mask[ETH_ALEN] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xf8 };
@@ -855,11 +883,10 @@ static int sparx5_mrp_port_process_ring_test(struct mrp_port *mrp_port,
 		 VOP_MRP_MRP_CTRL_MRP_TST_ENA,
 		 sparx5, VOP_MRP_MRP_CTRL(sparx5_mrp_port_to_voe(port)));
 
-	/* 51 represents 10 usec */
 	/* MRP loc index 0 represents that there is no LOC used, while index 1
 	 * in MRP represents index 0 in MEP, therefor subtract 1
 	 */
-	spx5_wr(mrp_port->ring_interval / 10 * 51, sparx5,
+	spx5_wr(sparx5_mrp_loc_period(sparx5, mrp_port->ring_interval), sparx5,
 		VOP_LOC_PERIOD_CFG(mrp_port->mrp_inst->ring_loc_idx - 1));
 
 	/* Set LOC */
@@ -907,7 +934,7 @@ static enum mrp_interrupt_status sparx5_mrp_port_get_ring_intr_status(struct mrp
 	val = spx5_rd(sparx5, VOP_MRP_TST_STAT(sparx5_mrp_port_to_voe(port)));
 	val = VOP_MRP_TST_STAT_MISS_CNT_GET(val);
 
-	if (val == mrp_port->ring_max_miss) {
+	if (val == sparx5_mrp_max_miss(mrp_port->ring_max_miss)) {
 		sparx5_attr_stp_state_set(port, BR_STATE_FORWARDING);
 		return MRP_INTERRUPT_STATUS_OPEN;
 	}
@@ -934,7 +961,7 @@ static int sparx5_mrp_port_enable_ring_intr(struct mrp_port *mrp_port,
 	struct sparx5_port *port = mrp_port->priv;
 	struct sparx5 *sparx5 = port->sparx5;
 
-	spx5_rmw(VOP_MRP_TST_STAT_MAX_MISS_CNT_SET(max),
+	spx5_rmw(VOP_MRP_TST_STAT_MAX_MISS_CNT_SET(sparx5_mrp_max_miss(max)),
 		 VOP_MRP_TST_STAT_MAX_MISS_CNT,
 		 sparx5, VOP_MRP_TST_STAT(sparx5_mrp_port_to_voe(port)));
 
@@ -1046,11 +1073,10 @@ static int sparx5_mrp_port_process_in_test(struct mrp_port *mrp_port,
 		 VOP_MRP_MRP_CTRL_MRP_ITST_ENA,
 		 sparx5, VOP_MRP_MRP_CTRL(sparx5_mrp_port_to_voe(port)));
 
-	/* 51 represents 10 usec */
 	/* MRP loc index 0 represents that there is no LOC used, while index 1
 	 * in MRP represets index 0 in MEP, therefor subtract 1
 	 */
-	spx5_wr(mrp_port->in_interval / 10 * 51, sparx5,
+	spx5_wr(sparx5_mrp_loc_period(sparx5, mrp_port->in_interval), sparx5,
 		VOP_LOC_PERIOD_CFG(mrp_port->mrp_inst->in_loc_idx - 1));
 
 	/* Set LOC */
@@ -1098,7 +1124,7 @@ static enum mrp_interrupt_status sparx5_mrp_port_get_in_intr_status(struct mrp_p
 	val = spx5_rd(sparx5, VOP_MRP_ITST_STAT(sparx5_mrp_port_to_voe(port)));
 	val = VOP_MRP_ITST_STAT_ITST_MISS_CNT_GET(val);
 
-	if (val == mrp_port->in_max_miss) {
+	if (val == sparx5_mrp_max_miss(mrp_port->in_max_miss)) {
 		sparx5_attr_stp_state_set(port, BR_STATE_FORWARDING);
 		return MRP_INTERRUPT_STATUS_OPEN;
 	}
@@ -1125,7 +1151,7 @@ static int sparx5_mrp_port_enable_in_intr(struct mrp_port *mrp_port,
 	struct sparx5_port *port = mrp_port->priv;
 	struct sparx5 *sparx5 = port->sparx5;
 
-	spx5_rmw(VOP_MRP_ITST_STAT_ITST_MAX_MISS_CNT_SET(max),
+	spx5_rmw(VOP_MRP_ITST_STAT_ITST_MAX_MISS_CNT_SET(sparx5_mrp_max_miss(max)),
 		 VOP_MRP_ITST_STAT_ITST_MAX_MISS_CNT,
 		 sparx5, VOP_MRP_ITST_STAT(sparx5_mrp_port_to_voe(port)));
 
