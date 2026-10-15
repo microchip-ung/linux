@@ -797,6 +797,7 @@ int lan966x_fdma_init(struct lan966x *lan966x);
 void lan966x_fdma_deinit(struct lan966x *lan966x);
 irqreturn_t lan966x_fdma_irq_handler(int irq, void *args);
 int lan966x_fdma_reload_page_pool(struct lan966x *lan966x);
+int lan966x_fdma_set_rx_buf_len(struct lan966x *lan966x, u32 buf_len);
 void lan966x_fdma_wakeup_netdev(struct lan966x *lan966x);
 void lan966x_fdma_rx_reload(struct lan966x_rx *rx);
 int lan966x_fdma_get_max_frame(struct lan966x *lan966x);
@@ -814,9 +815,13 @@ int lan966x_fdma_tx_napi_poll(struct napi_struct *napi, int weight);
 void lan966x_fdma_tx_kick(struct lan966x *lan966x);
 void lan966x_fdma_tx_start(struct lan966x_tx *tx);
 
-#if IS_ENABLED(CONFIG_FDMA_PCI)
 extern const struct lan966x_match_data lan966x_pci_desc;
-#endif
+
+static inline bool lan966x_is_pci(struct lan966x *lan966x)
+{
+	return IS_ENABLED(CONFIG_FDMA_PCI) &&
+	       lan966x->data == &lan966x_pci_desc;
+}
 
 int lan966x_lag_port_join(struct lan966x_port *port,
 			  struct net_device *brport_dev,

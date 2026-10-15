@@ -1357,6 +1357,28 @@ int lan966x_fdma_reload_page_pool(struct lan966x *lan966x)
 	return __lan966x_fdma_reload(lan966x, max_mtu);
 }
 
+int lan966x_fdma_set_rx_buf_len(struct lan966x *lan966x, u32 buf_len)
+{
+	struct lan966x_rx *rx = &lan966x->rx;
+	u32 old = rx->buf_len;
+	int err;
+
+	if (buf_len == old)
+		return 0;
+
+	rx->buf_len = buf_len;
+
+	if (!lan966x_fdma_rx_multi_db(rx, old, rx->max_mtu) &&
+	    !lan966x_fdma_rx_multi_db(rx, buf_len, rx->max_mtu))
+		return 0;
+
+	err = lan966x_fdma_reload_page_pool(lan966x);
+	if (err)
+		rx->buf_len = old;
+
+	return err;
+}
+
 void lan966x_fdma_netdev_init(struct lan966x *lan966x, struct net_device *dev)
 {
 	const struct lan966x_ops *ops = &lan966x->data->ops;
