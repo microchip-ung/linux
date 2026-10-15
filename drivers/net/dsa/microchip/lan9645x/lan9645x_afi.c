@@ -349,6 +349,15 @@ static int lan9645x_afi_tti_frm_rm_inj(struct afi_control *afi, u32 tti_idx)
 		return -EINVAL;
 	}
 
+	/* A TTI that has not been started holds the frame pointer and queue
+	 * from reset or from a previous user of the index. Set them before
+	 * injecting the frame for removal, otherwise the AFI injects the
+	 * wrong frame table entry and this frame is never removed.
+	 */
+	lan9645x_afi_tti_qu_ref_update(lan9645x, tti_idx);
+	lan_wr(AFI_TTI_FRM_FRM_PTR_SET(tti->frm_idx),
+	       lan9645x, AFI_TTI_FRM(tti_idx));
+
 	ret = lan9645x_afi_frm_set_rm(lan9645x, tti->frm_idx);
 	if (ret)
 		return ret;
