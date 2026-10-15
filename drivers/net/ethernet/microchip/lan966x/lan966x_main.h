@@ -96,7 +96,7 @@
 #define IFH_PDU_TYPE_IPV4		7
 #define IFH_PDU_TYPE_IPV6		8
 
-#define FDMA_RX_DCB_MAX_DBS		1
+#define FDMA_RX_DCB_MAX_DBS		3
 #define FDMA_TX_DCB_MAX_DBS		3
 #define FDMA_TX_TIMER_US		1000
 #define FDMA_TX_HEAD_SZ			256
@@ -244,6 +244,21 @@ struct lan966x_rx {
 	 * includes the XDP headroom + IFH + VLAN tags + frame + skb_shared_info
 	 */
 	u32 max_mtu;
+
+	/* Length of the RX data blocks set with ethtool -G rx-buf-len, 0 for
+	 * the default layout of one block per frame.
+	 */
+	u32 buf_len;
+
+	/* A frame received into several data blocks is built up in skb, with
+	 * the source port and timestamp from the IFH of its first block.
+	 * skb_drop is set when a frame is dropped before its last block, so
+	 * that its remaining blocks are dropped too.
+	 */
+	struct sk_buff *skb;
+	u64 skb_src_port;
+	u64 skb_timestamp;
+	bool skb_drop;
 
 	struct page_pool *page_pool;
 

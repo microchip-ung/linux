@@ -115,20 +115,73 @@ static void lan966x_fdma_rx_free_page(struct lan966x_rx *rx)
 	page_pool_recycle_direct(rx->page_pool, page);
 }
 
+static void lan966x_fdma_rx_drop_partial(struct lan966x_rx *rx)
+{
+	struct fdma *fdma = rx->fdma;
+	int i;
+
+	if (rx->skb) {
+		dev_kfree_skb_any(rx->skb);
+		rx->skb = NULL;
+	}
+	rx->skb_drop = false;
+
+	for (i = 0; i < fdma->db_index; i++)
+		rx->page[fdma->dcb_index][i] = NULL;
+}
+
+static bool lan966x_fdma_rx_multi_db(struct lan966x_rx *rx, u32 buf_len,
+				     u32 max_frame)
+{
+	return buf_len && max_frame > buf_len &&
+	       !lan966x_xdp_present(rx->lan966x);
+}
+
+/* Choose the RX data block layout for frames of up to max_frame bytes.
+ * With rx->buf_len below max_frame and no XDP program, a frame is
+ * received into up to FDMA_RX_DCB_MAX_DBS blocks of rx->buf_len bytes,
+ * each leaving room for the XDP headroom and skb_shared_info, with
+ * datal a multiple of 128 bytes. Otherwise one block, the frame size
+ * rounded up to whole pages, takes the frame.
+ */
+static void lan966x_fdma_rx_set_block_layout(struct lan966x_rx *rx,
+					     u32 max_frame)
+{
+	u32 room = XDP_PACKET_HEADROOM +
+		   SKB_DATA_ALIGN(sizeof(struct skb_shared_info));
+	struct fdma *fdma = rx->fdma;
+
+	rx->max_mtu = max_frame;
+
+	if (lan966x_fdma_rx_multi_db(rx, rx->buf_len, max_frame)) {
+		rx->page_order = get_order(rx->buf_len);
+		fdma->db_size = PAGE_SIZE << rx->page_order;
+		fdma->datal = round_down(fdma->db_size - room, 128);
+		fdma->n_dbs = min_t(u32, FDMA_RX_DCB_MAX_DBS,
+				    DIV_ROUND_UP(max_frame - room, fdma->datal));
+	} else {
+		rx->page_order = round_up(max_frame, PAGE_SIZE) / PAGE_SIZE - 1;
+		fdma->db_size = PAGE_SIZE << rx->page_order;
+		fdma->datal = fdma->db_size;
+		fdma->n_dbs = 1;
+	}
+}
+
 static int lan966x_fdma_rx_alloc_page_pool(struct lan966x_rx *rx)
 {
 	struct lan966x *lan966x = rx->lan966x;
 	struct page_pool_params pp_params = {
 		.order = rx->page_order,
 		.flags = PP_FLAG_DMA_MAP | PP_FLAG_DMA_SYNC_DEV,
-		.pool_size = rx->fdma->n_dcbs,
+		.pool_size = rx->fdma->n_dcbs * rx->fdma->n_dbs,
 		.nid = NUMA_NO_NODE,
 		.dev = lan966x->dev,
 		.dma_dir = DMA_FROM_DEVICE,
 		.offset = XDP_PACKET_HEADROOM,
-		.max_len = rx->max_mtu -
-			   SKB_DATA_ALIGN(sizeof(struct skb_shared_info)) -
-			   XDP_PACKET_HEADROOM,
+		.max_len = min_t(u32, rx->fdma->datal,
+				 rx->max_mtu -
+				 SKB_DATA_ALIGN(sizeof(struct skb_shared_info)) -
+				 XDP_PACKET_HEADROOM),
 	};
 
 	if (lan966x_xdp_present(lan966x))
@@ -169,7 +222,7 @@ static int lan966x_fdma_rx_alloc(struct lan966x_rx *rx)
 	}
 
 	fdma_dcbs_init(fdma,
-		       FDMA_DCB_INFO_DATAL(fdma->db_size),
+		       FDMA_DCB_INFO_DATAL(fdma->datal),
 		       FDMA_DCB_STATUS_INTR);
 
 	lan966x_fdma_llp_configure(lan966x, fdma->dma, fdma->channel_id);
@@ -495,6 +548,37 @@ static int lan966x_fdma_rx_check_frame(struct lan966x_rx *rx, u32 *offset,
 	return lan966x_xdp_run(port, page, offset, len);
 }
 
+static __always_inline struct sk_buff *
+lan966x_fdma_rx_skb_finish(struct lan966x_rx *rx, struct sk_buff *skb,
+			   u64 src_port, u64 timestamp)
+{
+	struct lan966x *lan966x = rx->lan966x;
+
+	skb->dev = lan966x->ports[src_port]->dev;
+
+	lan966x_ptp_rxtstamp(lan966x, skb, src_port, timestamp);
+	skb->protocol = eth_type_trans(skb, skb->dev);
+
+	if (lan966x->bridge_mask & BIT(src_port)) {
+		skb->offload_fwd_mark = 1;
+
+		skb_reset_network_header(skb);
+		if (!__lan966x_hw_offload(lan966x, src_port, &skb)) {
+			if (unlikely(!skb)) {
+				lan966x->ports[src_port]->dev->stats.rx_dropped++;
+				return NULL;
+			}
+
+			skb->offload_fwd_mark = 0;
+		}
+	}
+
+	skb->dev->stats.rx_bytes += skb->len;
+	skb->dev->stats.rx_packets++;
+
+	return skb;
+}
+
 static struct sk_buff *lan966x_fdma_rx_get_frame(struct lan966x_rx *rx,
 						 u64 src_port, u64 timestamp,
 						 u32 offset, u32 len, u32 sync_len)
@@ -525,32 +609,110 @@ static struct sk_buff *lan966x_fdma_rx_get_frame(struct lan966x_rx *rx,
 		skb_put(skb, len);
 	}
 
-	skb->dev = lan966x->ports[src_port]->dev;
-
-	lan966x_ptp_rxtstamp(lan966x, skb, src_port, timestamp);
-	skb->protocol = eth_type_trans(skb, skb->dev);
-
-	if (lan966x->bridge_mask & BIT(src_port)) {
-		skb->offload_fwd_mark = 1;
-
-		skb_reset_network_header(skb);
-		if (!__lan966x_hw_offload(lan966x, src_port, &skb)) {
-			if (unlikely(!skb)) {
-				lan966x->ports[src_port]->dev->stats.rx_dropped++;
-				return NULL;
-			}
-
-			skb->offload_fwd_mark = 0;
-		}
-	}
-
-	skb->dev->stats.rx_bytes += skb->len;
-	skb->dev->stats.rx_packets++;
-
-	return skb;
+	return lan966x_fdma_rx_skb_finish(rx, skb, src_port, timestamp);
 
 free_page:
 	page_pool_recycle_direct(rx->page_pool, page);
+
+	return NULL;
+}
+
+static void lan966x_fdma_rx_advance(struct fdma *fdma)
+{
+	fdma_db_advance(fdma);
+	if (!fdma_dcb_is_reusable(fdma)) {
+		fdma_db_reset(fdma);
+		fdma_dcb_advance(fdma);
+	}
+}
+
+static noinline struct sk_buff *lan966x_fdma_rx_multi(struct lan966x_rx *rx,
+						      u64 status, u32 len)
+{
+	struct lan966x *lan966x = rx->lan966x;
+	struct fdma *fdma = rx->fdma;
+	struct sk_buff *skb;
+	struct page *page;
+	u32 fcs = 0;
+	void *ifh;
+
+	page = rx->page[fdma->dcb_index][fdma->db_index];
+	if (unlikely(!page))
+		return NULL;
+
+	dma_sync_single_for_cpu(lan966x->dev,
+				page_pool_get_dma_addr(page) + XDP_PACKET_HEADROOM,
+				len,
+				DMA_FROM_DEVICE);
+
+	if (status & FDMA_DCB_STATUS_SOF) {
+		if (rx->skb) {
+			dev_kfree_skb_any(rx->skb);
+			rx->skb = NULL;
+		}
+		rx->skb_drop = false;
+
+		ifh = page_address(page) + XDP_PACKET_HEADROOM;
+		lan966x_ifh_get_src_port(ifh, &rx->skb_src_port);
+		lan966x_ifh_get_timestamp(ifh, &rx->skb_timestamp);
+		if (unlikely(len <= IFH_LEN_BYTES ||
+			     rx->skb_src_port >= lan966x->num_phys_ports ||
+			     !lan966x->ports[rx->skb_src_port]))
+			goto drop;
+
+		skb = napi_build_skb(page_address(page), fdma->db_size);
+		if (unlikely(!skb))
+			goto drop;
+
+		skb_mark_for_recycle(skb);
+		skb_reserve(skb, XDP_PACKET_HEADROOM + IFH_LEN_BYTES);
+		skb_put(skb, len - IFH_LEN_BYTES);
+		skb->dev = lan966x->ports[rx->skb_src_port]->dev;
+		rx->skb = skb;
+
+		if (status & FDMA_DCB_STATUS_EOF)
+			fcs = ETH_FCS_LEN;
+	} else if (rx->skb) {
+		if (status & FDMA_DCB_STATUS_EOF)
+			fcs = ETH_FCS_LEN;
+
+		if (len > fcs) {
+			skb_add_rx_frag(rx->skb,
+					skb_shinfo(rx->skb)->nr_frags,
+					page,
+					XDP_PACKET_HEADROOM,
+					len - fcs,
+					fdma->db_size);
+			fcs = 0;
+		} else {
+			page_pool_recycle_direct(rx->page_pool, page);
+			fcs -= len;
+		}
+	} else {
+		goto drop;
+	}
+
+	if (!(status & FDMA_DCB_STATUS_EOF))
+		return NULL;
+
+	skb = rx->skb;
+	rx->skb = NULL;
+
+	if (unlikely(fcs) && unlikely(pskb_trim(skb, skb->len - fcs))) {
+		dev_kfree_skb_any(skb);
+		return NULL;
+	}
+
+	return lan966x_fdma_rx_skb_finish(rx, skb, rx->skb_src_port,
+					  rx->skb_timestamp);
+
+drop:
+	page_pool_recycle_direct(rx->page_pool, page);
+	if (rx->skb) {
+		dev_kfree_skb_any(rx->skb);
+		rx->skb = NULL;
+	}
+	rx->skb_drop = !(status & FDMA_DCB_STATUS_EOF);
 
 	return NULL;
 }
@@ -577,6 +739,18 @@ int lan966x_fdma_napi_poll(struct napi_struct *napi, int weight)
 			break;
 
 		len = FDMA_DCB_STATUS_BLOCKL(status);
+
+		if (unlikely(rx->skb || rx->skb_drop ||
+			     !(status & FDMA_DCB_STATUS_EOF))) {
+			if (status & FDMA_DCB_STATUS_EOF)
+				counter++;
+			skb = lan966x_fdma_rx_multi(rx, status, len);
+			lan966x_fdma_rx_advance(fdma);
+			if (skb)
+				napi_gro_receive(&lan966x->napi, skb);
+			continue;
+		}
+
 		sync_len = len;
 		counter++;
 
@@ -586,23 +760,23 @@ int lan966x_fdma_napi_poll(struct napi_struct *napi, int weight)
 			break;
 		case FDMA_ERROR:
 			lan966x_fdma_rx_free_page(rx);
-			fdma_dcb_advance(fdma);
+			lan966x_fdma_rx_advance(fdma);
 			goto allocate_new;
 		case FDMA_REDIRECT:
 			redirect = true;
 			fallthrough;
 		case FDMA_TX:
-			fdma_dcb_advance(fdma);
+			lan966x_fdma_rx_advance(fdma);
 			continue;
 		case FDMA_DROP:
 			lan966x_fdma_rx_free_page(rx);
-			fdma_dcb_advance(fdma);
+			lan966x_fdma_rx_advance(fdma);
 			continue;
 		}
 
 		skb = lan966x_fdma_rx_get_frame(rx, src_port, timestamp,
 						offset, len, sync_len);
-		fdma_dcb_advance(fdma);
+		lan966x_fdma_rx_advance(fdma);
 		if (!skb)
 			goto allocate_new;
 
@@ -619,7 +793,7 @@ allocate_new:
 
 			fdma_dcb_add(fdma,
 				     old_dcb,
-				     FDMA_DCB_INFO_DATAL(fdma->db_size),
+				     FDMA_DCB_INFO_DATAL(fdma->datal),
 				     FDMA_DCB_STATUS_INTR);
 		}
 
@@ -1050,6 +1224,7 @@ static int lan966x_fdma_reload(struct lan966x *lan966x, int new_mtu)
 	if (lan966x->fdma_tx_napi)
 		napi_disable(&lan966x->napi_tx);
 	lan966x_fdma_stop_netdev(lan966x);
+	lan966x_fdma_rx_drop_partial(&lan966x->rx);
 
 	/* Store these for later to free them */
 	memcpy(old_pages, lan966x->rx.page, sizeof(lan966x->rx.page));
@@ -1059,9 +1234,7 @@ static int lan966x_fdma_reload(struct lan966x *lan966x, int new_mtu)
 	max_mtu = lan966x->rx.max_mtu;
 
 	lan966x_fdma_rx_disable(&lan966x->rx);
-	lan966x->rx.page_order = round_up(new_mtu, PAGE_SIZE) / PAGE_SIZE - 1;
-	lan966x->rx.max_mtu = new_mtu;
-	lan966x->rx.fdma->db_size = PAGE_SIZE << lan966x->rx.page_order;
+	lan966x_fdma_rx_set_block_layout(&lan966x->rx, new_mtu);
 	err = lan966x_fdma_rx_alloc(&lan966x->rx);
 	if (err)
 		goto restore;
@@ -1069,8 +1242,9 @@ static int lan966x_fdma_reload(struct lan966x *lan966x, int new_mtu)
 
 	for (i = 0; i < fdma_rx_old.n_dcbs; ++i)
 		for (j = 0; j < fdma_rx_old.n_dbs; ++j)
-			page_pool_put_full_page(page_pool,
-						old_pages[i][j], false);
+			if (old_pages[i][j])
+				page_pool_put_full_page(page_pool,
+							old_pages[i][j], false);
 
 	fdma_free_coherent(lan966x->dev, &fdma_rx_old);
 	page_pool_destroy(page_pool);
@@ -1259,11 +1433,11 @@ int lan966x_fdma_init(struct lan966x *lan966x)
 		return 0;
 
 	lan966x->rx.lan966x = lan966x;
-	lan966x->rx.max_mtu = lan966x_fdma_get_max_frame(lan966x);
 	lan966x->rx.fdma = &lan966x_fdma_rx;
 	lan966x->rx.fdma->priv = lan966x;
 	lan966x->rx.fdma->size = fdma_get_size(lan966x->rx.fdma);
-	lan966x->rx.fdma->db_size = PAGE_SIZE << lan966x->rx.page_order;
+	lan966x_fdma_rx_set_block_layout(&lan966x->rx,
+					 lan966x_fdma_get_max_frame(lan966x));
 
 	lan966x->tx.lan966x = lan966x;
 	lan966x->tx.fdma = &lan966x_fdma_tx;
@@ -1303,6 +1477,7 @@ void lan966x_fdma_deinit(struct lan966x *lan966x)
 		napi_disable(&lan966x->napi_tx);
 	}
 
+	lan966x_fdma_rx_drop_partial(&lan966x->rx);
 	lan966x_fdma_rx_free_pages(&lan966x->rx);
 	fdma_free_coherent(lan966x->dev, lan966x->rx.fdma);
 	page_pool_destroy(lan966x->rx.page_pool);
