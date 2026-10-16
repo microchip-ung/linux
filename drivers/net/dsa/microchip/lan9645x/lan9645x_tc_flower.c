@@ -1484,6 +1484,9 @@ static int lan9645x_tc_free_rule_resources(struct lan9645x_port *p,
 	if (IS_ERR_OR_NULL(vrule))
 		return -EINVAL;
 
+	/* This is a noop unless this is an ES0 rule with an isdx link. */
+	lan9645x_tc_link_cid_put(lan9645x, f->common.chain_index);
+
 	/* Did rule contain goto ES0 isdx offset */
 	afield = vcap_find_actionfield(vrule, VCAP_AF_ISDX_ADD_VAL);
 	if (afield && afield->ctrl.type == VCAP_FIELD_U32 &&
@@ -1569,9 +1572,6 @@ int lan9645x_tc_flower_del(struct lan9645x_port *p, struct flow_cls_offload *f,
 		NL_SET_ERR_MSG_MOD(f->common.extack, "Invalid chain");
 		return -EINVAL;
 	}
-
-	/* This is a noop unless this is an ES0 rule with an isdx link. */
-	lan9645x_tc_link_cid_put(p->lan9645x, f->common.chain_index);
 
 	while (true) {
 		/* Filters for shared blocks use the same cookie, so we need to
