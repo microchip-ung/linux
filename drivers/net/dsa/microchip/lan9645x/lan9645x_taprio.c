@@ -706,15 +706,14 @@ int lan9645x_taprio_del(struct lan9645x *lan9645x, int port)
 		lan9645x_taprio_port_gcl_free(p, j);
 	p->tas.active_list = -1;
 
+	/* Reset guard bands to hardware defaults */
+	lan9645x_taprio_guard_bands_reset(p);
+out:
 	/* Free stored taprio offload */
 	if (p->tas.taprio) {
 		taprio_offload_free(p->tas.taprio);
 		p->tas.taprio = NULL;
 	}
-
-	/* Reset guard bands to hardware defaults */
-	lan9645x_taprio_guard_bands_reset(p);
-out:
 	mutex_unlock(&lan9645x->qos_lock);
 
 	return err;

@@ -2185,6 +2185,22 @@ static int lan9645x_port_setup_ets(struct dsa_switch *ds, int port,
 	}
 }
 
+static void lan9645x_taprio_mqprio_restore(struct dsa_switch *ds, int port,
+					   struct tc_taprio_qopt_offload *qopt)
+{
+	struct lan9645x *lan9645x = ds->priv;
+	struct lan9645x_port *p;
+
+	p = lan9645x_to_port(lan9645x, port);
+	if (p->tas.taprio) {
+		lan9645x_port_setup_mqprio(ds, port, &p->tas.taprio->mqprio);
+		return;
+	}
+
+	qopt->mqprio.qopt.num_tc = 0;
+	lan9645x_port_setup_mqprio(ds, port, &qopt->mqprio);
+}
+
 static int lan9645x_tc_setup_qdisc_taprio(struct dsa_switch *ds, int port,
 					  struct tc_taprio_qopt_offload *taprio)
 {
@@ -2198,10 +2214,8 @@ static int lan9645x_tc_setup_qdisc_taprio(struct dsa_switch *ds, int port,
 			return err;
 
 		err = lan9645x_taprio_add(lan9645x, port, taprio);
-		if (err) {
-			taprio->mqprio.qopt.num_tc = 0;
-			lan9645x_port_setup_mqprio(ds, port, &taprio->mqprio);
-		}
+		if (err)
+			lan9645x_taprio_mqprio_restore(ds, port, taprio);
 		return err;
 	case TAPRIO_CMD_DESTROY:
 		err = lan9645x_taprio_del(lan9645x, port);
