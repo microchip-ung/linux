@@ -573,7 +573,7 @@ lan9645x_vcap_is2_get_port_keysets(struct net_device *dev, int lookup,
 	}
 
 	if (l3_proto == ETH_P_ALL || l3_proto == ETH_P_IPV6) {
-		switch (ANA_VCAP_S2_CFG_IP6_CFG_GET(val) & (0x3 << lookup)) {
+		switch (lan9645x_vcap_s2_ip6_cfg_get(val, lookup)) {
 		case VCAP_IS2_PS_IPV6_TCPUDP_OTHER:
 			vcap_keyset_list_add(keysetlist, VCAP_KFS_IP6_OTHER);
 			vcap_keyset_list_add(keysetlist, VCAP_KFS_IP6_TCP_UDP);

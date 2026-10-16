@@ -32,6 +32,14 @@ enum s2_ip6_cfg {
 #define ANA_VCAP_S2_CFG_IP6_CFG_LOOKUP2_SET(x)\
 	FIELD_PREP(ANA_VCAP_S2_CFG_IP6_CFG_LOOKUP2, x)
 
+static inline u32 lan9645x_vcap_s2_ip6_cfg_get(u32 val, int lookup)
+{
+	if (lookup == 0)
+		return FIELD_GET(ANA_VCAP_S2_CFG_IP6_CFG_LOOKUP1, val);
+
+	return FIELD_GET(ANA_VCAP_S2_CFG_IP6_CFG_LOOKUP2, val);
+}
+
 enum is2_mask_mode {
 	NO_ACTION = 0,
 	PERMIT_MASK = 1, /* DMAC lookup AND'ed with portmask */
