@@ -742,7 +742,7 @@ static int lan9645x_ptp_adjfine(struct ptp_clock_info *ptp, long scaled_ppm)
 
 	mutex_lock(&lan9645x->ptp_clock_lock);
 
-	lan_rmw(PTP_DOM_CFG_CLKCFG_DIS_SET(1 << BIT(phc->index)),
+	lan_rmw(PTP_DOM_CFG_CLKCFG_DIS_SET(BIT(phc->index)),
 		PTP_DOM_CFG_CLKCFG_DIS,
 		lan9645x, PTP_DOM_CFG);
 
