@@ -1816,6 +1816,15 @@ static int lan9645x_tc_parse_drop(struct vcap_rule *vrule)
 	return err ? -EINVAL : 0;
 }
 
+static u32 lan9645x_tc_action_u32(struct vcap_rule *vrule,
+				  enum vcap_action_field action)
+{
+	struct vcap_client_actionfield *afield;
+
+	afield = vcap_find_actionfield(vrule, action);
+	return afield ? afield->data.u32.value : 0;
+}
+
 static int lan9645x_tc_handle_vlan_push(struct lan9645x_act_state *s,
 					struct vcap_admin *admin,
 					struct vcap_rule *vrule,
@@ -1825,6 +1834,7 @@ static int lan9645x_tc_handle_vlan_push(struct lan9645x_act_state *s,
 {
 	struct lan9645x *lan9645x = p->lan9645x;
 	int tpid_sel, err = 0;
+	u32 vid, pcp, tpid;
 
 	if (admin->vtype != VCAP_TYPE_ES0) {
 		NL_SET_ERR_MSG_MOD(extack, "Cannot use vlan pop on non es0");
@@ -1845,14 +1855,17 @@ static int lan9645x_tc_handle_vlan_push(struct lan9645x_act_state *s,
 
 	s->vlan_push++;
 
-	/* In software TC will push tags in the order listed by
-	 * the actions. Outer tag first. I.e:
+	/* In software every push becomes the new outer tag, so the last push
+	 * is outermost. I.e:
 	 *
 	 * tc ...
 	 * action vlan push id X protocol 802.1ad
 	 * action vlan push id Y protocol 802.1q
 	 *
-	 * ....88a8xxxx8100yyyyETYPE
+	 * ....8100yyyy88a8xxxxETYPE
+	 *
+	 * ES0 tag A is the outer tag and tag B the inner tag, so the second
+	 * push (Y) goes in tag A and moves the first push (X) to tag B.
 	 */
 	switch (s->vlan_push) {
 	case 1:
@@ -1883,20 +1896,28 @@ static int lan9645x_tc_handle_vlan_push(struct lan9645x_act_state *s,
 		}
 		break;
 	case 2:
-		/* err |= vcap_rule_add_action_u32(vrule, VCAP_AF_PUSH_INNER_TAG, 1); */
+		vid = lan9645x_tc_action_u32(vrule, VCAP_AF_VID_A_VAL);
+		pcp = lan9645x_tc_action_u32(vrule, VCAP_AF_PCP_A_VAL);
+		tpid = lan9645x_tc_action_u32(vrule, VCAP_AF_TAG_A_TPID_SEL);
+
+		err |= vcap_rule_mod_action_u32(vrule, VCAP_AF_PUSH_INNER_TAG, 1);
 		err |= vcap_rule_mod_action_bit(vrule, VCAP_AF_TAG_B_VID_SEL,
 						VCAP_BIT_1);
+		err |= vcap_rule_mod_action_u32(vrule, VCAP_AF_VID_B_VAL, vid);
 		err |= vcap_rule_mod_action_u32(vrule, VCAP_AF_TAG_B_PCP_SEL,
 						1);
+		err |= vcap_rule_mod_action_u32(vrule, VCAP_AF_PCP_B_VAL, pcp);
 		err |= vcap_rule_mod_action_u32(vrule, VCAP_AF_TAG_B_DEI_SEL,
 						0);
 		err |= vcap_rule_mod_action_u32(vrule, VCAP_AF_TAG_B_TPID_SEL,
-						tpid_sel);
+						tpid);
 
-		err |= vcap_rule_add_action_u32(vrule, VCAP_AF_VID_B_VAL,
+		err |= vcap_rule_mod_action_u32(vrule, VCAP_AF_VID_A_VAL,
 						act->vlan.vid);
-		err |= vcap_rule_add_action_u32(vrule, VCAP_AF_PCP_B_VAL,
+		err |= vcap_rule_mod_action_u32(vrule, VCAP_AF_PCP_A_VAL,
 						act->vlan.prio);
+		err |= vcap_rule_mod_action_u32(vrule, VCAP_AF_TAG_A_TPID_SEL,
+						tpid_sel);
 		break;
 	default:
 		NL_SET_ERR_MSG_MOD(extack, "Can not push more than two VLANS");
