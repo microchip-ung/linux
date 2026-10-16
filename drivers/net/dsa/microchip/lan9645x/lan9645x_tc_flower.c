@@ -2,6 +2,7 @@
 /* Copyright (C) 2025 Microchip Technology Inc.
  */
 
+#include <linux/bitfield.h>
 #include <linux/gfp_types.h>
 #include <linux/list.h>
 #include <linux/lockdep.h>
@@ -23,6 +24,7 @@
 
 #define LAN9645X_MAX_RULE_SIZE 5 /* allows X1, X2 and X4 rules */
 #define LAN9645X_MAX_TYPES 9 /* IS2 X2 has 9 different types */
+#define LAN9645X_PAG_MAX FIELD_MAX(ANA_VCAP_CFG_PAG_VAL)
 
 #define ETH_P_FRER	0xF1C1          /* FRER Redundancy Tag (IEEE 802.1CB) */
 #define ETH_P_ELMI	0x88EE          /* MEF 16 E-LMI */
@@ -629,6 +631,12 @@ static int lan9645x_tc_add_goto_link_target(struct lan9645x *lan9645x,
 				   target_cid);
 		return -EINVAL;
 	case VCAP_TYPE_IS2:
+		if (link_val > LAN9645X_PAG_MAX) {
+			NL_SET_ERR_MSG_FMT(extack,
+					   "VCAP IS2 chain offset %d exceeds the PAG maximum %lu",
+					   link_val, LAN9645X_PAG_MAX);
+			return -EINVAL;
+		}
 		/* Add IS2 specific PAG key (for chaining rules from IS1) */
 		return vcap_rule_add_key_u32(vrule, VCAP_KF_LOOKUP_PAG,
 					     link_val, ~0);
@@ -1389,6 +1397,13 @@ static int lan9645x_tc_add_goto_link(struct lan9645x *lan9645x,
 
 	/* Between IS1 and IS2 the PAG value is used */
 	if (admin->vtype == VCAP_TYPE_IS1 && to_admin->vtype == VCAP_TYPE_IS2) {
+		if (diff > LAN9645X_PAG_MAX) {
+			NL_SET_ERR_MSG_FMT_MOD(f->common.extack,
+					       "VCAP IS2 chain offset %d exceeds the PAG maximum %lu",
+					       diff, LAN9645X_PAG_MAX);
+			return -EINVAL;
+		}
+
 		/* This works for IS1->IS2 */
 		err = vcap_rule_add_action_u32(vrule, VCAP_AF_PAG_VAL, diff);
 		if (err)
