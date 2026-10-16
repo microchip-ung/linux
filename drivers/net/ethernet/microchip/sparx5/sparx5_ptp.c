@@ -719,7 +719,7 @@ static int sparx5_ptp_adjfine(struct ptp_clock_info *ptp, long scaled_ppm)
 
 	spin_lock_irqsave(&sparx5->ptp_clock_lock, flags);
 
-	spx5_rmw(PTP_PTP_DOM_CFG_PTP_CLKCFG_DIS_SET(1 << BIT(phc->index)),
+	spx5_rmw(PTP_PTP_DOM_CFG_PTP_CLKCFG_DIS_SET(BIT(phc->index)),
 		 PTP_PTP_DOM_CFG_PTP_CLKCFG_DIS,
 		 sparx5, PTP_PTP_DOM_CFG);
 
