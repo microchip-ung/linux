@@ -2073,7 +2073,7 @@ static int lan9645x_tc_handle_gate(struct lan9645x_act_state *s,
 	}
 
 	if (act->gate.num_entries == 0 ||
-	    act->gate.num_entries >= LAN9645X_PSFP_NUM_GCE) {
+	    act->gate.num_entries > LAN9645X_PSFP_NUM_GCE) {
 		NL_SET_ERR_MSG_MOD(extack, "Invalid number of entries");
 		return -EINVAL;
 	}
