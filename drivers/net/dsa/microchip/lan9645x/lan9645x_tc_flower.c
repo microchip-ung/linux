@@ -1974,6 +1974,25 @@ static int lan9645x_tc_handle_police(struct lan9645x_act_state *s,
 		return -EOPNOTSUPP;
 	}
 
+	if (act->police.exceed.act_id != FLOW_ACTION_DROP) {
+		NL_SET_ERR_MSG_MOD(extack,
+				   "Offload not supported when exceed action is not drop");
+		return -EOPNOTSUPP;
+	}
+
+	if (act->police.notexceed.act_id != FLOW_ACTION_PIPE) {
+		NL_SET_ERR_MSG_MOD(extack,
+				   "Offload not supported when conform action is not pipe");
+		return -EOPNOTSUPP;
+	}
+
+	if (act->police.peakrate_bytes_ps || act->police.avrate ||
+	    act->police.overhead) {
+		NL_SET_ERR_MSG_MOD(extack,
+				   "Offload not supported when peakrate/avrate/overhead is configured");
+		return -EOPNOTSUPP;
+	}
+
 	polix = lan9645x_qos_polix_alloc(lan9645x);
 	if (polix < 0) {
 		NL_SET_ERR_MSG_MOD(extack, "Out of policer resources");
