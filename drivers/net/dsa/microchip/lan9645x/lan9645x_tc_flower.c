@@ -518,9 +518,6 @@ lan9645x_tc_flower_handler_basic_usage(struct vcap_tc_flower_parse_usage *st)
 					goto out;
 			}
 
-			/* Note see l3_proto == ETH_P_IPV6 workaround in
-			 * *_handler_ipv6_usage
-			 */
 			err = vcap_rule_add_key_bit(st->vrule, VCAP_KF_TCP_IS,
 						    VCAP_BIT_1);
 			if (err)
@@ -974,25 +971,6 @@ lan9645x_tc_flower_handler_ipv6_usage(struct vcap_tc_flower_parse_usage *st)
 						     VCAP_KF_L3_IP6_SIP, &sip);
 			if (err)
 				goto out;
-
-			/* IS1: With ipv6 addresses, we have to hit: NORMAL_IPV6
-			 * or 5TUPLE_IPV6. These keysets do not support TCP_IS
-			 * key, which might have been added earlier by the
-			 * basic_usage() dissector. We remove it, and add the
-			 * l4 proto in the L3_IP_PROTO key instead.
-			 */
-			if (st->admin->vtype == VCAP_TYPE_IS1) {
-				if (vcap_contains_key(st->vrule,
-						      VCAP_KF_TCP_IS))
-					vcap_rule_rem_key(st->vrule,
-							  VCAP_KF_TCP_IS);
-
-				err = vcap_rule_add_key_u32(st->vrule,
-							    VCAP_KF_L3_IP_PROTO,
-							    st->l4_proto, ~0);
-				if (err)
-					goto out;
-			}
 		}
 		if (!ipv6_addr_any(&mt.mask->dst)) {
 			vcap_netbytes_copy(dip.value, mt.key->dst.s6_addr, 16);
@@ -1001,26 +979,6 @@ lan9645x_tc_flower_handler_ipv6_usage(struct vcap_tc_flower_parse_usage *st)
 						     VCAP_KF_L3_IP6_DIP, &dip);
 			if (err)
 				goto out;
-
-			/* IS1: With ipv6 addresses, we have to hit: NORMAL_IPV6
-			 * or 5TUPLE_IPV6. These keysets do not support TCP_IS
-			 * key, which might have been added earlier by the
-			 * basic_usage() dissector. We remove it, and add the
-			 * l4 proto in the L3_IP_PROTO key instead.
-			 */
-			if (st->admin->vtype == VCAP_TYPE_IS1) {
-				if (vcap_contains_key(st->vrule, VCAP_KF_TCP_IS))
-					vcap_rule_rem_key(st->vrule, VCAP_KF_TCP_IS);
-
-				if (!vcap_contains_key(st->vrule, VCAP_KF_L3_IP_PROTO)) {
-					err = vcap_rule_add_key_u32(st->vrule,
-								    VCAP_KF_L3_IP_PROTO,
-								    st->l4_proto,
-								    ~0);
-					if (err)
-						goto out;
-				}
-			}
 		}
 	}
 	st->used_keys |= BIT_ULL(FLOW_DISSECTOR_KEY_IPV6_ADDRS);
@@ -1150,6 +1108,77 @@ static int
 	[FLOW_DISSECTOR_KEY_ARP] = vcap_tc_flower_handler_arp_usage,
 	[FLOW_DISSECTOR_KEY_IP] = lan9645x_tc_flower_handler_ip_usage,
 };
+
+static bool lan9645x_tc_keyset_has_key(struct vcap_admin *admin,
+				       enum vcap_keyfield_set keyset,
+				       enum vcap_key_field key)
+{
+	const struct vcap_info *vinfo = &admin->vctrl->vcaps[admin->vtype];
+
+	return key < vinfo->keyfield_set_map_size[keyset] &&
+	       vinfo->keyfield_set_map[keyset][key].width;
+}
+
+static int lan9645x_tc_is1_ip6_l4_proto(struct vcap_tc_flower_parse_usage *st,
+					struct net_device *ndev)
+{
+	enum vcap_keyfield_set keysets[10], portsets[10];
+	struct vcap_keyset_list kslist = {
+		.max = ARRAY_SIZE(keysets),
+		.keysets = keysets,
+	};
+	struct vcap_keyset_list portlist = {
+		.max = ARRAY_SIZE(portsets),
+		.keysets = portsets,
+	};
+	int err, i, j;
+
+	if (st->admin->vtype != VCAP_TYPE_IS1 || st->l3_proto != ETH_P_IPV6 ||
+	    !vcap_contains_key(st->vrule, VCAP_KF_TCP_IS))
+		return 0;
+
+	vcap_rule_rem_key(st->vrule, VCAP_KF_TCP_IS);
+	err = vcap_rule_add_key_u32(st->vrule, VCAP_KF_L3_IP_PROTO,
+				    st->l4_proto, ~0);
+	if (err)
+		return err;
+
+	if (vcap_rule_find_keysets(st->vrule, &kslist) && !ndev)
+		return 0;
+
+	if (kslist.cnt &&
+	    !lan9645x_vcap_get_port_keyset(ndev, st->admin,
+					   st->vrule->vcap_chain_id,
+					   ETH_P_IPV6, &portlist))
+		for (i = 0; i < kslist.cnt; ++i)
+			for (j = 0; j < portlist.cnt; ++j)
+				if (keysets[i] == portsets[j])
+					return 0;
+
+	vcap_rule_rem_key(st->vrule, VCAP_KF_L3_IP_PROTO);
+	return vcap_rule_add_key_bit(st->vrule, VCAP_KF_TCP_IS,
+				     st->l4_proto == IPPROTO_TCP ?
+				     VCAP_BIT_1 : VCAP_BIT_0);
+}
+
+static int lan9645x_tc_is1_ip6_tcp_is(struct vcap_admin *admin,
+				      struct vcap_rule *vrule,
+				      enum vcap_keyfield_set keyset)
+{
+	u32 proto, mask;
+
+	if (admin->vtype != VCAP_TYPE_IS1 ||
+	    vcap_rule_get_key_u32(vrule, VCAP_KF_L3_IP_PROTO, &proto, &mask) ||
+	    (proto != IPPROTO_TCP && proto != IPPROTO_UDP) ||
+	    lan9645x_tc_keyset_has_key(admin, keyset, VCAP_KF_L3_IP_PROTO) ||
+	    !lan9645x_tc_keyset_has_key(admin, keyset, VCAP_KF_TCP_IS))
+		return 0;
+
+	vcap_rule_rem_key(vrule, VCAP_KF_L3_IP_PROTO);
+	return vcap_rule_add_key_bit(vrule, VCAP_KF_TCP_IS,
+				     proto == IPPROTO_TCP ?
+				     VCAP_BIT_1 : VCAP_BIT_0);
+}
 
 static int
 lan9645x_tc_flower_use_dissectors(struct vcap_tc_flower_parse_usage *st,
@@ -2297,7 +2326,7 @@ static int lan9645x_tc_flower_use_template(struct lan9645x_port *port,
 	struct vcap_keyset_list matches = {};
 	enum vcap_keyfield_set keysets[10];
 	bool fits = false;
-	int i;
+	int err, i;
 
 	list_for_each_entry(ftp, &port->tc_templates, list) {
 		if (ftp->owner != LAN9645X_KEYSET_OWNER_TEMPLATE ||
@@ -2308,6 +2337,10 @@ static int lan9645x_tc_flower_use_template(struct lan9645x_port *port,
 		 * keys the template selection did.
 		 */
 		lan9645x_tc_flower_simplify_rule(admin, vrule, ftp->l3_proto);
+
+		err = lan9645x_tc_is1_ip6_tcp_is(admin, vrule, ftp->keyset);
+		if (err)
+			return err;
 
 		/* The template pins a single keyset. Reject a filter whose keys
 		 * cannot be represented in that keyset instead of silently
@@ -2393,6 +2426,10 @@ static int lan9645x_tc_flower_template_create(struct lan9645x_port *port,
 	state.vrule = vrule;
 	state.frule = flow_cls_offload_flow_rule(fco);
 	err = lan9645x_tc_flower_use_dissectors(&state, admin, vrule);
+	if (err)
+		goto out;
+
+	err = lan9645x_tc_is1_ip6_l4_proto(&state, NULL);
 	if (err)
 		goto out;
 
@@ -2591,6 +2628,10 @@ int lan9645x_tc_flower_add(struct lan9645x_port *p, struct flow_cls_offload *f,
 
 	/* Parse dissectors/keys given by user */
 	err = lan9645x_tc_flower_use_dissectors(&state, admin, vrule);
+	if (err)
+		goto out;
+
+	err = lan9645x_tc_is1_ip6_l4_proto(&state, ndev);
 	if (err)
 		goto out;
 
