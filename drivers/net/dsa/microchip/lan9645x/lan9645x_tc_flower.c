@@ -372,30 +372,52 @@ static int
 lan9645x_tc_flower_handler_control_usage(struct vcap_tc_flower_parse_usage *st)
 {
 	struct netlink_ext_ack *extack = st->fco->common.extack;
+	bool frag_mask, first_mask, frag, first;
 	struct flow_match_control match;
 	int err = 0;
 
 	flow_rule_match_control(st->frule, &match);
-	if (match.mask->flags & FLOW_DIS_IS_FRAGMENT) {
-		err = vcap_rule_add_key_bit(st->vrule, VCAP_KF_L3_FRAGMENT,
-					    vcap2bit(match.key->flags &
-						     FLOW_DIS_IS_FRAGMENT));
-		if (err)
-			goto bad_frag_out;
-	}
-
-	if (match.mask->flags & FLOW_DIS_FIRST_FRAG) {
-		err = vcap_rule_add_key_bit(st->vrule, VCAP_KF_L3_FRAG_OFS_GT0,
-					    vcap2bit(!(match.key->flags &
-						       FLOW_DIS_FIRST_FRAG)));
-		if (err)
-			goto bad_frag_out;
-	}
 
 	if (!flow_rule_is_supp_control_flags(FLOW_DIS_IS_FRAGMENT |
 						     FLOW_DIS_FIRST_FRAG,
 					     match.mask->flags, extack))
 		return -EOPNOTSUPP;
+
+	frag_mask = match.mask->flags & FLOW_DIS_IS_FRAGMENT;
+	first_mask = match.mask->flags & FLOW_DIS_FIRST_FRAG;
+	frag = match.key->flags & FLOW_DIS_IS_FRAGMENT;
+	first = match.key->flags & FLOW_DIS_FIRST_FRAG;
+
+	if (first_mask && first && frag_mask && !frag) {
+		NL_SET_ERR_MSG_MOD(extack,
+				   "ip_flags nofrag with firstfrag matches nothing");
+		return -EOPNOTSUPP;
+	}
+
+	if (first_mask && !first && !frag_mask) {
+		NL_SET_ERR_MSG_MOD(extack,
+				   "ip_flags nofirstfrag needs frag or nofrag");
+		return -EOPNOTSUPP;
+	}
+
+	if (first_mask && first) {
+		frag_mask = true;
+		frag = true;
+	}
+
+	if (frag_mask) {
+		err = vcap_rule_add_key_bit(st->vrule, VCAP_KF_L3_FRAGMENT,
+					    vcap2bit(frag));
+		if (err)
+			goto bad_frag_out;
+	}
+
+	if (first_mask && frag) {
+		err = vcap_rule_add_key_bit(st->vrule, VCAP_KF_L3_FRAG_OFS_GT0,
+					    vcap2bit(!first));
+		if (err)
+			goto bad_frag_out;
+	}
 
 	st->used_keys |= BIT_ULL(FLOW_DISSECTOR_KEY_CONTROL);
 
