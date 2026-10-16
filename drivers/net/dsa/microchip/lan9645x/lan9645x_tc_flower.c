@@ -12,6 +12,7 @@
 #include <net/tc_act/tc_gate.h>
 #include <net/flow_offload.h>
 #include <net/flow_dissector.h>
+#include <net/inet_ecn.h>
 #include <linux/err.h>
 
 #include "lan9645x_main.h"
@@ -1070,6 +1071,7 @@ lan9645x_tc_flower_handler_ip_usage(struct vcap_tc_flower_parse_usage *st)
 {
 	struct flow_match_ip match;
 	enum vcap_key_field key;
+	u8 value, mask;
 	int err = 0;
 
 	flow_rule_match_ip(st->frule, &match);
@@ -1080,14 +1082,24 @@ lan9645x_tc_flower_handler_ip_usage(struct vcap_tc_flower_parse_usage *st)
 		return -EOPNOTSUPP;
 	}
 
-	if (st->admin->vtype == VCAP_TYPE_IS1)
-		key = VCAP_KF_L3_DSCP;
-	else
-		key = VCAP_KF_L3_TOS;
+	value = match.key->tos;
+	mask = match.mask->tos;
 
-	if (match.mask->tos) {
-		err = vcap_rule_add_key_u32(st->vrule, key, match.key->tos,
-					    match.mask->tos);
+	if (st->admin->vtype == VCAP_TYPE_IS1) {
+		if (mask & INET_ECN_MASK) {
+			NL_SET_ERR_MSG_MOD(st->fco->common.extack,
+					   "IS1 matches DSCP only, give ip_tos a mask within 0xfc");
+			return -EOPNOTSUPP;
+		}
+		key = VCAP_KF_L3_DSCP;
+		value >>= 2;
+		mask >>= 2;
+	} else {
+		key = VCAP_KF_L3_TOS;
+	}
+
+	if (mask) {
+		err = vcap_rule_add_key_u32(st->vrule, key, value, mask);
 		if (err)
 			goto out;
 	}
