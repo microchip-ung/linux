@@ -720,6 +720,9 @@ int lan966x_fdma_xmit(struct sk_buff *skb, __be32 *ifh, struct net_device *dev)
 	next_to_use = lan966x_fdma_get_next_dcb(tx);
 	if (next_to_use < 0) {
 		netif_stop_queue(dev);
+		if (skb_shinfo(skb)->tx_flags & SKBTX_HW_TSTAMP &&
+		    LAN966X_SKB_CB(skb)->rew_op == IFH_REW_OP_TWO_STEP_PTP)
+			lan966x_ptp_txtstamp_release(port, skb);
 		return NETDEV_TX_BUSY;
 	}
 
