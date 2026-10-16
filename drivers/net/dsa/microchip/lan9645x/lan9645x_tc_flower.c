@@ -663,7 +663,7 @@ static bool keyfields_offset_eq(struct vcap_rule *vrule,
 	kfs_info = vinfo->keyfield_set;
 
 	/* This function only makes sense for rules of same size in same vcap. */
-	if (kfs_info[cur->kset].sw_per_item != kfs_info[cur->kset].sw_per_item)
+	if (kfs_info[cur->kset].sw_per_item != kfs_info[nb->kset].sw_per_item)
 		return false;
 
 	cur_fields =  kfs_map[cur->kset];
