@@ -664,7 +664,7 @@ static int lan966x_ptp_adjfine(struct ptp_clock_info *ptp, long scaled_ppm)
 
 	spin_lock_irqsave(&lan966x->ptp_clock_lock, flags);
 
-	lan_rmw(PTP_DOM_CFG_CLKCFG_DIS_SET(1 << BIT(phc->index)),
+	lan_rmw(PTP_DOM_CFG_CLKCFG_DIS_SET(BIT(phc->index)),
 		PTP_DOM_CFG_CLKCFG_DIS,
 		lan966x, PTP_DOM_CFG);
 
