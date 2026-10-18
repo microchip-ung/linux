@@ -65,6 +65,8 @@
 #define TAS_CANCEL_MARGIN_NS		(10 * NSEC_PER_MSEC)
 #define TAS_SIGNAL_GUARD_NS		NSEC_PER_MSEC
 #define TAS_HANDOVER_TRIES		4
+#define TAS_VISIT_NS			150
+#define TAS_RESYNC_MARGIN_NS		NSEC_PER_MSEC
 #define TAS_STARTUP_MAX_NS \
 	((u64)FIELD_MAX(TAS_TAS_STARTUP_CFG_STARTUP_TIME) * 256)
 
@@ -1004,6 +1006,119 @@ out:
 	return err;
 }
 
+/* A TAS list keeps the time of its next gate operation as an absolute time of
+ * day, NEXT_OPER_TIME, and executes the operation once the time of day has
+ * reached it. A step of the time of day therefore leaves the list behind:
+ *
+ * - After a step back, the time of day is before NEXT_OPER_TIME, and the gate
+ *   state of the current entry is held until the time of day is back at the
+ *   old operation time, i.e. for the length of the step.
+ * - After a step forward, NEXT_OPER_TIME is in the past, and the list executes
+ *   every skipped operation, about one per state machine visit
+ *   (TAS_VISIT_NS), until it has caught up. The gates change at that rate
+ *   meanwhile.
+ *
+ * Return the time the gates are off their schedule for a step of delta ns.
+ */
+static u64 lan9645x_taprio_step_cost(struct lan9645x_tas_list *l, s64 delta)
+{
+	if (delta < 0)
+		return -delta;
+
+	return div64_u64(delta, l->cycle_time) * l->gcl_count * TAS_VISIT_NS;
+}
+
+/* NEXT_OPER_TIME can not be written while a list is operating, so put the
+ * operating list back on its cycle boundaries by stopping it and arming it
+ * again with its own base time and cycle time. The gates keep their state
+ * until the list starts at the next cycle start, so this costs up to one cycle
+ * plus TAS_RESYNC_MARGIN_NS. Only do it when the step costs more than that.
+ */
+static void lan9645x_taprio_port_resync(struct lan9645x_port *p, s64 delta)
+{
+	struct lan9645x *lan9645x = p->lan9645x;
+	ktime_t now, anchor, start;
+	struct lan9645x_tas_list *l;
+	int list = p->tas.oper;
+	u32 state;
+	u64 cost;
+	int err;
+
+	l = &lan9645x->tas_lists[list];
+	if (l->port < 0 || !l->cycle_time)
+		return;
+
+	cost = lan9645x_taprio_step_cost(l, delta);
+	if (cost <= l->cycle_time + TAS_RESYNC_MARGIN_NS)
+		return;
+
+	/* A list that is not operating either waits for its start time or
+	 * finishes its last cycle after a schedule change. Both are times of
+	 * day and need no correction.
+	 */
+	state = lan9645x_taprio_list_state(lan9645x, list);
+	if (state != TAS_STATE_OPERATING)
+		return;
+
+	/* After a step back the base time can be ahead of the time of day.
+	 * Move it back by whole cycles so the list starts at the next cycle
+	 * start rather than waiting for the base time.
+	 */
+	now = lan9645x_taprio_now(lan9645x);
+	anchor = l->base_time;
+	if (anchor > now)
+		anchor -= roundup_u64(anchor - now, l->cycle_time);
+	start = lan9645x_taprio_cycle_next(anchor, l->cycle_time,
+					   now + TAS_RESYNC_MARGIN_NS);
+
+	/* A pending schedule change keeps its start time and its stop signal
+	 * to this list, both on the old cycle boundaries of this list, which the
+	 * re-armed list keeps. If the stop signal fires before this list could
+	 * start again, this list would miss it and run on next to the change, so
+	 * leave it to the change.
+	 */
+	if (p->tas.pend >= 0 &&
+	    p->tas.signal_time < start + TAS_RESYNC_MARGIN_NS) {
+		dev_dbg(lan9645x->dev,
+			"port %d: TAS schedule change starts before a re-arm\n",
+			p->chip_port);
+		return;
+	}
+
+	err = lan9645x_taprio_list_stop(lan9645x, list);
+	if (!err)
+		err = lan9645x_taprio_list_arm(p, list, start, l->cycle_time,
+					       list,
+					       TAS_STARTUP_TIME_DEFAULT * 256);
+	if (err)
+		dev_err(lan9645x->dev,
+			"port %d: failed to put the TAS list back on its cycle boundaries: %d\n",
+			p->chip_port, err);
+	else
+		dev_dbg(lan9645x->dev,
+			"port %d: time step %lld ns, TAS list %d re-armed at %lld\n",
+			p->chip_port, delta, list, ktime_to_ns(start));
+}
+
+/* Called after the time of day of the TAS time domain was set or stepped by
+ * delta ns.
+ */
+void lan9645x_taprio_time_changed(struct lan9645x *lan9645x, s64 delta)
+{
+	struct lan9645x_port *p;
+	int i;
+
+	if (!lan9645x->tas_ready)
+		return;
+
+	mutex_lock(&lan9645x->qos_lock);
+	lan9645x_taprio_sync_lists(lan9645x);
+	lan9645x_for_each_port(lan9645x, i, p)
+		if (p->tas.oper >= 0)
+			lan9645x_taprio_port_resync(p, delta);
+	mutex_unlock(&lan9645x->qos_lock);
+}
+
 void lan9645x_taprio_init(struct lan9645x *lan9645x)
 {
 	u32 revisit = (256 * 1000) / lan9645x_ptp_get_period_ps();
@@ -1043,11 +1158,15 @@ void lan9645x_taprio_init(struct lan9645x *lan9645x)
 		p->tas.pend = -1;
 		p->tas.taprio = NULL;
 	}
+
+	lan9645x->tas_ready = true;
 }
 
 void lan9645x_taprio_deinit(struct lan9645x *lan9645x)
 {
 	int port;
+
+	lan9645x->tas_ready = false;
 
 	for (port = 0; port < lan9645x->num_phys_ports; ++port)
 		lan9645x_taprio_del(lan9645x, port);

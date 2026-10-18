@@ -765,6 +765,11 @@ static int lan9645x_ptp_settime64(struct ptp_clock_info *ptp,
 {
 	struct lan9645x_phc *phc = container_of(ptp, struct lan9645x_phc, info);
 	struct lan9645x *lan9645x = phc->lan9645x;
+	struct timespec64 old;
+
+	/* The TAS lists run on this domain and need the size of the step */
+	if (phc->index == LAN9645X_PHC_PORT)
+		lan9645x_ptp_gettime64(ptp, &old);
 
 	mutex_lock(&lan9645x->ptp_clock_lock);
 
@@ -794,6 +799,11 @@ static int lan9645x_ptp_settime64(struct ptp_clock_info *ptp,
 		lan9645x, PTP_PIN_CFG(TOD_ACC_PIN));
 
 	mutex_unlock(&lan9645x->ptp_clock_lock);
+
+	if (phc->index == LAN9645X_PHC_PORT)
+		lan9645x_taprio_time_changed(lan9645x,
+					     timespec64_to_ns(ts) -
+					     timespec64_to_ns(&old));
 
 	return 0;
 }
@@ -864,6 +874,9 @@ static int lan9645x_ptp_adjtime(struct ptp_clock_info *ptp, s64 delta)
 			lan9645x, PTP_PIN_CFG(TOD_ACC_PIN));
 
 		mutex_unlock(&lan9645x->ptp_clock_lock);
+
+		if (phc->index == LAN9645X_PHC_PORT)
+			lan9645x_taprio_time_changed(lan9645x, delta);
 	} else {
 		/* Fall back using lan9645x_ptp_settime64 which is not exact */
 		struct timespec64 ts;
