@@ -572,8 +572,12 @@ static struct sk_buff *lan9645x_ptp_tx_irq_skb_match(struct lan9645x_port *port,
 	lan_rmw(PTP_TWOSTEP_CTRL_NXT_SET(1), PTP_TWOSTEP_CTRL_NXT, lan9645x,
 		PTP_TWOSTEP_CTRL);
 
-	if (WARN_ON(!skb_match))
+	if (!skb_match) {
+		dev_warn_ratelimited(lan9645x->dev,
+				     "port %d no queued frame for TX timestamp ID %u\n",
+				     port->chip_port, id);
 		return NULL;
+	}
 
 	spin_lock_irqsave(&lan9645x->ptp_ts_id_lock, flags);
 	lan9645x->ptp_skbs--;
