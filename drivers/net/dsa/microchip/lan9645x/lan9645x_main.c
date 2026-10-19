@@ -112,11 +112,84 @@ static int lan9645x_connect_tag_protocol(struct dsa_switch *ds,
 	}
 }
 
+static irqreturn_t lan9645x_ana_irq_handler(int virq, void *args)
+{
+	struct lan9645x *lan9645x = args;
+	bool ring, in;
+
+	ring = lan9645x_mrp_ring_open(lan9645x);
+	in = lan9645x_mrp_in_open(lan9645x);
+
+	return (ring || in) ? IRQ_HANDLED : IRQ_NONE;
+}
+
+static void lan9645x_free_irqs(struct lan9645x *lan9645x)
+{
+	if (lan9645x->ana_irq > 0)
+		free_irq(lan9645x->ana_irq, lan9645x);
+
+	if (lan9645x->ptp && lan9645x->ptp_ext_irq > 0)
+		free_irq(lan9645x->ptp_ext_irq, lan9645x);
+
+	if (lan9645x->ptp)
+		free_irq(lan9645x->ptp_irq, lan9645x);
+}
+
+static int lan9645x_request_irqs(struct lan9645x *lan9645x)
+{
+	struct device *dev = lan9645x->dev;
+	int err;
+
+	if (lan9645x->ptp) {
+		err = request_threaded_irq(lan9645x->ptp_irq, NULL,
+					   lan9645x_ptp_irq_handler,
+					   IRQF_ONESHOT, "lan9645x ptp irq",
+					   lan9645x);
+		if (err)
+			return dev_err_probe(dev, err, "Unable to use ptp irq");
+
+		if (lan9645x->ptp_ext_irq > 0) {
+			err = request_threaded_irq(lan9645x->ptp_ext_irq, NULL,
+						   lan9645x_ptp_ext_irq_handler,
+						   IRQF_ONESHOT,
+						   "lan9645x ptp-ext irq",
+						   lan9645x);
+			if (err) {
+				dev_err_probe(dev, err,
+					      "Unable to use ptp-ext irq");
+				goto err_free_ptp;
+			}
+		}
+	}
+
+	if (lan9645x->ana_irq > 0) {
+		err = request_threaded_irq(lan9645x->ana_irq, NULL,
+					   lan9645x_ana_irq_handler,
+					   IRQF_ONESHOT, "lan9645x ana irq",
+					   lan9645x);
+		if (err) {
+			dev_err_probe(dev, err, "Unable to use ana irq");
+			goto err_free_ptp_ext;
+		}
+	}
+
+	return 0;
+
+err_free_ptp_ext:
+	if (lan9645x->ptp && lan9645x->ptp_ext_irq > 0)
+		free_irq(lan9645x->ptp_ext_irq, lan9645x);
+err_free_ptp:
+	if (lan9645x->ptp)
+		free_irq(lan9645x->ptp_irq, lan9645x);
+	return err;
+}
+
 static void lan9645x_teardown(struct dsa_switch *ds)
 {
 	struct lan9645x *lan9645x = ds->priv;
 
 	lan9645x_stats_deinit(lan9645x);
+	lan9645x_free_irqs(lan9645x);
 	cancel_work_sync(&lan9645x->host_flood_work);
 
 	for (int port = 0; port < lan9645x->num_phys_ports; port++)
@@ -210,17 +283,6 @@ static int lan9645x_get_max_mtu(struct dsa_switch *ds, int port)
 	}
 
 	return max_mtu;
-}
-
-static irqreturn_t lan9645x_ana_irq_handler(int virq, void *args)
-{
-	struct lan9645x *lan9645x = args;
-	bool ring, in;
-
-	ring = lan9645x_mrp_ring_open(lan9645x);
-	in = lan9645x_mrp_in_open(lan9645x);
-
-	return (ring || in) ? IRQ_HANDLED : IRQ_NONE;
 }
 
 static int lan9645x_port_init(struct lan9645x *lan9645x, int port)
@@ -558,6 +620,8 @@ static int lan9645x_setup(struct dsa_switch *ds)
 		lan9645x->ptp_ext_irq = platform_get_irq_byname(to_platform_device(dev),
 								"lan9645x-ptp-ext");
 	}
+	lan9645x->ana_irq = platform_get_irq_byname(to_platform_device(dev),
+						    "lan9645x-ana");
 
 	err = lan9645x_tag_npi_setup(ds);
 	if (err) {
@@ -775,40 +839,6 @@ static int lan9645x_setup(struct dsa_switch *ds)
 	ds->fdb_isolation = true;
 	ds->max_num_bridges = NUM_PHYS_PORTS;
 
-	if (lan9645x->ptp) {
-		err = devm_request_threaded_irq(dev, lan9645x->ptp_irq, NULL,
-						lan9645x_ptp_irq_handler,
-						IRQF_ONESHOT,
-						"lan9645x ptp irq", lan9645x);
-		if (err)
-			return dev_err_probe(dev, err, "Unable to use ptp irq");
-
-		if (lan9645x->ptp_ext_irq > 0) {
-			err = devm_request_threaded_irq(dev,
-							lan9645x->ptp_ext_irq,
-							NULL,
-							lan9645x_ptp_ext_irq_handler,
-							IRQF_ONESHOT,
-							"lan9645x ptp-ext irq",
-							lan9645x);
-			if (err)
-				return dev_err_probe(dev, err,
-						     "Unable to use ptp-ext irq");
-		}
-	}
-
-	lan9645x->ana_irq = platform_get_irq_byname(to_platform_device(lan9645x->dev),
-						    "lan9645x-ana");
-	if (lan9645x->ana_irq > 0) {
-		err = devm_request_threaded_irq(lan9645x->dev, lan9645x->ana_irq,
-						NULL, lan9645x_ana_irq_handler,
-						IRQF_ONESHOT, "lan9645x ana irq",
-						lan9645x);
-		if (err)
-			return dev_err_probe(lan9645x->dev, err,
-					     "Unable to use ana irq");
-	}
-
 	lan9645x_taprio_init(lan9645x);
 
 	err = lan9645x_netlink_qos_init(lan9645x);
@@ -834,6 +864,10 @@ static int lan9645x_setup(struct dsa_switch *ds)
 		dev_err(dev, "Failed to register devlink shared buffers. err=%d\n", err);
 		return err;
 	}
+
+	err = lan9645x_request_irqs(lan9645x);
+	if (err)
+		return err;
 
 	lan9645x_stats_init(lan9645x);
 
