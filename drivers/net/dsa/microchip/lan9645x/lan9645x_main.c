@@ -215,6 +215,7 @@ static void lan9645x_teardown(struct dsa_switch *ds)
 	mutex_destroy(&lan9645x->link_isdx_lock);
 	mutex_destroy(&lan9645x->psfp_lock);
 	mutex_destroy(&lan9645x->esdx_lock);
+	mutex_destroy(&lan9645x->tx_lock);
 }
 
 static void lan9645x_port_phylink_get_caps(struct dsa_switch *ds, int port,
@@ -570,8 +571,10 @@ static int lan9645x_setup(struct dsa_switch *ds)
 	lan9645x->ports = devm_kcalloc(lan9645x->dev, lan9645x->num_phys_ports,
 				       sizeof(struct lan9645x_port *),
 				       GFP_KERNEL);
-	if (!lan9645x->ports)
-		return -ENOMEM;
+	if (!lan9645x->ports) {
+		err = -ENOMEM;
+		goto err_debugfs;
+	}
 
 	for (int port = 0; port < lan9645x->num_phys_ports; port++) {
 		struct lan9645x_port *p;
@@ -581,7 +584,8 @@ static int lan9645x_setup(struct dsa_switch *ds)
 		if (!p) {
 			dev_err(lan9645x->dev,
 				"failed to allocate port memory\n");
-			return -ENOMEM;
+			err = -ENOMEM;
+			goto err_debugfs;
 		}
 
 		p->lan9645x = lan9645x;
@@ -598,19 +602,19 @@ static int lan9645x_setup(struct dsa_switch *ds)
 	err = lan9645x_parse_ports_node(lan9645x);
 	if (err) {
 		dev_err(dev, "Lan9645x setup: failed to parse ports node.");
-		return err;
+		goto err_debugfs;
 	}
 
 	err = lan9645x_vcap_init(lan9645x);
 	if (err) {
 		dev_err(dev, "Lan9645x setup: failed to setup VCAP.\n");
-		return err;
+		goto err_debugfs;
 	}
 
 	err = lan9645x_streamt_init(lan9645x);
 	if (err) {
 		dev_err(dev, "Lan9645x setup: failed to setup stream table err: %d\n", err);
-		return err;
+		goto err_vcap;
 	}
 
 	lan9645x->ptp_irq = platform_get_irq_byname(to_platform_device(dev),
@@ -626,7 +630,7 @@ static int lan9645x_setup(struct dsa_switch *ds)
 	err = lan9645x_tag_npi_setup(ds);
 	if (err) {
 		dev_err(dev, "Lan9645x setup: failed to setup NPI port.\n");
-		return err;
+		goto err_streamt;
 	}
 
 	INIT_LIST_HEAD(&lan9645x->link_isdx);
@@ -636,29 +640,51 @@ static int lan9645x_setup(struct dsa_switch *ds)
 	mutex_init(&lan9645x->tx_lock);
 	lan9645x_mac_init(lan9645x);
 	err = lan9645x_vlan_init(lan9645x);
-	if (err)
-		return dev_err_probe(dev, err, "VLAN init error");
+	if (err) {
+		dev_err_probe(dev, err, "VLAN init error");
+		goto err_mac;
+	}
 	err = lan9645x_qos_init(lan9645x);
-	if (err)
-		return dev_err_probe(dev, err, "QOS init error");
+	if (err) {
+		dev_err_probe(dev, err, "QOS init error");
+		goto err_mac;
+	}
 	lan9645x_mdb_init(lan9645x);
 	err = lan9645x_ptp_init(lan9645x);
-	if (err)
-		return dev_err_probe(dev, err, "PTP init error");
-	lan9645x_hsr_prp_init(lan9645x);
+	if (err) {
+		dev_err_probe(dev, err, "PTP init error");
+		goto err_mdb;
+	}
+	err = lan9645x_hsr_prp_init(lan9645x);
+	if (err) {
+		dev_err_probe(dev, err, "HSR/PRP init error");
+		goto err_ptp;
+	}
 
 	/* ESDX index 0 is not useful and counts as no-esdx, similar to ISDX */
 	set_bit(0, lan9645x->esdx_mask);
 	err = lan9645x_fp_init(lan9645x);
-	if (err)
-		return dev_err_probe(dev, err, "FP init error");
+	if (err) {
+		dev_err_probe(dev, err, "FP init error");
+		goto err_hsr_prp;
+	}
 
 	err = lan9645x_bum_init(lan9645x);
-	if (err)
-		return dev_err_probe(dev, err, "BUM init error");
+	if (err) {
+		dev_err_probe(dev, err, "BUM init error");
+		goto err_fp;
+	}
 
-	lan9645x_afi_init(lan9645x);
-	lan9645x_mrp_init(lan9645x);
+	err = lan9645x_afi_init(lan9645x);
+	if (err) {
+		dev_err_probe(dev, err, "AFI init error");
+		goto err_bum;
+	}
+	err = lan9645x_mrp_init(lan9645x);
+	if (err) {
+		dev_err_probe(dev, err, "MRP init error");
+		goto err_afi;
+	}
 
 	/* Link Aggregation Mode: NETDEV_LAG_HASH_L2 */
 	lan_wr(ANA_AGGR_CFG_AC_SMAC_ENA |
@@ -844,30 +870,30 @@ static int lan9645x_setup(struct dsa_switch *ds)
 	err = lan9645x_netlink_qos_init(lan9645x);
 	if (err) {
 		dev_err(dev, "Failed to init QOS netlink api. err=%d", err);
-		return err;
+		goto err_taprio;
 	}
 
 	err = lan9645x_netlink_frer_init(lan9645x);
 	if (err) {
 		dev_err(dev, "Failed to init FRER netlink api. err=%d", err);
-		return err;
+		goto err_netlink_qos;
 	}
 
 	err = lan9645x_netlink_fp_init(lan9645x);
 	if (err) {
 		dev_err(dev, "Failed to init Frame Preemption netlink api. err=%d", err);
-		return err;
+		goto err_netlink_frer;
 	}
 
 	err = lan9645x_devlink_sb_register(lan9645x);
 	if (err) {
 		dev_err(dev, "Failed to register devlink shared buffers. err=%d\n", err);
-		return err;
+		goto err_netlink_fp;
 	}
 
 	err = lan9645x_request_irqs(lan9645x);
 	if (err)
-		return err;
+		goto err_devlink_sb;
 
 	lan9645x_stats_init(lan9645x);
 
@@ -877,6 +903,44 @@ static int lan9645x_setup(struct dsa_switch *ds)
 		 lan9645x->num_phys_ports - lan9645x->num_port_dis);
 
 	return 0;
+
+err_devlink_sb:
+	lan9645x_devlink_sb_unregister(lan9645x);
+err_netlink_fp:
+	lan9645x_netlink_fp_uninit();
+err_netlink_frer:
+	lan9645x_netlink_frer_uninit();
+err_netlink_qos:
+	lan9645x_netlink_qos_uninit();
+err_taprio:
+	lan9645x_taprio_deinit(lan9645x);
+	lan9645x_mrp_uninit(lan9645x);
+err_afi:
+	lan9645x_afi_deinit(lan9645x);
+err_bum:
+	lan9645x_bum_deinit(lan9645x);
+err_fp:
+	lan9645x_fp_deinit(lan9645x);
+err_hsr_prp:
+	lan9645x_hsr_prp_deinit(lan9645x);
+err_ptp:
+	lan9645x_ptp_deinit(lan9645x);
+err_mdb:
+	lan9645x_mdb_deinit(lan9645x);
+err_mac:
+	lan9645x_mac_deinit(lan9645x);
+	mutex_destroy(&lan9645x->tx_lock);
+	mutex_destroy(&lan9645x->esdx_lock);
+	mutex_destroy(&lan9645x->psfp_lock);
+	mutex_destroy(&lan9645x->link_isdx_lock);
+	lan9645x_npi_port_deinit(lan9645x, lan9645x->npi);
+err_streamt:
+	lan9645x_streamt_deinit(lan9645x);
+err_vcap:
+	lan9645x_vcap_deinit(lan9645x);
+err_debugfs:
+	debugfs_remove_recursive(lan9645x->debugfs_root);
+	return err;
 }
 
 static int lan9645x_port_set_mac_address(struct dsa_switch *ds, int port,
