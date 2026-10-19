@@ -306,10 +306,16 @@ static irqreturn_t lan9645x_oic_thread_fn(int virq, void *dev_id)
 static int lan9645x_oic_domain_init(struct irq_domain *d)
 {
 	struct lan9645x_oic_data *oic = d->host_data;
+	const char *name;
+
+	name = devm_kasprintf(oic->dev, GFP_KERNEL, "lan9645x-%s-oic",
+			      dev_name(oic->dev->parent));
+	if (!name)
+		return -ENOMEM;
 
 	return devm_request_threaded_irq(oic->dev, oic->irq, NULL,
-					 lan9645x_oic_thread_fn, IRQF_ONESHOT,
-					 "lan9645x-oic-irq", oic);
+					 lan9645x_oic_thread_fn,
+					 IRQF_ONESHOT | IRQF_SHARED, name, oic);
 }
 
 static int lan9645x_oic_probe(struct platform_device *pdev)
