@@ -197,25 +197,25 @@ static void lan9645x_teardown(struct dsa_switch *ds)
 
 	debugfs_remove_recursive(lan9645x->debugfs_root);
 	lan9645x_devlink_sb_unregister(lan9645x);
-	lan9645x_afi_deinit(lan9645x);
-	lan9645x_mrp_uninit(lan9645x);
 	lan9645x_netlink_fp_uninit();
 	lan9645x_netlink_frer_uninit();
 	lan9645x_netlink_qos_uninit();
-	lan9645x_fp_deinit(lan9645x);
 	lan9645x_taprio_deinit(lan9645x);
-	lan9645x_npi_port_deinit(lan9645x, lan9645x->npi);
-	lan9645x_mac_deinit(lan9645x);
-	lan9645x_mdb_deinit(lan9645x);
-	lan9645x_ptp_deinit(lan9645x);
+	lan9645x_mrp_uninit(lan9645x);
+	lan9645x_afi_deinit(lan9645x);
+	lan9645x_bum_deinit(lan9645x);
+	lan9645x_fp_deinit(lan9645x);
 	lan9645x_hsr_prp_deinit(lan9645x);
+	lan9645x_ptp_deinit(lan9645x);
+	lan9645x_mdb_deinit(lan9645x);
+	lan9645x_mac_deinit(lan9645x);
+	mutex_destroy(&lan9645x->tx_lock);
+	mutex_destroy(&lan9645x->esdx_lock);
+	mutex_destroy(&lan9645x->psfp_lock);
+	mutex_destroy(&lan9645x->link_isdx_lock);
+	lan9645x_npi_port_deinit(lan9645x, lan9645x->npi);
 	lan9645x_streamt_deinit(lan9645x);
 	lan9645x_vcap_deinit(lan9645x);
-	lan9645x_bum_deinit(lan9645x);
-	mutex_destroy(&lan9645x->link_isdx_lock);
-	mutex_destroy(&lan9645x->psfp_lock);
-	mutex_destroy(&lan9645x->esdx_lock);
-	mutex_destroy(&lan9645x->tx_lock);
 }
 
 static void lan9645x_port_phylink_get_caps(struct dsa_switch *ds, int port,
