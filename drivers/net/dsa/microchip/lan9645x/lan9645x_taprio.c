@@ -533,13 +533,56 @@ static void lan9645x_taprio_guard_bands_reset(struct lan9645x_port *p)
 		TAS_TAS_PROFILE_CONFIG(p->chip_port));
 }
 
+static int lan9645x_taprio_check(struct tc_taprio_qopt_offload *qopt)
+{
+	u64 calculated_cycle_time = 0;
+	int i;
+
+	if (qopt->cycle_time_extension) {
+		NL_SET_ERR_MSG_MOD(qopt->extack,
+				   "Cycle time extension not supported");
+		return -EOPNOTSUPP;
+	}
+
+	if (qopt->cycle_time > TAS_MAX_CYCLE_TIME_NS) {
+		NL_SET_ERR_MSG_MOD(qopt->extack,
+				   "Cycle time exceeds maximum (999999999 ns)");
+		return -EINVAL;
+	}
+
+	for (i = 0; i < qopt->num_entries; i++) {
+		if (qopt->entries[i].interval < TAS_MIN_CYCLE_TIME_NS) {
+			NL_SET_ERR_MSG_MOD(qopt->extack,
+					   "Entry interval below minimum (1 us)");
+			return -EINVAL;
+		}
+		if (qopt->entries[i].interval > TAS_MAX_CYCLE_TIME_NS) {
+			NL_SET_ERR_MSG_MOD(qopt->extack,
+					   "Entry interval exceeds maximum");
+			return -EINVAL;
+		}
+		calculated_cycle_time += qopt->entries[i].interval;
+	}
+	if (calculated_cycle_time > TAS_MAX_CYCLE_TIME_NS) {
+		NL_SET_ERR_MSG_MOD(qopt->extack,
+				   "Total entry time exceeds maximum");
+		return -EINVAL;
+	}
+	if (qopt->cycle_time < calculated_cycle_time) {
+		NL_SET_ERR_MSG_MOD(qopt->extack,
+				   "Cycle time less than sum of entry intervals");
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
 int lan9645x_taprio_add(struct lan9645x *lan9645x, int port,
 			struct tc_taprio_qopt_offload *qopt)
 {
 	struct lan9645x_port *p = lan9645x_to_port(lan9645x, port);
-	int i, err = 0, new_list, obsolete, gcl_base;
+	int err = 0, new_list, obsolete, gcl_base;
 	u64 cycle_time = qopt->cycle_time;
-	u64 calculated_cycle_time = 0;
 	struct timespec64 ts;
 	ktime_t base_time;
 
@@ -547,47 +590,9 @@ int lan9645x_taprio_add(struct lan9645x *lan9645x, int port,
 
 	lan9645x_taprio_flush_pending_gcl(lan9645x);
 
-	if (qopt->cycle_time_extension) {
-		NL_SET_ERR_MSG_MOD(qopt->extack,
-				   "Cycle time extension not supported");
-		err = -EOPNOTSUPP;
+	err = lan9645x_taprio_check(qopt);
+	if (err)
 		goto out;
-	}
-
-	if (cycle_time > TAS_MAX_CYCLE_TIME_NS) {
-		NL_SET_ERR_MSG_MOD(qopt->extack,
-				   "Cycle time exceeds maximum (999999999 ns)");
-		err = -EINVAL;
-		goto out;
-	}
-
-	for (i = 0; i < qopt->num_entries; i++) {
-		if (qopt->entries[i].interval < TAS_MIN_CYCLE_TIME_NS) {
-			NL_SET_ERR_MSG_MOD(qopt->extack,
-					   "Entry interval below minimum (1 us)");
-			err = -EINVAL;
-			goto out;
-		}
-		if (qopt->entries[i].interval > TAS_MAX_CYCLE_TIME_NS) {
-			NL_SET_ERR_MSG_MOD(qopt->extack,
-					   "Entry interval exceeds maximum");
-			err = -EINVAL;
-			goto out;
-		}
-		calculated_cycle_time += qopt->entries[i].interval;
-	}
-	if (calculated_cycle_time > TAS_MAX_CYCLE_TIME_NS) {
-		NL_SET_ERR_MSG_MOD(qopt->extack,
-				   "Total entry time exceeds maximum");
-		err = -EINVAL;
-		goto out;
-	}
-	if (cycle_time < calculated_cycle_time) {
-		NL_SET_ERR_MSG_MOD(qopt->extack,
-				   "Cycle time less than sum of entry intervals");
-		err = -EINVAL;
-		goto out;
-	}
 
 	lan9645x_new_base_time(lan9645x, cycle_time, qopt->base_time, &base_time);
 
