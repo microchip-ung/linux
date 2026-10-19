@@ -53,38 +53,32 @@ static void mrp_ring_loc_notify(struct mrp_instance *mrp_inst,
 				enum br_mrp_port_role_type role)
 {
 	struct mrp_port *mrp_port = mrp_find_port(mrp_inst, role);
+	enum mrp_interrupt_status status;
 
 	if (!mrp_port)
 		return;
 
-	if (mrp_port->ring_intr_status == MRP_INTERRUPT_STATUS_OPEN) {
+	status = xchg(&mrp_port->ring_intr_status, MRP_INTERRUPT_STATUS_NONE);
+	if (status == MRP_INTERRUPT_STATUS_OPEN)
 		br_mrp_ring_port_open(mrp_port->dev, true);
-		mrp_port->ring_intr_status = MRP_INTERRUPT_STATUS_NONE;
-	}
-
-	if (mrp_port->ring_intr_status == MRP_INTERRUPT_STATUS_CLOSED) {
+	else if (status == MRP_INTERRUPT_STATUS_CLOSED)
 		br_mrp_ring_port_open(mrp_port->dev, false);
-		mrp_port->ring_intr_status = MRP_INTERRUPT_STATUS_NONE;
-	}
 }
 
 static void mrp_in_loc_notify(struct mrp_instance *mrp_inst,
 			      enum br_mrp_port_role_type role)
 {
 	struct mrp_port *mrp_port = mrp_find_port(mrp_inst, role);
+	enum mrp_interrupt_status status;
 
 	if (!mrp_port)
 		return;
 
-	if (mrp_port->in_intr_status == MRP_INTERRUPT_STATUS_OPEN) {
+	status = xchg(&mrp_port->in_intr_status, MRP_INTERRUPT_STATUS_NONE);
+	if (status == MRP_INTERRUPT_STATUS_OPEN)
 		br_mrp_in_port_open(mrp_port->dev, true);
-		mrp_port->in_intr_status = MRP_INTERRUPT_STATUS_NONE;
-	}
-
-	if (mrp_port->in_intr_status == MRP_INTERRUPT_STATUS_CLOSED) {
+	else if (status == MRP_INTERRUPT_STATUS_CLOSED)
 		br_mrp_in_port_open(mrp_port->dev, false);
-		mrp_port->in_intr_status = MRP_INTERRUPT_STATUS_NONE;
-	}
 }
 
 static void mrp_ring_loc_work(struct work_struct *work)
@@ -738,6 +732,7 @@ EXPORT_SYMBOL_GPL(mrp_del_in_port);
 
 bool mrp_ring_interrupt(struct mrp_control *mrp_ctrl)
 {
+	enum mrp_interrupt_status status;
 	struct mrp_instance *mrp_inst;
 	bool is_interrupt = false;
 	struct mrp_port *mrp_port;
@@ -753,9 +748,12 @@ bool mrp_ring_interrupt(struct mrp_control *mrp_ctrl)
 			if (mrp_port->role == BR_MRP_PORT_ROLE_INTER)
 				continue;
 
-			mrp_port->ring_intr_status = mrp_port_get_ring_interrupt_status(mrp_port);
-			if (mrp_port->ring_intr_status != MRP_INTERRUPT_STATUS_NONE)
-				is_interrupt = true;
+			status = mrp_port_get_ring_interrupt_status(mrp_port);
+			if (status == MRP_INTERRUPT_STATUS_NONE)
+				continue;
+
+			WRITE_ONCE(mrp_port->ring_intr_status, status);
+			is_interrupt = true;
 		}
 
 		if (is_interrupt) {
@@ -773,6 +771,7 @@ EXPORT_SYMBOL_GPL(mrp_ring_interrupt);
 
 bool mrp_in_interrupt(struct mrp_control *mrp_ctrl)
 {
+	enum mrp_interrupt_status status;
 	struct mrp_instance *mrp_inst;
 	bool is_interrupt = false;
 	struct mrp_port *mrp_port;
@@ -785,9 +784,12 @@ bool mrp_in_interrupt(struct mrp_control *mrp_ctrl)
 			if (!mrp_port)
 				continue;
 
-			mrp_port->in_intr_status = mrp_port_get_in_interrupt_status(mrp_port);
-			if (mrp_port->in_intr_status != MRP_INTERRUPT_STATUS_NONE)
-				is_interrupt = true;
+			status = mrp_port_get_in_interrupt_status(mrp_port);
+			if (status == MRP_INTERRUPT_STATUS_NONE)
+				continue;
+
+			WRITE_ONCE(mrp_port->in_intr_status, status);
+			is_interrupt = true;
 		}
 
 		if (is_interrupt) {
@@ -889,6 +891,8 @@ int mrp_port_set_ring_role(struct mrp_port *mrp_port,
 		mrp_port_rewrite_ring_test(mrp_port, false);
 		mrp_port_process_ring_test(mrp_port, false);
 		cancel_delayed_work(&mrp_inst->ring_loc_work);
+		WRITE_ONCE(mrp_port->ring_intr_status,
+			   MRP_INTERRUPT_STATUS_NONE);
 		break;
 	default:
 		break;
@@ -1144,6 +1148,8 @@ int mrp_port_set_in_role(struct mrp_port *mrp_port,
 		mrp_port_process_in_test(mrp_port, false);
 
 		cancel_delayed_work(&mrp_inst->in_loc_work);
+		WRITE_ONCE(mrp_port->in_intr_status,
+			   MRP_INTERRUPT_STATUS_NONE);
 		break;
 	default:
 		break;

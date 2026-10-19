@@ -316,8 +316,15 @@ enum sparx5_tas_link_speed {
 #define TAS_NUM_GCL		10000 /* Total number of TAS GCL entries */
 #define TAS_NUM_PROFILES	100 /* sparx5 TAS profiles */
 
-/* Reset value of HSCH_TAS_QMAXSDU_CFG.QMAXSDU_VAL, in units of 64 bytes */
-#define TAS_QMAXSDU_DEFAULT	24
+/* HSCH_TAS_QMAXSDU_CFG.QMAXSDU_VAL, the guard band, counts 64 byte units */
+#define TAS_QMAXSDU_UNIT	64
+
+/* sparx5 only: a frame selected just before the guard band still waits
+ * behind earlier frames in the port's transmit buffer. Measured as up to
+ * about 950 bytes at 1G and 770 bytes at 10G, so add 1 KB (16 units) to
+ * the guard band. lan969x compensates in hardware.
+ */
+#define TAS_SPARX5_TX_LEAD	(1024 / TAS_QMAXSDU_UNIT)
 
 /* HSCH_TAS_GCL_CTRL_CFG.OP_TYPE (lan969x only).
  *
@@ -357,8 +364,9 @@ enum sparx5_tas_op_type {
  * On sparx5 a TAS list whose schedule holds the MAC takes a normal and a
  * hold profile of its own instead, see sparx5_tas_prof_get().
  *
- * Without frame preemption the default guard band of 1536 bytes is used
- * on all queues. With frame preemption, see sparx5_tas_fp_update().
+ * Without frame preemption all queues are guard banded for a frame of the
+ * port MTU, plus the transmit lead on sparx5, see sparx5_tas_gb(). With frame
+ * preemption, see sparx5_tas_fp_update().
  *
  * These are the possible combinations of states for the two TAS list in a
  * running system (the temporary states ADVANCING and TERMINATING are not
@@ -889,6 +897,33 @@ err_put:
 	return -ENOSPC;
 }
 
+/* Largest frame of a traffic class, in bytes: its taprio queueMaxSDU, or
+ * the port MTU, plus the Ethernet header, two VLAN tags and the FCS. At
+ * least one guard band unit, so a small queueMaxSDU keeps a guard band.
+ */
+static u32 sparx5_tas_frame_size(struct sparx5_port *port, int tc)
+{
+	u32 sdu = port->tas_max_sdu[tc] ?: READ_ONCE(port->ndev->mtu);
+
+	return max_t(u32,
+		     sdu + ETH_HLEN + 2 * VLAN_HLEN + ETH_FCS_LEN,
+		     TAS_QMAXSDU_UNIT);
+}
+
+/* Guard band of a traffic class, in units of 64 bytes. Rounded up, so the
+ * frame fits, plus the sparx5 transmit lead.
+ */
+static u32 sparx5_tas_gb(struct sparx5_port *port, int tc)
+{
+	u32 gb = DIV_ROUND_UP(sparx5_tas_frame_size(port, tc),
+			      TAS_QMAXSDU_UNIT);
+
+	if (is_sparx5(port->sparx5))
+		gb += TAS_SPARX5_TX_LEAD;
+
+	return min_t(u32, gb, HSCH_TAS_QMAXSDU_CFG_QMAXSDU_VAL_GET(U32_MAX));
+}
+
 /* Program a list profile: port and speed from the per port profile, the
  * marked classes, and a one fragment guard band for short_tcs (the hold
  * profile), the full guard band for the others.
@@ -907,8 +942,10 @@ static void sparx5_tas_prof_config(struct sparx5_port *port, int prof,
 		sparx5, HSCH_TAS_PROFILE_CONFIG(prof));
 
 	for (tc = 0; tc < SPX5_PRIOS; tc++) {
-		val = short_tcs & BIT(tc) ? port->fp.add_frag_size + 1 :
-		      TAS_QMAXSDU_DEFAULT;
+		if ((short_tcs & BIT(tc)) && !port->tas_max_sdu[tc])
+			val = port->fp.add_frag_size + 1;
+		else
+			val = sparx5_tas_gb(port, tc);
 		spx5_rmw(HSCH_TAS_QMAXSDU_CFG_QMAXSDU_VAL_SET(val),
 			 HSCH_TAS_QMAXSDU_CFG_QMAXSDU_VAL,
 			 sparx5,
@@ -1041,30 +1078,66 @@ static u8 sparx5_tas_list_update(struct sparx5_port *port, int slot, int list,
 	return unsafe;
 }
 
-/* lan969x: program the per traffic class guard band. QMAXSDU is how long
- * before a gate closes the scheduler stops selecting the class. A preemptible
- * class must not be guard banded where the gate close holds the MAC, the
- * Set-And-Hold-MAC preempts its in-flight frame instead. With the reset value
- * (a full frame) nothing is left in flight to preempt. Zero is the minimum;
- * the classes in zero_tcs get it, the others the reset value.
+/* Program the per traffic class guard band of the per port profile. QMAXSDU
+ * is how long before a gate closes the scheduler stops selecting the class.
+ * lan969x: a preemptible class must not be guard banded where the gate close
+ * holds the MAC, the Set-And-Hold-MAC preempts its in-flight frame instead.
+ * With a full frame guard band nothing is left in flight to preempt. A class
+ * with a queueMaxSDU is always guard banded for it.
+ *
+ * lan969x also discards frames larger than a class's queueMaxSDU while a
+ * schedule is installed. The discard limit shares QMAXSDU_VAL, so that guard
+ * band is rounded down. sparx5 has no such discard, so it does not advertise
+ * queueMaxSDU.
  */
 static void sparx5_tas_qmaxsdu_set(struct sparx5_port *port, u8 zero_tcs)
 {
-	u32 val;
+	struct sparx5 *sparx5 = port->sparx5;
+	u32 val, size, lsb;
+	bool disc;
 	int tc;
 
 	for (tc = 0; tc < SPX5_PRIOS; tc++) {
-		val = zero_tcs & BIT(tc) ? 0 : TAS_QMAXSDU_DEFAULT;
+		size = sparx5_tas_frame_size(port, tc);
+		lsb = size % TAS_QMAXSDU_UNIT;
+		disc = !is_sparx5(sparx5) && port->tas_active &&
+		       port->tas_max_sdu[tc];
+
+		if (disc)
+			val = size / TAS_QMAXSDU_UNIT;
+		else if ((zero_tcs & BIT(tc)) && !port->tas_max_sdu[tc])
+			val = 0;
+		else
+			val = sparx5_tas_gb(port, tc);
+
+		/* lan969x: VAL and LSB form one limit, keep the discard off
+		 * while they change.
+		 */
+		if (!is_sparx5(sparx5))
+			spx5_rmw(HSCH_QMAXSDU_DISC_CFG_QMAXSDU_DISC_ENA_SET(0),
+				 HSCH_QMAXSDU_DISC_CFG_QMAXSDU_DISC_ENA,
+				 sparx5,
+				 HSCH_QMAXSDU_DISC_CFG(port->portno, tc));
 
 		spx5_rmw(HSCH_TAS_QMAXSDU_CFG_QMAXSDU_VAL_SET(val),
 			 HSCH_TAS_QMAXSDU_CFG_QMAXSDU_VAL,
-			 port->sparx5,
+			 sparx5,
 			 HSCH_TAS_QMAXSDU_CFG(port->portno, tc));
+
+		if (is_sparx5(sparx5))
+			continue;
+
+		spx5_rmw(HSCH_QMAXSDU_DISC_CFG_QMAXSDU_LSB_SET(disc ? lsb : 0) |
+			 HSCH_QMAXSDU_DISC_CFG_QMAXSDU_DISC_ENA_SET(disc),
+			 HSCH_QMAXSDU_DISC_CFG_QMAXSDU_LSB |
+			 HSCH_QMAXSDU_DISC_CFG_QMAXSDU_DISC_ENA,
+			 sparx5,
+			 HSCH_QMAXSDU_DISC_CFG(port->portno, tc));
 	}
 }
 
 /* Rewrite the port's running lists (and new_list) for the active preemptible
- * set, then set the lan969x guard bands and HOLDADVANCE (one minimum
+ * set, then set the guard bands and the lan969x HOLDADVANCE (one minimum
  * fragment). Full guard bands during the rewrite, as entries change one by
  * one. Called with tas_lock held.
  */
@@ -1079,8 +1152,7 @@ static void __sparx5_tas_fp_update(struct sparx5_port *port, int new_list)
 
 	preemptible = port->tas_active ? sparx5_fp_preemptible(port) : 0;
 
-	if (!is_sparx5(sparx5))
-		sparx5_tas_qmaxsdu_set(port, 0);
+	sparx5_tas_qmaxsdu_set(port, 0);
 
 	for (slot = 0; slot < SPX5_TAS_ENTRIES_PER_PORT; slot++) {
 		list = sparx5_tas_list_index(port, slot);
@@ -1113,6 +1185,13 @@ static void __sparx5_tas_fp_update(struct sparx5_port *port, int new_list)
 static void sparx5_tas_fp_update(struct sparx5_port *port)
 {
 	__sparx5_tas_fp_update(port, -1);
+}
+
+void sparx5_tas_mtu_update(struct sparx5_port *port)
+{
+	mutex_lock(&port->sparx5->tas_lock);
+	__sparx5_tas_fp_update(port, -1);
+	mutex_unlock(&port->sparx5->tas_lock);
 }
 
 /* Setup GCLs for a specific list. The gate operations and profile references
@@ -1305,6 +1384,9 @@ int sparx5_tas_enable(struct sparx5_port *port,
 	if (err)
 		goto out;
 
+	for (i = 0; i < SPX5_PRIOS; i++)
+		port->tas_max_sdu[i] = qopt->max_sdu[i];
+
 	port->tas_active = true;
 	__sparx5_tas_fp_update(port, new_list);
 
@@ -1360,6 +1442,7 @@ int sparx5_tas_disable(struct sparx5_port *port)
 	 * ends its cycle before it stops, so its last operation releases.
 	 */
 	port->tas_active = false;
+	memset(port->tas_max_sdu, 0, sizeof(port->tas_max_sdu));
 	__sparx5_tas_fp_update(port, -1);
 
 	err = sparx5_tas_shutdown_pending(port);

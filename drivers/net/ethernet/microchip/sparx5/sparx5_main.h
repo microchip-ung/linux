@@ -366,6 +366,8 @@ struct sparx5_port {
 	int tas_prof[SPX5_TAS_ENTRIES_PER_PORT][SPX5_TAS_PROF_NUM];
 	/* A taprio schedule is installed on the port */
 	bool tas_active;
+	/* taprio queueMaxSDU per traffic class, 0 when not limited */
+	u32 tas_max_sdu[SPX5_PRIOS];
 	struct sparx5_port_tc tc;
 
 	struct mrp_port *mrp_port;

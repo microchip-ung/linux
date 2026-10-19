@@ -105,31 +105,28 @@ static int lan966x_afi_frm_set_rm(struct lan966x *lan966x, s32 frm_idx)
 	return 0;
 }
 
-static void lan966x_afi_frm_gone_get(struct lan966x *lan966x,
-				     u8 *const frm_gone, s32 frm_idx)
+static u32 lan966x_afi_frm_part1_get(struct lan966x *lan966x, s32 frm_idx)
 {
-	u32 frm_tbl_part1;
-
-	frm_tbl_part1 = lan_rd(lan966x, AFI_FRM_ENTRY_PART1(frm_idx));
-	*frm_gone = FIELD_GET(LAN966X_AFI_FRM_TBL_PART1_GONE_MASK,
-			      frm_tbl_part1);
+	return lan_rd(lan966x, AFI_FRM_ENTRY_PART1(frm_idx));
 }
 
-static bool lan966x_afi_frm_gone_wait(struct lan966x *lan966x, u32 idx,
-				      u32 port_no, s32 frm_idx, bool is_dti)
+static int lan966x_afi_frm_gone_wait(struct lan966x *lan966x, u32 idx,
+				     u32 port_no, s32 frm_idx, bool is_dti)
 {
-	u32 poll_cnt, poll_cnt_max;
-	u8 frm_gone = 0;
+	u32 val;
+	int err;
 
-	poll_cnt_max = (lan966x->afi_ctrl->consts->slow_inj_cnt * 4) / 50;
+	err = read_poll_timeout(lan966x_afi_frm_part1_get, val,
+				FIELD_GET(LAN966X_AFI_FRM_TBL_PART1_GONE_MASK, val),
+				LAN966X_WAIT_AFI_SLEEP_US,
+				LAN966X_WAIT_AFI_TIMEOUT_US, false,
+				lan966x, frm_idx);
+	if (err)
+		dev_warn(lan966x->dev,
+			 "%s %u port %u: frame %d not removed\n",
+			 is_dti ? "DTI" : "TTI", idx, port_no, frm_idx);
 
-	/* Poll for FRM_GONE == 1 for last frame */
-	/* Replace with a readx_poll_timeout */
-	poll_cnt = 0;
-	while (!frm_gone && poll_cnt++ < poll_cnt_max)
-		lan966x_afi_frm_gone_get(lan966x, &frm_gone, frm_idx);
-
-	return frm_gone != 0;
+	return err;
 }
 
 static int lan966x_afi_frm_get_ctrl(struct lan966x *lan966x)
@@ -336,6 +333,15 @@ static int lan966x_afi_tti_frm_rm_inj(struct afi_control *afi, u32 tti_idx)
 			tti_idx);
 		return -EINVAL;
 	}
+
+	/* A TTI that has not been started holds the frame pointer and queue
+	 * from reset or from a previous user of the index. Set them before
+	 * injecting the frame for removal, otherwise the AFI injects the
+	 * wrong frame table entry and this frame is never removed.
+	 */
+	lan966x_afi_tti_qu_ref_update(lan966x, tti_idx);
+	lan_wr(AFI_TTI_FRM_FRM_PTR_SET(tti->frm_idx),
+	       lan966x, AFI_TTI_FRM(tti_idx));
 
 	ret = lan966x_afi_frm_set_rm(lan966x, tti->frm_idx);
 	if (ret)
