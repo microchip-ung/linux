@@ -51,7 +51,7 @@
  *                 current cycle_time before transitioning to ADMIN
  *
  *   ADMIN -> ADVANCING -> PENDING -> OPERATING (normal activation)
- *   OPERATING -> TERMINATING -> ADMIN          (normal deactivation)
+ *   OPERATING -> TERMINATING -> ADMIN          (obsoleted by another list)
  *   any state -> ADMIN                         (forced by software)
  */
 
@@ -267,85 +267,16 @@ static void lan9645x_taprio_sync_lists(struct lan9645x *lan9645x)
 		lan9645x_taprio_port_sync_lists(p);
 }
 
-static int lan9645x_taprio_shutdown_pending(struct lan9645x_port *p)
+static int lan9645x_taprio_shutdown_all(struct lan9645x_port *p)
 {
 	struct lan9645x *lan9645x = p->lan9645x;
-	int i, list, state;
-	unsigned long end;
+	int err;
 
-	for (i = 0; i < TAS_ENTRIES_PER_PORT; i++) {
-		list = p->tas.list_base + i;
-		lan9645x_taprio_set_list_num(lan9645x, list);
-
-		state = lan9645x_taprio_list_state_get(lan9645x);
-		if (state != TAS_STATE_ADVANCING &&
-		    state != TAS_STATE_PENDING)
-			continue;
-
-		end = jiffies + msecs_to_jiffies(TAS_TIMEOUT_MS);
-		do {
-			lan_rmw(TAS_TAS_LIST_STATE_LIST_STATE_SET(TAS_STATE_ADMIN),
-				TAS_TAS_LIST_STATE_LIST_STATE,
-				lan9645x, TAS_TAS_LIST_STATE);
-
-			state = lan9645x_taprio_list_state_get(lan9645x);
-			if (state == TAS_STATE_ADMIN)
-				break;
-
-			cond_resched();
-		} while (!time_after(jiffies, end));
-
-		if (state != TAS_STATE_ADMIN)
-			return -ETIME;
-	}
-
-	return 0;
-}
-
-static int lan9645x_taprio_shutdown_operating(struct lan9645x_port *p)
-{
-	struct lan9645x *lan9645x = p->lan9645x;
-	int i, list, state;
-	unsigned long end;
-
-	for (i = 0; i < TAS_ENTRIES_PER_PORT; i++) {
-		list = p->tas.list_base + i;
-		lan9645x_taprio_set_list_num(lan9645x, list);
-
-		state = lan9645x_taprio_list_state_get(lan9645x);
-		if (state != TAS_STATE_OPERATING)
-			continue;
-
-		end = jiffies + msecs_to_jiffies(TAS_TIMEOUT_MS);
-		do {
-			lan_rmw(TAS_TAS_LIST_STATE_LIST_STATE_SET(TAS_STATE_TERMINATING),
-				TAS_TAS_LIST_STATE_LIST_STATE,
-				lan9645x, TAS_TAS_LIST_STATE);
-
-			state = lan9645x_taprio_list_state_get(lan9645x);
-			if (state == TAS_STATE_TERMINATING ||
-			    state == TAS_STATE_ADMIN)
-				break;
-
-			cond_resched();
-		} while (!time_after(jiffies, end));
-
-		if (state != TAS_STATE_TERMINATING &&
-		    state != TAS_STATE_ADMIN)
-			return -ETIME;
-
-		end = jiffies + msecs_to_jiffies(TAS_TIMEOUT_MS);
-		do {
-			state = lan9645x_taprio_list_state_get(lan9645x);
-			if (state == TAS_STATE_ADMIN)
-				break;
-
-			cond_resched();
-		} while (!time_after(jiffies, end));
-
-		if (state != TAS_STATE_ADMIN)
-			return -ETIME;
-	}
+	err = lan9645x_taprio_list_cancel(lan9645x, &p->tas.pend);
+	if (!err)
+		err = lan9645x_taprio_list_cancel(lan9645x, &p->tas.oper);
+	if (err)
+		return err;
 
 	/* Restore gate state to "all-queues-open" */
 	lan_wr(TAS_TAS_GATE_STATE_CTRL_HSCH_POS_SET(p->chip_port),
@@ -895,16 +826,9 @@ int lan9645x_taprio_del(struct lan9645x *lan9645x, int port)
 
 	lan9645x_taprio_sync_lists(lan9645x);
 
-	err = lan9645x_taprio_shutdown_pending(p);
+	err = lan9645x_taprio_shutdown_all(p);
 	if (err)
 		goto out;
-
-	err = lan9645x_taprio_shutdown_operating(p);
-	if (err)
-		goto out;
-
-	lan9645x_taprio_list_free(lan9645x, &p->tas.pend);
-	lan9645x_taprio_list_free(lan9645x, &p->tas.oper);
 
 	/* Reset guard bands to hardware defaults */
 	lan9645x_taprio_guard_bands_reset(p);
