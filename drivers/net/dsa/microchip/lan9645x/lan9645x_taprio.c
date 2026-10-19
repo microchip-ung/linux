@@ -61,6 +61,12 @@
 #define TAS_ENTRIES_PER_PORT		2
 #define TAS_STARTUP_TIME_DEFAULT	8 /* 8 * 256 ns = 2us advance notice */
 #define TAS_QMAXSDU_GRANULARITY		64
+#define TAS_HANDOVER_MARGIN_NS		(100 * NSEC_PER_MSEC)
+#define TAS_CANCEL_MARGIN_NS		(10 * NSEC_PER_MSEC)
+#define TAS_SIGNAL_GUARD_NS		NSEC_PER_MSEC
+#define TAS_HANDOVER_TRIES		4
+#define TAS_STARTUP_MAX_NS \
+	((u64)FIELD_MAX(TAS_TAS_STARTUP_CFG_STARTUP_TIME) * 256)
 
 /* TAS link speeds for calculation of guard band: */
 enum lan9645x_taprio_link_speed {
@@ -97,6 +103,9 @@ enum lan9645x_taprio_op_type {
 	TAS_OP_SET_AND_HOLD_MAC = 3,
 };
 
+/* Return the first cycle boundary org_base_time + N * cycle_time that is at
+ * least two cycles after now, or org_base_time when it is that far ahead.
+ */
 void lan9645x_new_base_time(struct lan9645x *lan9645x, const u32 cycle_time,
 			    const ktime_t org_base_time, ktime_t *new_base_time)
 {
@@ -537,6 +546,57 @@ static void lan9645x_taprio_guard_bands_reset(struct lan9645x_port *p)
 		TAS_TAS_PROFILE_CONFIG(p->chip_port));
 }
 
+static ktime_t lan9645x_taprio_cycle_start(ktime_t base, u64 cycle, ktime_t t)
+{
+	if (t <= base)
+		return base;
+
+	return base + div64_u64(t - base, cycle) * cycle;
+}
+
+static ktime_t lan9645x_taprio_cycle_next(ktime_t base, u64 cycle, ktime_t t)
+{
+	if (t <= base)
+		return base;
+
+	return base + div64_u64(t - base + cycle - 1, cycle) * cycle;
+}
+
+static ktime_t lan9645x_taprio_now(struct lan9645x *lan9645x)
+{
+	struct timespec64 ts;
+
+	lan9645x_ptp_gettime64(&lan9645x->phc[LAN9645X_PHC_PORT].info, &ts);
+	return timespec64_to_ktime(ts);
+}
+
+static u64 lan9645x_taprio_last_op(const struct tc_taprio_sched_entry *entries,
+				   size_t num)
+{
+	u64 off = 0;
+	size_t i;
+
+	for (i = 0; i + 1 < num; i++)
+		off += entries[i].interval;
+
+	return off;
+}
+
+/* A list stops just after the first last gate operation following its obsolete
+ * signal. Return a signal time just before the last gate operation of the
+ * cycle at start.
+ */
+static ktime_t lan9645x_taprio_signal_time(struct lan9645x_tas_list *l,
+					   ktime_t start)
+{
+	if (!l->last_op)
+		return start - min_t(u64, l->cycle_time / 2,
+				     TAS_SIGNAL_GUARD_NS);
+
+	return start + l->last_op - min_t(u64, l->last_op / 2,
+					  TAS_SIGNAL_GUARD_NS);
+}
+
 static int lan9645x_taprio_gcl_write(struct lan9645x_port *p,
 				     struct tc_taprio_qopt_offload *qopt)
 {
@@ -564,6 +624,8 @@ static int lan9645x_taprio_list_attach(struct lan9645x_port *p, int list,
 
 	l->gcl_base = gcl_base;
 	l->gcl_count = qopt->num_entries;
+	l->last_op = lan9645x_taprio_last_op(qopt->entries,
+					     qopt->num_entries);
 	return 0;
 }
 
@@ -608,6 +670,45 @@ static int lan9645x_taprio_list_arm(struct lan9645x_port *p, int list,
 	lan_rmw(TAS_TAS_LIST_STATE_LIST_STATE_SET(TAS_STATE_ADVANCING),
 		TAS_TAS_LIST_STATE_LIST_STATE, lan9645x, TAS_TAS_LIST_STATE);
 
+	return 0;
+}
+
+static int lan9645x_taprio_plan(struct lan9645x_tas_list *a,
+				struct tc_taprio_qopt_offload *qopt,
+				ktime_t now, ktime_t *base, ktime_t *a_sig)
+{
+	ktime_t b = *base, a_k;
+	bool beyond_max = false;
+	int i;
+
+	for (i = 0; i < TAS_HANDOVER_TRIES; i++) {
+		a_k = lan9645x_taprio_cycle_start(a->base_time, a->cycle_time,
+						  b);
+		*a_sig = lan9645x_taprio_signal_time(a, a_k - a->cycle_time);
+		beyond_max = b - *a_sig > TAS_STARTUP_MAX_NS;
+		if (*a_sig >= now + TAS_HANDOVER_MARGIN_NS && !beyond_max)
+			break;
+
+		if (qopt->base_time >= now)
+			break;
+
+		b = lan9645x_taprio_cycle_next(qopt->base_time,
+					       qopt->cycle_time,
+					       a_k + a->cycle_time);
+	}
+
+	if (i == TAS_HANDOVER_TRIES || *a_sig < now + TAS_HANDOVER_MARGIN_NS ||
+	    beyond_max) {
+		if (beyond_max)
+			NL_SET_ERR_MSG_MOD(qopt->extack,
+					   "Base time too far from a cycle boundary of the running schedule");
+		else
+			NL_SET_ERR_MSG_MOD(qopt->extack,
+					   "Base time too close to the running schedule");
+		return -ERANGE;
+	}
+
+	*base = b;
 	return 0;
 }
 
@@ -705,6 +806,58 @@ static int lan9645x_taprio_prepare_list(struct lan9645x_port *p,
 	return 0;
 }
 
+/* Find the base time of the new schedule and the stop signal to the
+ * operating list. Only reads state.
+ */
+static int lan9645x_taprio_plan_change(struct lan9645x_port *p,
+				       struct tc_taprio_qopt_offload *qopt,
+				       ktime_t *base_time, ktime_t *a_sig,
+				       bool *oper_pending)
+{
+	struct lan9645x *lan9645x = p->lan9645x;
+	u64 cycle_time = qopt->cycle_time;
+	ktime_t now;
+
+	/* A pending change can be cancelled only until its stop signal fires.
+	 * After that A is already terminating and B must be allowed to start.
+	 */
+	if (p->tas.pend >= 0 &&
+	    p->tas.signal_time <
+	    lan9645x_taprio_now(lan9645x) + TAS_CANCEL_MARGIN_NS) {
+		NL_SET_ERR_MSG_MOD(qopt->extack,
+				   "Schedule change already in progress");
+		return -EBUSY;
+	}
+
+	if (p->tas.oper < 0)
+		return 0;
+
+	if (lan9645x_taprio_list_state(lan9645x, p->tas.oper) !=
+	    TAS_STATE_OPERATING) {
+		*oper_pending = true;
+		return 0;
+	}
+
+	*base_time = qopt->base_time;
+	now = lan9645x_taprio_now(lan9645x);
+	if (*base_time < now) {
+		ktime_t first = now + 2 * cycle_time + TAS_HANDOVER_MARGIN_NS;
+
+		*base_time = lan9645x_taprio_cycle_next(*base_time, cycle_time,
+							first);
+	} else if (*base_time < now + cycle_time + TAS_HANDOVER_MARGIN_NS) {
+		/* B must spend a full cycle in PENDING, or the hardware skips
+		 * its first cycle and A runs on next to it.
+		 */
+		NL_SET_ERR_MSG_MOD(qopt->extack,
+				   "Base time must be in the past or at least one cycle time ahead");
+		return -ERANGE;
+	}
+
+	return lan9645x_taprio_plan(&lan9645x->tas_lists[p->tas.oper], qopt,
+				    now, base_time, a_sig);
+}
+
 /* Cancel the pending schedule and give its list to a new schedule that waits
  * for it.
  */
@@ -749,8 +902,8 @@ int lan9645x_taprio_add(struct lan9645x *lan9645x, int port,
 {
 	struct lan9645x_port *p = lan9645x_to_port(lan9645x, port);
 	int err, new_list = -1, gcl_base = -1;
+	ktime_t base_time = 0, a_sig = 0;
 	bool oper_pending = false;
-	ktime_t base_time;
 
 	mutex_lock(&lan9645x->qos_lock);
 
@@ -768,10 +921,10 @@ int lan9645x_taprio_add(struct lan9645x *lan9645x, int port,
 	if (err)
 		goto err_free;
 
-	if (p->tas.oper >= 0 &&
-	    lan9645x_taprio_list_state(lan9645x, p->tas.oper) !=
-	    TAS_STATE_OPERATING)
-		oper_pending = true;
+	err = lan9645x_taprio_plan_change(p, qopt, &base_time, &a_sig,
+					  &oper_pending);
+	if (err)
+		goto err_free;
 
 	err = lan9645x_taprio_replace_pending(p, qopt, &new_list, &gcl_base);
 	if (err)
@@ -786,11 +939,17 @@ int lan9645x_taprio_add(struct lan9645x *lan9645x, int port,
 		}
 	}
 
-	lan9645x_new_base_time(lan9645x, qopt->cycle_time, qopt->base_time,
-			       &base_time);
-	err = lan9645x_taprio_list_arm(p, new_list, base_time, qopt->cycle_time,
-				       p->tas.oper < 0 ? new_list : p->tas.oper,
-				       TAS_STARTUP_TIME_DEFAULT * 256);
+	if (p->tas.oper < 0) {
+		lan9645x_new_base_time(lan9645x, qopt->cycle_time,
+				       qopt->base_time, &base_time);
+		err = lan9645x_taprio_list_arm(p, new_list, base_time,
+					       qopt->cycle_time, new_list,
+					       TAS_STARTUP_TIME_DEFAULT * 256);
+	} else {
+		err = lan9645x_taprio_list_arm(p, new_list, base_time,
+					       qopt->cycle_time, p->tas.oper,
+					       base_time - a_sig);
+	}
 	if (err) {
 		NL_SET_ERR_MSG_MOD(qopt->extack, "Failed to start TAS list");
 		goto err_free;
@@ -798,10 +957,12 @@ int lan9645x_taprio_add(struct lan9645x *lan9645x, int port,
 
 	lan9645x_taprio_guard_bands_update(p, qopt);
 
-	if (p->tas.oper < 0)
+	if (p->tas.oper < 0) {
 		p->tas.oper = new_list;
-	else
+	} else {
 		p->tas.pend = new_list;
+		p->tas.signal_time = a_sig;
+	}
 
 	if (p->tas.taprio)
 		taprio_offload_free(p->tas.taprio);

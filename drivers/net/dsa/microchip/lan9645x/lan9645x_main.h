@@ -614,6 +614,7 @@ struct lan9645x {
 	struct lan9645x_tas_list {
 		ktime_t base_time;
 		u64 cycle_time;
+		u64 last_op;
 		int gcl_base;
 		int gcl_count;
 		int port;
@@ -749,6 +750,7 @@ struct lan9645x_port {
 		int list_base;    /* Pre-computed TAS list base index */
 		int oper;
 		int pend;
+		ktime_t signal_time;
 	} tas;
 
 	/* Frame preemption */
