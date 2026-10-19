@@ -1192,7 +1192,7 @@ int lan9645x_ptp_init(struct lan9645x *lan9645x)
 	for (i = 0; i < LAN9645X_PHC_COUNT; ++i) {
 		err = lan9645x_ptp_phc_init(lan9645x, i, &lan9645x_ptp_clock_info);
 		if (err)
-			return err;
+			goto err_unregister;
 	}
 
 	spin_lock_init(&lan9645x->ptp_ts_id_lock);
@@ -1225,6 +1225,13 @@ int lan9645x_ptp_init(struct lan9645x *lan9645x)
 	}
 
 	return 0;
+
+err_unregister:
+	while (i--)
+		ptp_clock_unregister(lan9645x->phc[i].clock);
+	lan9645x_ptp_log_deinit(lan9645x);
+	mutex_destroy(&lan9645x->ptp_clock_lock);
+	return err;
 }
 
 void lan9645x_ptp_deinit(struct lan9645x *lan9645x)

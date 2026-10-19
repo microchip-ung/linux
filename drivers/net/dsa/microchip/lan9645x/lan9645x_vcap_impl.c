@@ -1198,9 +1198,9 @@ static struct net_device *nl_to_ndev(void *priv)
 
 int lan9645x_vcap_init(struct lan9645x *lan9645x)
 {
+	struct vcap_admin *admin, *admin_next;
 	struct lan9645x_vcap_inst *cfg;
 	struct vcap_control *ctrl;
-	struct vcap_admin *admin;
 	struct dentry *dir;
 	int p, err;
 
@@ -1218,8 +1218,10 @@ int lan9645x_vcap_init(struct lan9645x *lan9645x)
 		cfg = &lan9645x_vcap_inst_cfg[i];
 
 		admin = lan9645x_vcap_admin_alloc(lan9645x, ctrl, cfg);
-		if (IS_ERR(admin))
-			return PTR_ERR(admin);
+		if (IS_ERR(admin)) {
+			err = PTR_ERR(admin);
+			goto err_free;
+		}
 
 		lan9645x_vcap_block_init(lan9645x, admin, cfg);
 		lan9645x_vcap_port_key_init(lan9645x, admin);
@@ -1245,7 +1247,7 @@ int lan9645x_vcap_init(struct lan9645x *lan9645x)
 	/* Start the netlink service with any available port */
 	err = vcap_netlink_init_from_priv(lan9645x, nl_to_ndev, ctrl);
 	if (err < 0)
-		return err;
+		goto err_free;
 
 	/* Statistics: Use ESDX from ES0 if hit, otherwise no counting */
 	lan_rmw(REW_STAT_CFG_STAT_MODE_SET(1),
@@ -1255,6 +1257,15 @@ int lan9645x_vcap_init(struct lan9645x *lan9645x)
 	lan9645x->vcap_ctrl = ctrl;
 
 	return 0;
+
+err_free:
+	list_for_each_entry_safe(admin, admin_next, &ctrl->list, list) {
+		list_del(&admin->list);
+		lan9645x_vcap_admin_free(admin);
+	}
+	mutex_destroy(&ctrl->lock);
+	kfree(ctrl);
+	return err;
 }
 
 void lan9645x_vcap_deinit(struct lan9645x *lan9645x)
