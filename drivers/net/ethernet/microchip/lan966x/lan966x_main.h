@@ -251,6 +251,7 @@ struct lan966x_rx {
 
 struct lan966x_tx_dcb_buf {
 	dma_addr_t dma_addr;
+	dma_addr_t frag_dma_addr;
 	struct net_device *dev;
 	union {
 		struct sk_buff *skb;
@@ -258,6 +259,9 @@ struct lan966x_tx_dcb_buf {
 		struct page *page;
 	} data;
 	u32 len;
+	u32 map_len;
+	u32 frag_len;
+	u32 n_dbs : 2;
 	u32 used : 1;
 	u32 ptp : 1;
 	u32 use_skb : 1;
@@ -276,6 +280,8 @@ struct lan966x_tx {
 	struct lan966x_tx_dcb_buf *dcbs_buf;
 
 	int next_to_clean;
+
+	dma_addr_t fcs_pad_dma;
 
 	bool activated;
 };
@@ -385,6 +391,7 @@ struct lan966x_ops {
 
 struct lan966x_match_data {
 	const struct lan966x_ops ops;
+	bool fdma_sg;
 };
 
 struct lan966x {

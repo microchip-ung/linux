@@ -907,6 +907,11 @@ static int lan966x_probe_port(struct lan966x *lan966x, u32 p,
 			 NETIF_F_HW_VLAN_STAG_TX |
 			 NETIF_F_HW_TC;
 	dev->hw_features |= NETIF_F_HW_TC;
+	if (lan966x->fdma && lan966x->data->fdma_sg) {
+		dev->hw_features |= NETIF_F_SG;
+		dev->features |= NETIF_F_SG;
+		dev->vlan_features |= NETIF_F_SG;
+	}
 	dev->see_all_hwtstamp_requests = true;
 	dev->needed_headroom = IFH_LEN_BYTES;
 
@@ -1424,6 +1429,7 @@ static const struct lan966x_match_data lan966x_desc = {
 		.fdma_mtu = &lan966x_fdma_change_mtu,
 		.xdp_setup = &lan966x_xdp_setup,
 	},
+	.fdma_sg = true,
 };
 
 static const struct of_device_id lan966x_match[] = {
