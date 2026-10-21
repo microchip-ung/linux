@@ -27,7 +27,6 @@
 #define LAN9645X_PAG_MAX FIELD_MAX(ANA_VCAP_CFG_PAG_VAL)
 
 #define ETH_P_FRER	0xF1C1          /* FRER Redundancy Tag (IEEE 802.1CB) */
-#define ETH_P_ELMI	0x88EE          /* MEF 16 E-LMI */
 
 struct lan9645x_polymorphic_rule {
 	enum vcap_keyfield_set kset;
@@ -448,12 +447,8 @@ static bool lan9645x_tc_is_known_etype(struct vcap_tc_flower_parse_usage *st,
 		case ETH_P_ARP:
 		case ETH_P_IP:
 		case ETH_P_IPV6:
-		case ETH_P_FRER:
 		case ETH_P_SNAP:
 		case ETH_P_802_2:
-		case ETH_P_SLOW:
-		case ETH_P_CFM:
-		case ETH_P_ELMI:
 			return true;
 		}
 		break;
@@ -477,7 +472,21 @@ lan9645x_tc_flower_handler_basic_usage(struct vcap_tc_flower_parse_usage *st)
 	flow_rule_match_basic(st->frule, &match);
 	if (match.mask->n_proto) {
 		st->l3_proto = be16_to_cpu(match.key->n_proto);
-		if (!lan9645x_tc_is_known_etype(st, st->l3_proto)) {
+		if (st->l3_proto == ETH_P_FRER &&
+		    st->admin->vtype == VCAP_TYPE_IS2) {
+			NL_SET_ERR_MSG_MOD(st->fco->common.extack,
+					   "IS2 classifies R-TAG frames on the next ethertype");
+			return -EOPNOTSUPP;
+		}
+
+		if (st->l3_proto == ETH_P_CFM &&
+		    st->admin->vtype == VCAP_TYPE_IS2) {
+			err = vcap_rule_add_key_bit(st->vrule,
+						    VCAP_KF_OAM_Y1731_IS,
+						    VCAP_BIT_1);
+			if (err)
+				goto out;
+		} else if (!lan9645x_tc_is_known_etype(st, st->l3_proto)) {
 			err = vcap_rule_add_key_u32(st->vrule, VCAP_KF_ETYPE,
 						    st->l3_proto, ~0);
 			if (err)
@@ -2525,6 +2534,11 @@ static int lan9645x_tc_flower_use_template(struct lan9645x_port *port,
 		err = lan9645x_tc_is1_ip6_tcp_is(admin, vrule, ftp->keyset);
 		if (err)
 			return err;
+
+		if (vcap_contains_key(vrule, VCAP_KF_OAM_Y1731_IS) &&
+		    !lan9645x_tc_keyset_has_key(admin, ftp->keyset,
+						VCAP_KF_OAM_Y1731_IS))
+			vcap_rule_rem_key(vrule, VCAP_KF_OAM_Y1731_IS);
 
 		/* The template pins a single keyset. Reject a filter whose keys
 		 * cannot be represented in that keyset instead of silently

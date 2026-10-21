@@ -85,6 +85,8 @@
 #define VLAN_N_VID 4096
 #define LAN9645X_MRP_VID_NONE		VLAN_N_VID
 
+#define ETH_P_ELMI	0x88EE		/* MEF 16 E-LMI */
+
 /* 160KiB / 1.25Mbit */
 #define LAN9645X_BUFFER_MEMORY (160 * 1024)
 

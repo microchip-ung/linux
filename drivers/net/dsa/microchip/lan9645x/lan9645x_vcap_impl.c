@@ -549,7 +549,7 @@ lan9645x_vcap_is2_get_port_keysets(struct net_device *dev, int lookup,
 	}
 
 	if (l3_proto == ETH_P_ALL || l3_proto == ETH_P_CFM ||
-	    l3_proto == ETH_P_SLOW || l3_proto == 0x88ee) {
+	    l3_proto == ETH_P_SLOW || l3_proto == ETH_P_ELMI) {
 		if (ANA_VCAP_S2_CFG_OAM_DIS_GET(val) & (BIT(0) << lookup))
 			vcap_keyset_list_add(keysetlist, VCAP_KFS_MAC_ETYPE);
 		else
@@ -1061,6 +1061,14 @@ static void lan9645x_vcap_is2_set_port_keyset(struct net_device *ndev, int looku
 	case ETH_P_IPV6:
 		lan9645x_vcap_is2_set_ip6(lan9645x, portno, lookup,
 					  lan9645x_vcap_is2_keyset_to_ip6_ps(keyset));
+		break;
+	case ETH_P_CFM:
+	case ETH_P_SLOW:
+	case ETH_P_ELMI:
+		dis = keyset == VCAP_KFS_MAC_ETYPE ? lk_bit : 0;
+		lan_rmw(ANA_VCAP_S2_CFG_OAM_DIS_SET(dis),
+			ANA_VCAP_S2_CFG_OAM_DIS_SET(lk_bit),
+			lan9645x, ANA_VCAP_S2_CFG(portno));
 		break;
 	default:
 		/* ETH_P_ALL and unhandled protocols: classify everything as
