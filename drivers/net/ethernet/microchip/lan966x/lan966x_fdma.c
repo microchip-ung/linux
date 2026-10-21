@@ -243,7 +243,7 @@ void lan966x_fdma_tx_activate(struct lan966x_tx *tx)
 	struct fdma *fdma = tx->fdma;
 	u32 mask;
 
-	lan_wr(FDMA_CH_CFG_CH_DCB_DB_CNT_SET(FDMA_TX_DCB_MAX_DBS) |
+	lan_wr(FDMA_CH_CFG_CH_DCB_DB_CNT_SET(fdma->n_dbs) |
 	       FDMA_CH_CFG_CH_INTR_DB_EOF_ONLY_SET(1) |
 	       FDMA_CH_CFG_CH_INJ_PORT_SET(0) |
 	       FDMA_CH_CFG_CH_MEM_SET(1),
@@ -784,7 +784,13 @@ int lan966x_fdma_xmit(struct sk_buff *skb, __be32 *ifh, struct net_device *dev)
 	if (tx->fdma->dcb_index % 2)
 		status |= FDMA_DCB_STATUS_INTR;
 
-	fdma_dcb_add(tx->fdma, next_to_use, 0, status);
+	__fdma_dcb_add(tx->fdma,
+		       next_to_use,
+		       0,
+		       &status,
+		       1,
+		       &fdma_nextptr_cb,
+		       &lan966x_fdma_tx_dataptr_cb);
 
 	/* Start the transmission */
 	lan966x_fdma_tx_start(tx);
@@ -989,7 +995,7 @@ void lan966x_fdma_netdev_deinit(struct lan966x *lan966x, struct net_device *dev)
 static struct fdma lan966x_fdma_tx = {
 	.channel_id = FDMA_INJ_CHANNEL,
 	.n_dcbs = 512,
-	.n_dbs = 1,
+	.n_dbs = FDMA_TX_DCB_MAX_DBS,
 	.ops = {
 		.dataptr_cb = &lan966x_fdma_tx_dataptr_cb,
 		.nextptr_cb = &fdma_nextptr_cb,

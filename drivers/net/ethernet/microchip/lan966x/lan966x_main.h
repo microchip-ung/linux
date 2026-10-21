@@ -97,7 +97,7 @@
 #define IFH_PDU_TYPE_IPV6		8
 
 #define FDMA_RX_DCB_MAX_DBS		1
-#define FDMA_TX_DCB_MAX_DBS		1
+#define FDMA_TX_DCB_MAX_DBS		3
 
 #define FDMA_XTR_CHANNEL		6
 #define FDMA_INJ_CHANNEL		0
