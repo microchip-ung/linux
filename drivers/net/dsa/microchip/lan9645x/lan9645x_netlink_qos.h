@@ -8,11 +8,7 @@
 #include "lan9645x_main.h"
 #include "../../../ethernet/microchip/mchp_ui_qos.h"
 
-struct lan9645x_netlink_qos {
-	struct lan9645x *lan9645x;
-};
-
-int lan9645x_netlink_qos_init(struct lan9645x *lan9645x);
-void lan9645x_netlink_qos_uninit(void);
+int lan9645x_qos_chip_init(struct lan9645x *lan9645x);
+void lan9645x_qos_chip_uninit(struct lan9645x *lan9645x);
 
 #endif /* __LAN9645X_NETLINK_QOS_H__ */

@@ -544,6 +544,8 @@ struct lan9645x_ig_dscp {
 	bool trust;
 };
 
+struct lan9645x_nl_frer;
+
 struct lan9645x {
 	struct device *dev;
 	struct dsa_switch *ds;
@@ -613,6 +615,9 @@ struct lan9645x {
 
 	/* Port mirroring */
 	struct lan9645x_mirror *mirror;
+
+	/* FRER netlink state, per chip. Allocated in lan9645x_frer_chip_init(). */
+	struct lan9645x_nl_frer *frer;
 
 	/* TC / QOS Policer resource management */
 	DECLARE_BITMAP(pol_idx_mask, LAN9645X_NUM_POL_POOL);
@@ -842,30 +847,29 @@ static inline u32 lan9645x_wm_enc(u32 value)
 	return value;
 }
 
-static inline struct lan9645x_port *
-lan9645x_port_from_netdev(struct net_device *dev)
-{
-	struct lan9645x *lan9645x;
-	struct dsa_port *dp;
-
-	dp = dsa_port_from_netdev(dev);
-
-	if (IS_ERR_OR_NULL(dp))
-		return NULL;
-
-	lan9645x = dp->ds->priv;
-
-	return lan9645x->ports[dp->index];
-}
+extern const struct dsa_switch_ops lan9645x_switch_ops;
 
 static inline struct lan9645x *lan9645x_from_netdev(struct net_device *dev)
 {
-	struct lan9645x_port *p = lan9645x_port_from_netdev(dev);
+	struct dsa_port *dp = dsa_port_from_netdev(dev);
 
-	if (IS_ERR_OR_NULL(p))
+	if (IS_ERR_OR_NULL(dp))
 		return NULL;
+	if (dp->ds->ops != &lan9645x_switch_ops)
+		return NULL;
+	return dp->ds->priv;
+}
 
-	return p->lan9645x;
+static inline struct lan9645x_port *
+lan9645x_port_from_netdev(struct net_device *dev)
+{
+	struct lan9645x *lan9645x = lan9645x_from_netdev(dev);
+	struct dsa_port *dp;
+
+	if (!lan9645x)
+		return NULL;
+	dp = dsa_port_from_netdev(dev);
+	return lan9645x->ports[dp->index];
 }
 
 static inline struct lan9645x_port *lan9645x_to_port(struct lan9645x *lan9645x,

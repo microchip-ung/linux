@@ -97,7 +97,7 @@ int lan9645x_frer_isdx_free(struct lan9645x_nl_frer *frer, u32 isdx);
 
 int lan9645x_frer_init(struct lan9645x_nl_frer *frer);
 void lan9645x_frer_deinit(struct lan9645x_nl_frer *frer);
-int lan9645x_netlink_frer_init(struct lan9645x *lan9645x);
-void lan9645x_netlink_frer_uninit(void);
+int lan9645x_frer_chip_init(struct lan9645x *lan9645x);
+void lan9645x_frer_chip_uninit(struct lan9645x *lan9645x);
 
 #endif /* __LAN9645X_NETLINK_FRER_H__ */

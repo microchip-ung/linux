@@ -11,7 +11,6 @@
 #include "lan9645x_stats.h"
 #include "lan9645x_netlink_qos.h"
 #include "lan9645x_netlink_frer.h"
-#include "lan9645x_netlink_fp.h"
 #include "lan9645x_mrp.h"
 #include "lan9645x_vcap_utils.h"
 
@@ -212,9 +211,8 @@ static void lan9645x_teardown(struct dsa_switch *ds)
 
 	debugfs_remove_recursive(lan9645x->debugfs_root);
 	lan9645x_devlink_sb_unregister(lan9645x);
-	lan9645x_netlink_fp_uninit();
-	lan9645x_netlink_frer_uninit();
-	lan9645x_netlink_qos_uninit();
+	lan9645x_qos_chip_uninit(lan9645x);
+	lan9645x_frer_chip_uninit(lan9645x);
 	lan9645x_taprio_deinit(lan9645x);
 	lan9645x_mrp_uninit(lan9645x);
 	lan9645x_afi_deinit(lan9645x);
@@ -887,28 +885,22 @@ static int lan9645x_setup(struct dsa_switch *ds)
 
 	lan9645x_taprio_init(lan9645x);
 
-	err = lan9645x_netlink_qos_init(lan9645x);
+	err = lan9645x_frer_chip_init(lan9645x);
 	if (err) {
-		dev_err(dev, "Failed to init QOS netlink api. err=%d", err);
+		dev_err(dev, "Failed to init FRER chip state. err=%d", err);
 		goto err_taprio;
 	}
 
-	err = lan9645x_netlink_frer_init(lan9645x);
+	err = lan9645x_qos_chip_init(lan9645x);
 	if (err) {
-		dev_err(dev, "Failed to init FRER netlink api. err=%d", err);
-		goto err_netlink_qos;
-	}
-
-	err = lan9645x_netlink_fp_init(lan9645x);
-	if (err) {
-		dev_err(dev, "Failed to init Frame Preemption netlink api. err=%d", err);
-		goto err_netlink_frer;
+		dev_err(dev, "Failed to init QOS chip state. err=%d", err);
+		goto err_frer_chip;
 	}
 
 	err = lan9645x_devlink_sb_register(lan9645x);
 	if (err) {
 		dev_err(dev, "Failed to register devlink shared buffers. err=%d\n", err);
-		goto err_netlink_fp;
+		goto err_qos_chip;
 	}
 
 	err = lan9645x_request_irqs(lan9645x);
@@ -926,12 +918,10 @@ static int lan9645x_setup(struct dsa_switch *ds)
 
 err_devlink_sb:
 	lan9645x_devlink_sb_unregister(lan9645x);
-err_netlink_fp:
-	lan9645x_netlink_fp_uninit();
-err_netlink_frer:
-	lan9645x_netlink_frer_uninit();
-err_netlink_qos:
-	lan9645x_netlink_qos_uninit();
+err_qos_chip:
+	lan9645x_qos_chip_uninit(lan9645x);
+err_frer_chip:
+	lan9645x_frer_chip_uninit(lan9645x);
 err_taprio:
 	lan9645x_taprio_deinit(lan9645x);
 	lan9645x_mrp_uninit(lan9645x);
@@ -2610,7 +2600,7 @@ lan9645x_port_mrp_del_in_ring_role(struct dsa_switch *ds, int port,
 	return lan9645x_handle_mrp_in_role_del(ds->priv, port, mrp);
 }
 
-static const struct dsa_switch_ops lan9645x_switch_ops = {
+const struct dsa_switch_ops lan9645x_switch_ops = {
 	.get_tag_protocol		= lan9645x_get_tag_protocol,
 	.connect_tag_protocol		= lan9645x_connect_tag_protocol,
 
