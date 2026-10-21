@@ -435,9 +435,11 @@ static int lan9645x_vcap_is1_get_port_keysets(struct net_device *ndev, int looku
 	struct lan9645x_port *port = lan9645x_port_from_netdev(ndev);
 	struct lan9645x *lan9645x = port->lan9645x;
 	u32 val, vcap_cfg;
+	bool dmac_dip;
 
 	val = lan_rd(lan9645x, ANA_VCAP_S1_CFG(port->chip_port, lookup));
 	vcap_cfg = lan_rd(lan9645x, ANA_VCAP_CFG(port->chip_port));
+	dmac_dip = ANA_VCAP_CFG_S1_DMAC_DIP_ENA_GET(vcap_cfg) & BIT(lookup);
 
 	/* Collect all keysets for the port in a list */
 	if (l3_proto == ETH_P_ALL || l3_proto == ETH_P_IP) {
@@ -449,8 +451,9 @@ static int lan9645x_vcap_is1_get_port_keysets(struct net_device *ndev, int looku
 			vcap_keyset_list_add(keysetlist, VCAP_KFS_5TUPLE_IP4);
 			break;
 		case VCAP_IS1_PS_IPV4_NORMAL:
-			vcap_keyset_list_add(keysetlist, VCAP_KFS_NORMAL);
-			vcap_keyset_list_add(keysetlist, VCAP_KFS_NORMAL_DMAC);
+			vcap_keyset_list_add(keysetlist, dmac_dip ?
+					     VCAP_KFS_NORMAL_DMAC :
+					     VCAP_KFS_NORMAL);
 			break;
 		case VCAP_IS1_PS_IPV4_DBL_VID:
 			vcap_keyset_list_add(keysetlist, VCAP_KFS_DBL_VID);
@@ -464,10 +467,14 @@ static int lan9645x_vcap_is1_get_port_keysets(struct net_device *ndev, int looku
 	if (l3_proto == ETH_P_ALL || l3_proto == ETH_P_IPV6) {
 		switch (ANA_VCAP_S1_CFG_KEY_IP6_CFG_GET(val)) {
 		case VCAP_IS1_PS_IPV6_NORMAL:
+			vcap_keyset_list_add(keysetlist, dmac_dip ?
+					     VCAP_KFS_NORMAL_DMAC :
+					     VCAP_KFS_NORMAL);
+			break;
 		case VCAP_IS1_PS_IPV6_NORMAL_IP6:
-			vcap_keyset_list_add(keysetlist, VCAP_KFS_NORMAL);
-			vcap_keyset_list_add(keysetlist, VCAP_KFS_NORMAL_IP6);
-			vcap_keyset_list_add(keysetlist, VCAP_KFS_NORMAL_IP6_DMAC);
+			vcap_keyset_list_add(keysetlist, dmac_dip ?
+					     VCAP_KFS_NORMAL_IP6_DMAC :
+					     VCAP_KFS_NORMAL_IP6);
 			break;
 		case VCAP_IS1_PS_IPV6_5TUPLE_IP6:
 			vcap_keyset_list_add(keysetlist, VCAP_KFS_5TUPLE_IP6);
@@ -492,10 +499,8 @@ static int lan9645x_vcap_is1_get_port_keysets(struct net_device *ndev, int looku
 		vcap_keyset_list_add(keysetlist, VCAP_KFS_7TUPLE);
 		break;
 	case VCAP_IS1_PS_OTHER_NORMAL:
-		if (ANA_VCAP_CFG_S1_DMAC_DIP_ENA_GET(vcap_cfg) & BIT(lookup))
-			vcap_keyset_list_add(keysetlist, VCAP_KFS_NORMAL_DMAC);
-		else
-			vcap_keyset_list_add(keysetlist, VCAP_KFS_NORMAL);
+		vcap_keyset_list_add(keysetlist, dmac_dip ?
+				     VCAP_KFS_NORMAL_DMAC : VCAP_KFS_NORMAL);
 		break;
 	case VCAP_IS1_PS_OTHER_DBL_VID:
 		vcap_keyset_list_add(keysetlist, VCAP_KFS_DBL_VID);
@@ -886,6 +891,7 @@ static u32 lan9645x_vcap_is1_keyset_to_ipv6_ps(enum vcap_keyfield_set keyset)
 {
 	switch (keyset) {
 	case VCAP_KFS_NORMAL:
+	case VCAP_KFS_NORMAL_DMAC:
 		return VCAP_IS1_PS_IPV6_NORMAL;
 	case VCAP_KFS_NORMAL_IP6:
 	case VCAP_KFS_NORMAL_IP6_DMAC:
@@ -952,6 +958,7 @@ static void lan9645x_vcap_is1_set_ipv6(struct lan9645x_port *port, int lookup,
 		ANA_VCAP_S1_CFG(port->chip_port, lookup));
 
 	lan9645x_vcap_is1_dmac_enable(port, lookup,
+				      keyset == VCAP_KFS_NORMAL_DMAC ||
 				      keyset == VCAP_KFS_NORMAL_IP6_DMAC);
 }
 
