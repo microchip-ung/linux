@@ -51,7 +51,6 @@ struct lan9645x_tc_flower_template {
 	int lookup;
 	int cid;			/* chain id (template owner only) */
 	enum vcap_keyfield_set keyset;	/* keyset selected by the template */
-	u16 l3_proto;			/* protocol specified in the template */
 	struct lan9645x_port_keyset_snapshot orig; /* port cfg before template */
 };
 
@@ -2380,7 +2379,8 @@ static void lan9645x_tc_flower_simplify_rule(struct vcap_admin *admin,
 		switch (l3_proto) {
 		case ETH_P_IP:
 		case ETH_P_IPV6:
-			vcap_rule_rem_key(vrule, VCAP_KF_IP4_IS);
+			if (vcap_contains_key(vrule, VCAP_KF_IP4_IS))
+				vcap_rule_rem_key(vrule, VCAP_KF_IP4_IS);
 			break;
 		default:
 			break;
@@ -2391,16 +2391,123 @@ static void lan9645x_tc_flower_simplify_rule(struct vcap_admin *admin,
 	}
 }
 
+static int lan9645x_tc_flower_template_proto_key(struct vcap_admin *admin,
+						 struct vcap_rule *vrule,
+						 enum vcap_keyfield_set keyset,
+						 u16 l3_proto)
+{
+	bool ip4_is = lan9645x_tc_keyset_has_key(admin, keyset, VCAP_KF_IP4_IS);
+	int err;
+
+	if (l3_proto == ETH_P_IPV6 && ip4_is) {
+		err = vcap_rule_add_key_bit(vrule, VCAP_KF_IP4_IS, VCAP_BIT_0);
+		if (err || admin->vtype != VCAP_TYPE_IS1)
+			return err;
+
+		if (lan9645x_tc_keyset_has_key(admin, keyset,
+					       VCAP_KF_ETYPE_LEN_IS)) {
+			err = vcap_rule_add_key_bit(vrule, VCAP_KF_ETYPE_LEN_IS,
+						    VCAP_BIT_1);
+			if (err)
+				return err;
+		}
+
+		if (lan9645x_tc_keyset_has_key(admin, keyset,
+					       VCAP_KF_IP_SNAP_IS))
+			return vcap_rule_add_key_bit(vrule, VCAP_KF_IP_SNAP_IS,
+						     VCAP_BIT_1);
+
+		return 0;
+	}
+
+	if (admin->vtype != VCAP_TYPE_IS2 || l3_proto == ETH_P_ALL)
+		return 0;
+
+	if (l3_proto == ETH_P_IP && ip4_is)
+		return vcap_rule_add_key_bit(vrule, VCAP_KF_IP4_IS, VCAP_BIT_1);
+
+	if (lan9645x_tc_keyset_has_key(admin, keyset, VCAP_KF_ETYPE) &&
+	    !vcap_contains_key(vrule, VCAP_KF_ETYPE))
+		return vcap_rule_add_key_u32(vrule, VCAP_KF_ETYPE, l3_proto, ~0);
+
+	return 0;
+}
+
+static bool lan9645x_tc_l4_excludes(enum vcap_keyfield_set keyset,
+				    u8 l4_proto)
+{
+	bool tcp_udp = l4_proto == IPPROTO_TCP || l4_proto == IPPROTO_UDP;
+
+	switch (keyset) {
+	case VCAP_KFS_IP4_TCP_UDP:
+	case VCAP_KFS_IP6_TCP_UDP:
+		return l4_proto && !tcp_udp;
+	case VCAP_KFS_IP4_OTHER:
+	case VCAP_KFS_IP6_OTHER:
+		return tcp_udp;
+	default:
+		return false;
+	}
+}
+
+static int lan9645x_tc_template_covers(struct lan9645x_port *port,
+				       struct flow_cls_offload *fco,
+				       struct vcap_admin *admin,
+				       struct vcap_rule *vrule,
+				       enum vcap_keyfield_set keyset,
+				       u16 l3_proto, u8 l4_proto)
+{
+	struct net_device *ndev = lan9645x_port_to_ndev(port);
+	enum vcap_keyfield_set keysets[10];
+	struct vcap_keyset_list kslist = {
+		.max = ARRAY_SIZE(keysets),
+		.keysets = keysets,
+	};
+	bool found = false;
+	int i;
+
+	if (lan9645x_vcap_get_port_keyset(ndev, admin, vrule->vcap_chain_id,
+					  l3_proto, &kslist))
+		return -EINVAL;
+
+	for (i = 0; i < kslist.cnt; ++i) {
+		if (keysets[i] == keyset) {
+			found = true;
+			continue;
+		}
+
+		if (lan9645x_tc_l4_excludes(keysets[i], l4_proto))
+			continue;
+
+		NL_SET_ERR_MSG_FMT_MOD(fco->common.extack,
+				       "protocol frames also use keyset %s",
+				       lan9645x_vcap_keyset_name(port->lan9645x,
+								 keysets[i]));
+		return -EINVAL;
+	}
+
+	if (!found) {
+		NL_SET_ERR_MSG_FMT_MOD(fco->common.extack,
+				       "protocol does not use template keyset %s",
+				       lan9645x_vcap_keyset_name(port->lan9645x,
+								 keyset));
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
 /* If a chain template pins the keyset for the rule's chain, apply it to the rule
  * (bypassing the dynamic keyset selection and the polymorphic merge).
  * Returns: 1 if a template was applied, 0 if no template owns this chain, or a
- * negative errno if a template exists but the filter's declared keys do not fit
- * its keyset.
+ * negative errno if a template exists but the filter cannot be written to its
+ * keyset.
  */
 static int lan9645x_tc_flower_use_template(struct lan9645x_port *port,
 					   struct flow_cls_offload *fco,
 					   struct vcap_admin *admin,
-					   struct vcap_rule *vrule)
+					   struct vcap_rule *vrule,
+					   u16 l3_proto, u8 l4_proto)
 {
 	struct lan9645x_tc_flower_template *ftp;
 	struct vcap_keyset_list matches = {};
@@ -2413,10 +2520,7 @@ static int lan9645x_tc_flower_use_template(struct lan9645x_port *port,
 		    ftp->cid != fco->common.chain_index)
 			continue;
 
-		/* Order matters: simplify first so the fit check sees the same
-		 * keys the template selection did.
-		 */
-		lan9645x_tc_flower_simplify_rule(admin, vrule, ftp->l3_proto);
+		lan9645x_tc_flower_simplify_rule(admin, vrule, l3_proto);
 
 		err = lan9645x_tc_is1_ip6_tcp_is(admin, vrule, ftp->keyset);
 		if (err)
@@ -2445,6 +2549,18 @@ static int lan9645x_tc_flower_use_template(struct lan9645x_port *port,
 									 ftp->keyset));
 			return -EINVAL;
 		}
+
+		err = lan9645x_tc_template_covers(port, fco, admin, vrule,
+						  ftp->keyset, l3_proto,
+						  l4_proto);
+		if (err)
+			return err;
+
+		err = lan9645x_tc_flower_template_proto_key(admin, vrule,
+							    ftp->keyset,
+							    l3_proto);
+		if (err)
+			return err;
 
 		vcap_set_rule_set_keyset(vrule, ftp->keyset);
 		return 1;
@@ -2513,8 +2629,6 @@ static int lan9645x_tc_flower_template_create(struct lan9645x_port *port,
 	if (err)
 		goto out;
 
-	ftp->l3_proto = state.l3_proto;
-
 	lan9645x_tc_flower_simplify_rule(admin, vrule, state.l3_proto);
 
 	/* Find the keysets the rule can use */
@@ -2536,6 +2650,15 @@ static int lan9645x_tc_flower_template_create(struct lan9645x_port *port,
 				       &ftp->orig);
 	lan9645x_vcap_set_port_keyset(ndev, admin, fco->common.chain_index,
 				      state.l3_proto, ftp->keyset);
+
+	err = lan9645x_tc_template_covers(port, fco, admin, vrule, ftp->keyset,
+					  state.l3_proto, state.l4_proto);
+	if (err) {
+		lan9645x_vcap_restore_port_keyset(ndev, admin,
+						  fco->common.chain_index,
+						  &ftp->orig);
+		goto out;
+	}
 
 	vcap_free_rule(vrule);
 	return 0;
@@ -2732,7 +2855,8 @@ int lan9645x_tc_flower_add(struct lan9645x_port *p, struct flow_cls_offload *f,
 	if (err)
 		goto out;
 
-	err = lan9645x_tc_flower_use_template(p, f, admin, vrule);
+	err = lan9645x_tc_flower_use_template(p, f, admin, vrule,
+					      state.l3_proto, state.l4_proto);
 	if (err < 0)
 		goto out;
 	if (err > 0) {
