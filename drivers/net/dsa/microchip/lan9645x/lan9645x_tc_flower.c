@@ -972,6 +972,9 @@ static int lan9645x_tc_select_protocol_keyset(struct lan9645x_port *p,
 				lan9645x_vcap_keyset_name_short(lan9645x,
 								portkeysetlist.keysets[idx]));
 		}
+
+		if (!found && st->l3_proto == ETH_P_ALL)
+			return -ENOENT;
 	}
 
 	if (empty)
