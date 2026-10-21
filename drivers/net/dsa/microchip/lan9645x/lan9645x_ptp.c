@@ -434,9 +434,10 @@ static void lan9645x_ptp_classify(struct lan9645x_port *port, struct sk_buff *sk
 	*rew_op = IFH_REW_OP_TWO_STEP_PTP;
 }
 
-static void lan9645x_ptp_txtstamp_old_release(struct lan9645x_port *p)
+static unsigned int lan9645x_ptp_txtstamp_old_release(struct lan9645x_port *p)
 {
 	struct sk_buff *skb, *skb_tmp;
+	unsigned int purged = 0;
 	unsigned long flags;
 
 	spin_lock_irqsave(&p->tx_skbs.lock, flags);
@@ -449,8 +450,11 @@ static void lan9645x_ptp_txtstamp_old_release(struct lan9645x_port *p)
 				     p->chip_port, LAN9645X_SKB_CB(skb)->ts_id);
 		__skb_unlink(skb, &p->tx_skbs);
 		kfree_skb(skb);
+		purged++;
 	}
 	spin_unlock_irqrestore(&p->tx_skbs.lock, flags);
+
+	return purged;
 }
 
 static int lan9645x_ptp_txtstamp_request(struct lan9645x *lan9645x, int port,
@@ -458,6 +462,7 @@ static int lan9645x_ptp_txtstamp_request(struct lan9645x *lan9645x, int port,
 					 struct sk_buff **clone)
 {
 	struct lan9645x_port *p;
+	unsigned int purged;
 	unsigned long flags;
 	u8 pdu_type;
 	u8 rew_op;
@@ -489,9 +494,10 @@ static int lan9645x_ptp_txtstamp_request(struct lan9645x *lan9645x, int port,
 		return -ENOMEM;
 
 	skb_shinfo(skb)->tx_flags |= SKBTX_IN_PROGRESS;
-	lan9645x_ptp_txtstamp_old_release(p);
+	purged = lan9645x_ptp_txtstamp_old_release(p);
 
 	spin_lock_irqsave(&lan9645x->ptp_ts_id_lock, flags);
+	lan9645x->ptp_skbs -= purged;
 	if (lan9645x->ptp_skbs == LAN9645X_MAX_PTP_ID) {
 		spin_unlock_irqrestore(&lan9645x->ptp_ts_id_lock, flags);
 		kfree_skb(*clone);
@@ -736,7 +742,7 @@ static int lan9645x_ptp_adjfine(struct ptp_clock_info *ptp, long scaled_ppm)
 
 	mutex_lock(&lan9645x->ptp_clock_lock);
 
-	lan_rmw(PTP_DOM_CFG_CLKCFG_DIS_SET(1 << BIT(phc->index)),
+	lan_rmw(PTP_DOM_CFG_CLKCFG_DIS_SET(BIT(phc->index)),
 		PTP_DOM_CFG_CLKCFG_DIS,
 		lan9645x, PTP_DOM_CFG);
 
@@ -1186,7 +1192,7 @@ int lan9645x_ptp_init(struct lan9645x *lan9645x)
 	for (i = 0; i < LAN9645X_PHC_COUNT; ++i) {
 		err = lan9645x_ptp_phc_init(lan9645x, i, &lan9645x_ptp_clock_info);
 		if (err)
-			return err;
+			goto err_unregister;
 	}
 
 	spin_lock_init(&lan9645x->ptp_ts_id_lock);
@@ -1219,6 +1225,13 @@ int lan9645x_ptp_init(struct lan9645x *lan9645x)
 	}
 
 	return 0;
+
+err_unregister:
+	while (i--)
+		ptp_clock_unregister(lan9645x->phc[i].clock);
+	lan9645x_ptp_log_deinit(lan9645x);
+	mutex_destroy(&lan9645x->ptp_clock_lock);
+	return err;
 }
 
 void lan9645x_ptp_deinit(struct lan9645x *lan9645x)

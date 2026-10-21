@@ -546,6 +546,9 @@ struct lan9645x {
 
 	u32 host_flood_uc_mask;
 	u32 host_flood_mc_mask;
+	unsigned long host_flood_uc_req;
+	unsigned long host_flood_mc_req;
+	struct work_struct host_flood_work;
 
 	int shared_queue_sz;
 
@@ -1479,6 +1482,7 @@ int lan9645x_fp_set(struct lan9645x_port *p,
 int lan9645x_fp_get(struct lan9645x_port *p,
 		    struct lan9645x_fp_port_conf *c);
 int lan9645x_fp_init(struct lan9645x *lan9645x);
+void lan9645x_fp_deinit(struct lan9645x *lan9645x);
 void lan9645x_fp_link_change(struct lan9645x_port *p, bool link);
 void lan9645x_fp_change_preemptable_tcs(struct lan9645x_port *p,
 					unsigned long preemptible_tcs);

@@ -519,12 +519,14 @@ static void lan9645x_hsr_prp_proxy_refresh_work(struct work_struct *work)
 		goto unlock;
 
 	list_for_each_entry(n, &h->proxy_nodes, list) {
-		mutex_lock(&lan9645x->stats->hw_lock);
-		isdx_cnt = STAT_COUNTERS(lan9645x, LAN9645X_STAT_ISDX, n->isdx);
+		isdx_cnt = lan9645x_stats_view_idx_update(lan9645x,
+							  LAN9645X_STAT_ISDX,
+							  n->isdx);
+		spin_lock(&lan9645x->stats->sw_lock);
 		pkts = isdx_cnt[SCNT_ISDX_GREEN_PKT] +
 		       isdx_cnt[SCNT_ISDX_YELLOW_PKT] +
 		       isdx_cnt[SCNT_ISDX_RED_PKT];
-		mutex_unlock(&lan9645x->stats->hw_lock);
+		spin_unlock(&lan9645x->stats->sw_lock);
 
 		if (pkts != n->last_rx_pkts) {
 			n->last_rx_pkts = pkts;
@@ -1772,6 +1774,8 @@ lan9645x_hsr_prp_dan_update(struct lan9645x *lan9645x,
 
 	lockdep_assert_held(&lan9645x->hsr.lock);
 
+	spin_lock(&lan9645x->stats->sw_lock);
+
 	isdx_cnt = STAT_COUNTERS(lan9645x, LAN9645X_STAT_ISDX, node->isdx_a);
 	ncnt->cnt_rcv_a = isdx_cnt[SCNT_ISDX_GREEN_PKT] +
 			  isdx_cnt[SCNT_ISDX_YELLOW_PKT] +
@@ -1781,6 +1785,8 @@ lan9645x_hsr_prp_dan_update(struct lan9645x *lan9645x,
 	ncnt->cnt_rcv_b = isdx_cnt[SCNT_ISDX_GREEN_PKT] +
 			  isdx_cnt[SCNT_ISDX_YELLOW_PKT] +
 			  isdx_cnt[SCNT_ISDX_RED_PKT];
+
+	spin_unlock(&lan9645x->stats->sw_lock);
 
 	lan9645x_streamt_read(lan9645x, node->isdx_a, &entry);
 	ncnt->cnt_err_wrng_lan_a = entry.lanid_err;
@@ -1829,10 +1835,12 @@ static int lan9645x_hsr_prp_nodestable_show(struct seq_file *m,
 
 	mutex_lock(&h->lock);
 	list_for_each_entry(p, &h->proxy_nodes, list) {
+		spin_lock(&lan9645x->stats->sw_lock);
 		isdx_cnt = STAT_COUNTERS(lan9645x, LAN9645X_STAT_ISDX, p->isdx);
 		rx = isdx_cnt[SCNT_ISDX_GREEN_PKT] +
 		     isdx_cnt[SCNT_ISDX_YELLOW_PKT] +
 		     isdx_cnt[SCNT_ISDX_RED_PKT];
+		spin_unlock(&lan9645x->stats->sw_lock);
 
 		seq_printf(m, "%4u %pM %-11s %10u %10s %10s %10s %10s %10s\n",
 			   i, p->smac, "PROXY",

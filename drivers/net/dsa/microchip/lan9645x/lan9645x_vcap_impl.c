@@ -227,10 +227,12 @@ static void lan9645x_es0_read_esdx_counter(struct lan9645x *lan9645x,
 
 	id = id & 0xff; /* counter limit */
 
-	lan9645x_stats_view_idx_update(lan9645x, LAN9645X_STAT_ESDX, id);
+	esdx_cnt = lan9645x_stats_view_idx_update(lan9645x, LAN9645X_STAT_ESDX,
+						  id);
 
-	esdx_cnt = STAT_COUNTERS(lan9645x, LAN9645X_STAT_ESDX, id);
+	spin_lock(&lan9645x->stats->sw_lock);
 	counter = esdx_cnt[SCNT_ESDX_GREEN_PKT] + esdx_cnt[SCNT_ESDX_YELLOW_PKT];
+	spin_unlock(&lan9645x->stats->sw_lock);
 	if (counter)
 		admin->cache.counter = counter;
 }
@@ -238,6 +240,8 @@ static void lan9645x_es0_read_esdx_counter(struct lan9645x *lan9645x,
 static void lan9645x_es0_write_esdx_counter(struct lan9645x *lan9645x,
 					    struct vcap_admin *admin, u32 id)
 {
+	u64 *esdx_cnt;
+
 	id = id & 0xff; /* counter limit */
 
 	mutex_lock(&lan9645x->stats->hw_lock);
@@ -247,6 +251,15 @@ static void lan9645x_es0_write_esdx_counter(struct lan9645x *lan9645x,
 	       SYS_CNT(LAN9645X_STAT_ESDX_GRN_PKTS));
 	lan_wr(0, lan9645x, SYS_CNT(LAN9645X_STAT_ESDX_YEL_BYTES));
 	lan_wr(0, lan9645x, SYS_CNT(LAN9645X_STAT_ESDX_YEL_PKTS));
+
+	spin_lock(&lan9645x->stats->sw_lock);
+	esdx_cnt = STAT_COUNTERS(lan9645x, LAN9645X_STAT_ESDX, id);
+	esdx_cnt[SCNT_ESDX_GREEN_OCT] = 0;
+	esdx_cnt[SCNT_ESDX_GREEN_PKT] = admin->cache.counter;
+	esdx_cnt[SCNT_ESDX_YELLOW_OCT] = 0;
+	esdx_cnt[SCNT_ESDX_YELLOW_PKT] = 0;
+	spin_unlock(&lan9645x->stats->sw_lock);
+
 	mutex_unlock(&lan9645x->stats->hw_lock);
 }
 
@@ -1185,9 +1198,9 @@ static struct net_device *nl_to_ndev(void *priv)
 
 int lan9645x_vcap_init(struct lan9645x *lan9645x)
 {
+	struct vcap_admin *admin, *admin_next;
 	struct lan9645x_vcap_inst *cfg;
 	struct vcap_control *ctrl;
-	struct vcap_admin *admin;
 	struct dentry *dir;
 	int p, err;
 
@@ -1205,8 +1218,10 @@ int lan9645x_vcap_init(struct lan9645x *lan9645x)
 		cfg = &lan9645x_vcap_inst_cfg[i];
 
 		admin = lan9645x_vcap_admin_alloc(lan9645x, ctrl, cfg);
-		if (IS_ERR(admin))
-			return PTR_ERR(admin);
+		if (IS_ERR(admin)) {
+			err = PTR_ERR(admin);
+			goto err_free;
+		}
 
 		lan9645x_vcap_block_init(lan9645x, admin, cfg);
 		lan9645x_vcap_port_key_init(lan9645x, admin);
@@ -1232,7 +1247,7 @@ int lan9645x_vcap_init(struct lan9645x *lan9645x)
 	/* Start the netlink service with any available port */
 	err = vcap_netlink_init_from_priv(lan9645x, nl_to_ndev, ctrl);
 	if (err < 0)
-		return err;
+		goto err_free;
 
 	/* Statistics: Use ESDX from ES0 if hit, otherwise no counting */
 	lan_rmw(REW_STAT_CFG_STAT_MODE_SET(1),
@@ -1242,6 +1257,15 @@ int lan9645x_vcap_init(struct lan9645x *lan9645x)
 	lan9645x->vcap_ctrl = ctrl;
 
 	return 0;
+
+err_free:
+	list_for_each_entry_safe(admin, admin_next, &ctrl->list, list) {
+		list_del(&admin->list);
+		lan9645x_vcap_admin_free(admin);
+	}
+	mutex_destroy(&ctrl->lock);
+	kfree(ctrl);
+	return err;
 }
 
 void lan9645x_vcap_deinit(struct lan9645x *lan9645x)

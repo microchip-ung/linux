@@ -56,14 +56,6 @@ static const char *lan9645x_resource_names[NUM_TARGETS] = {
 	[TARGET_WDT]          = "wdt",
 };
 
-struct lan9645x_host_flood_work {
-	struct work_struct work;
-	struct lan9645x *lan9645x;
-	int port;
-	bool uc;
-	bool mc;
-};
-
 static struct regmap *lan9645x_request_regmap(struct lan9645x *lan9645x,
 					      enum lan9645x_target target)
 {
@@ -120,33 +112,110 @@ static int lan9645x_connect_tag_protocol(struct dsa_switch *ds,
 	}
 }
 
+static irqreturn_t lan9645x_ana_irq_handler(int virq, void *args)
+{
+	struct lan9645x *lan9645x = args;
+	bool ring, in;
+
+	ring = lan9645x_mrp_ring_open(lan9645x);
+	in = lan9645x_mrp_in_open(lan9645x);
+
+	return (ring || in) ? IRQ_HANDLED : IRQ_NONE;
+}
+
+static void lan9645x_free_irqs(struct lan9645x *lan9645x)
+{
+	if (lan9645x->ana_irq > 0)
+		free_irq(lan9645x->ana_irq, lan9645x);
+
+	if (lan9645x->ptp && lan9645x->ptp_ext_irq > 0)
+		free_irq(lan9645x->ptp_ext_irq, lan9645x);
+
+	if (lan9645x->ptp)
+		free_irq(lan9645x->ptp_irq, lan9645x);
+}
+
+static int lan9645x_request_irqs(struct lan9645x *lan9645x)
+{
+	struct device *dev = lan9645x->dev;
+	int err;
+
+	if (lan9645x->ptp) {
+		err = request_threaded_irq(lan9645x->ptp_irq, NULL,
+					   lan9645x_ptp_irq_handler,
+					   IRQF_ONESHOT, "lan9645x ptp irq",
+					   lan9645x);
+		if (err)
+			return dev_err_probe(dev, err, "Unable to use ptp irq");
+
+		if (lan9645x->ptp_ext_irq > 0) {
+			err = request_threaded_irq(lan9645x->ptp_ext_irq, NULL,
+						   lan9645x_ptp_ext_irq_handler,
+						   IRQF_ONESHOT,
+						   "lan9645x ptp-ext irq",
+						   lan9645x);
+			if (err) {
+				dev_err_probe(dev, err,
+					      "Unable to use ptp-ext irq");
+				goto err_free_ptp;
+			}
+		}
+	}
+
+	if (lan9645x->ana_irq > 0) {
+		err = request_threaded_irq(lan9645x->ana_irq, NULL,
+					   lan9645x_ana_irq_handler,
+					   IRQF_ONESHOT, "lan9645x ana irq",
+					   lan9645x);
+		if (err) {
+			dev_err_probe(dev, err, "Unable to use ana irq");
+			goto err_free_ptp_ext;
+		}
+	}
+
+	return 0;
+
+err_free_ptp_ext:
+	if (lan9645x->ptp && lan9645x->ptp_ext_irq > 0)
+		free_irq(lan9645x->ptp_ext_irq, lan9645x);
+err_free_ptp:
+	if (lan9645x->ptp)
+		free_irq(lan9645x->ptp_irq, lan9645x);
+	return err;
+}
+
 static void lan9645x_teardown(struct dsa_switch *ds)
 {
 	struct lan9645x *lan9645x = ds->priv;
+
+	lan9645x_stats_deinit(lan9645x);
+	lan9645x_free_irqs(lan9645x);
+	cancel_work_sync(&lan9645x->host_flood_work);
 
 	for (int port = 0; port < lan9645x->num_phys_ports; port++)
 		lan9645x_tc_flower_templates_free(lan9645x->ports[port]);
 
 	debugfs_remove_recursive(lan9645x->debugfs_root);
 	lan9645x_devlink_sb_unregister(lan9645x);
-	lan9645x_afi_deinit(lan9645x);
-	lan9645x_mrp_uninit(lan9645x);
 	lan9645x_netlink_fp_uninit();
 	lan9645x_netlink_frer_uninit();
 	lan9645x_netlink_qos_uninit();
 	lan9645x_taprio_deinit(lan9645x);
-	lan9645x_npi_port_deinit(lan9645x, lan9645x->npi);
-	lan9645x_stats_deinit(lan9645x);
-	lan9645x_mac_deinit(lan9645x);
-	lan9645x_mdb_deinit(lan9645x);
-	lan9645x_ptp_deinit(lan9645x);
+	lan9645x_mrp_uninit(lan9645x);
+	lan9645x_afi_deinit(lan9645x);
+	lan9645x_bum_deinit(lan9645x);
+	lan9645x_fp_deinit(lan9645x);
 	lan9645x_hsr_prp_deinit(lan9645x);
+	lan9645x_ptp_deinit(lan9645x);
+	lan9645x_mdb_deinit(lan9645x);
+	lan9645x_mac_deinit(lan9645x);
+	mutex_destroy(&lan9645x->tx_lock);
+	mutex_destroy(&lan9645x->esdx_lock);
+	mutex_destroy(&lan9645x->psfp_lock);
+	mutex_destroy(&lan9645x->link_isdx_lock);
+	lan9645x_npi_port_deinit(lan9645x, lan9645x->npi);
 	lan9645x_streamt_deinit(lan9645x);
 	lan9645x_vcap_deinit(lan9645x);
-	lan9645x_bum_deinit(lan9645x);
-	mutex_destroy(&lan9645x->link_isdx_lock);
-	mutex_destroy(&lan9645x->psfp_lock);
-	mutex_destroy(&lan9645x->esdx_lock);
 }
 
 static void lan9645x_port_phylink_get_caps(struct dsa_switch *ds, int port,
@@ -215,17 +284,6 @@ static int lan9645x_get_max_mtu(struct dsa_switch *ds, int port)
 	}
 
 	return max_mtu;
-}
-
-static irqreturn_t lan9645x_ana_irq_handler(int virq, void *args)
-{
-	struct lan9645x *lan9645x = args;
-	bool ring, in;
-
-	ring = lan9645x_mrp_ring_open(lan9645x);
-	in = lan9645x_mrp_in_open(lan9645x);
-
-	return (ring || in) ? IRQ_HANDLED : IRQ_NONE;
 }
 
 static int lan9645x_port_init(struct lan9645x *lan9645x, int port)
@@ -513,8 +571,10 @@ static int lan9645x_setup(struct dsa_switch *ds)
 	lan9645x->ports = devm_kcalloc(lan9645x->dev, lan9645x->num_phys_ports,
 				       sizeof(struct lan9645x_port *),
 				       GFP_KERNEL);
-	if (!lan9645x->ports)
-		return -ENOMEM;
+	if (!lan9645x->ports) {
+		err = -ENOMEM;
+		goto err_debugfs;
+	}
 
 	for (int port = 0; port < lan9645x->num_phys_ports; port++) {
 		struct lan9645x_port *p;
@@ -524,7 +584,8 @@ static int lan9645x_setup(struct dsa_switch *ds)
 		if (!p) {
 			dev_err(lan9645x->dev,
 				"failed to allocate port memory\n");
-			return -ENOMEM;
+			err = -ENOMEM;
+			goto err_debugfs;
 		}
 
 		p->lan9645x = lan9645x;
@@ -541,19 +602,19 @@ static int lan9645x_setup(struct dsa_switch *ds)
 	err = lan9645x_parse_ports_node(lan9645x);
 	if (err) {
 		dev_err(dev, "Lan9645x setup: failed to parse ports node.");
-		return err;
+		goto err_debugfs;
 	}
 
 	err = lan9645x_vcap_init(lan9645x);
 	if (err) {
 		dev_err(dev, "Lan9645x setup: failed to setup VCAP.\n");
-		return err;
+		goto err_debugfs;
 	}
 
 	err = lan9645x_streamt_init(lan9645x);
 	if (err) {
 		dev_err(dev, "Lan9645x setup: failed to setup stream table err: %d\n", err);
-		return err;
+		goto err_vcap;
 	}
 
 	lan9645x->ptp_irq = platform_get_irq_byname(to_platform_device(dev),
@@ -563,11 +624,13 @@ static int lan9645x_setup(struct dsa_switch *ds)
 		lan9645x->ptp_ext_irq = platform_get_irq_byname(to_platform_device(dev),
 								"lan9645x-ptp-ext");
 	}
+	lan9645x->ana_irq = platform_get_irq_byname(to_platform_device(dev),
+						    "lan9645x-ana");
 
 	err = lan9645x_tag_npi_setup(ds);
 	if (err) {
 		dev_err(dev, "Lan9645x setup: failed to setup NPI port.\n");
-		return err;
+		goto err_streamt;
 	}
 
 	INIT_LIST_HEAD(&lan9645x->link_isdx);
@@ -577,27 +640,51 @@ static int lan9645x_setup(struct dsa_switch *ds)
 	mutex_init(&lan9645x->tx_lock);
 	lan9645x_mac_init(lan9645x);
 	err = lan9645x_vlan_init(lan9645x);
-	if (err)
-		return dev_err_probe(dev, err, "VLAN init error");
+	if (err) {
+		dev_err_probe(dev, err, "VLAN init error");
+		goto err_mac;
+	}
 	err = lan9645x_qos_init(lan9645x);
-	if (err)
-		return dev_err_probe(dev, err, "QOS init error");
+	if (err) {
+		dev_err_probe(dev, err, "QOS init error");
+		goto err_mac;
+	}
 	lan9645x_mdb_init(lan9645x);
 	err = lan9645x_ptp_init(lan9645x);
-	if (err)
-		return dev_err_probe(dev, err, "PTP init error");
-	lan9645x_hsr_prp_init(lan9645x);
+	if (err) {
+		dev_err_probe(dev, err, "PTP init error");
+		goto err_mdb;
+	}
+	err = lan9645x_hsr_prp_init(lan9645x);
+	if (err) {
+		dev_err_probe(dev, err, "HSR/PRP init error");
+		goto err_ptp;
+	}
 
 	/* ESDX index 0 is not useful and counts as no-esdx, similar to ISDX */
 	set_bit(0, lan9645x->esdx_mask);
-	lan9645x_fp_init(lan9645x);
+	err = lan9645x_fp_init(lan9645x);
+	if (err) {
+		dev_err_probe(dev, err, "FP init error");
+		goto err_hsr_prp;
+	}
 
 	err = lan9645x_bum_init(lan9645x);
-	if (err)
-		return dev_err_probe(dev, err, "BUM init error");
+	if (err) {
+		dev_err_probe(dev, err, "BUM init error");
+		goto err_fp;
+	}
 
-	lan9645x_afi_init(lan9645x);
-	lan9645x_mrp_init(lan9645x);
+	err = lan9645x_afi_init(lan9645x);
+	if (err) {
+		dev_err_probe(dev, err, "AFI init error");
+		goto err_bum;
+	}
+	err = lan9645x_mrp_init(lan9645x);
+	if (err) {
+		dev_err_probe(dev, err, "MRP init error");
+		goto err_afi;
+	}
 
 	/* Link Aggregation Mode: NETDEV_LAG_HASH_L2 */
 	lan_wr(ANA_AGGR_CFG_AC_SMAC_ENA |
@@ -771,12 +858,6 @@ static int lan9645x_setup(struct dsa_switch *ds)
 		ANA_CPUQ_CFG_CPUQ_IPMC_CTRL,
 		lan9645x, ANA_CPUQ_CFG);
 
-	err = lan9645x_stats_init(lan9645x);
-	if (err) {
-		dev_err(dev, "Lan9645x setup: failed to init stats.");
-		return err;
-	}
-
 	lan9645x_set_tail_drop_wm(lan9645x);
 
 	ds->mtu_enforcement_ingress = true;
@@ -784,65 +865,37 @@ static int lan9645x_setup(struct dsa_switch *ds)
 	ds->fdb_isolation = true;
 	ds->max_num_bridges = NUM_PHYS_PORTS;
 
-	if (lan9645x->ptp) {
-		err = devm_request_threaded_irq(dev, lan9645x->ptp_irq, NULL,
-						lan9645x_ptp_irq_handler,
-						IRQF_ONESHOT,
-						"lan9645x ptp irq", lan9645x);
-		if (err)
-			return dev_err_probe(dev, err, "Unable to use ptp irq");
-
-		if (lan9645x->ptp_ext_irq > 0) {
-			err = devm_request_threaded_irq(dev,
-							lan9645x->ptp_ext_irq,
-							NULL,
-							lan9645x_ptp_ext_irq_handler,
-							IRQF_ONESHOT,
-							"lan9645x ptp-ext irq",
-							lan9645x);
-			if (err)
-				return dev_err_probe(dev, err,
-						     "Unable to use ptp-ext irq");
-		}
-	}
-
-	lan9645x->ana_irq = platform_get_irq_byname(to_platform_device(lan9645x->dev),
-						    "lan9645x-ana");
-	if (lan9645x->ana_irq > 0) {
-		err = devm_request_threaded_irq(lan9645x->dev, lan9645x->ana_irq,
-						NULL, lan9645x_ana_irq_handler,
-						IRQF_ONESHOT, "lan9645x ana irq",
-						lan9645x);
-		if (err)
-			return dev_err_probe(lan9645x->dev, err,
-					     "Unable to use ana irq");
-	}
-
 	lan9645x_taprio_init(lan9645x);
 
 	err = lan9645x_netlink_qos_init(lan9645x);
 	if (err) {
 		dev_err(dev, "Failed to init QOS netlink api. err=%d", err);
-		return err;
+		goto err_taprio;
 	}
 
 	err = lan9645x_netlink_frer_init(lan9645x);
 	if (err) {
 		dev_err(dev, "Failed to init FRER netlink api. err=%d", err);
-		return err;
+		goto err_netlink_qos;
 	}
 
 	err = lan9645x_netlink_fp_init(lan9645x);
 	if (err) {
 		dev_err(dev, "Failed to init Frame Preemption netlink api. err=%d", err);
-		return err;
+		goto err_netlink_frer;
 	}
 
 	err = lan9645x_devlink_sb_register(lan9645x);
 	if (err) {
 		dev_err(dev, "Failed to register devlink shared buffers. err=%d\n", err);
-		return err;
+		goto err_netlink_fp;
 	}
+
+	err = lan9645x_request_irqs(lan9645x);
+	if (err)
+		goto err_devlink_sb;
+
+	lan9645x_stats_init(lan9645x);
 
 	dev_info(lan9645x->dev,
 		 "Setup complete. SKU features: tsn_dis=%d hsr_dis=%d max_ports=%d",
@@ -850,6 +903,44 @@ static int lan9645x_setup(struct dsa_switch *ds)
 		 lan9645x->num_phys_ports - lan9645x->num_port_dis);
 
 	return 0;
+
+err_devlink_sb:
+	lan9645x_devlink_sb_unregister(lan9645x);
+err_netlink_fp:
+	lan9645x_netlink_fp_uninit();
+err_netlink_frer:
+	lan9645x_netlink_frer_uninit();
+err_netlink_qos:
+	lan9645x_netlink_qos_uninit();
+err_taprio:
+	lan9645x_taprio_deinit(lan9645x);
+	lan9645x_mrp_uninit(lan9645x);
+err_afi:
+	lan9645x_afi_deinit(lan9645x);
+err_bum:
+	lan9645x_bum_deinit(lan9645x);
+err_fp:
+	lan9645x_fp_deinit(lan9645x);
+err_hsr_prp:
+	lan9645x_hsr_prp_deinit(lan9645x);
+err_ptp:
+	lan9645x_ptp_deinit(lan9645x);
+err_mdb:
+	lan9645x_mdb_deinit(lan9645x);
+err_mac:
+	lan9645x_mac_deinit(lan9645x);
+	mutex_destroy(&lan9645x->tx_lock);
+	mutex_destroy(&lan9645x->esdx_lock);
+	mutex_destroy(&lan9645x->psfp_lock);
+	mutex_destroy(&lan9645x->link_isdx_lock);
+	lan9645x_npi_port_deinit(lan9645x, lan9645x->npi);
+err_streamt:
+	lan9645x_streamt_deinit(lan9645x);
+err_vcap:
+	lan9645x_vcap_deinit(lan9645x);
+err_debugfs:
+	debugfs_remove_recursive(lan9645x->debugfs_root);
+	return err;
 }
 
 static int lan9645x_port_set_mac_address(struct dsa_switch *ds, int port,
@@ -1178,22 +1269,6 @@ void lan9645x_update_fwd_mask(struct lan9645x *lan9645x, bool joining)
 		lan9645x_cut_through_fwd(lan9645x);
 }
 
-static void __lan9645x_port_mark_host_flood(struct lan9645x *lan9645x, int port,
-					    bool uc, bool mc)
-{
-	lockdep_assert_held(&lan9645x->fwd_domain_lock);
-
-	if (uc)
-		lan9645x->host_flood_uc_mask |= BIT(port);
-	else
-		lan9645x->host_flood_uc_mask &= ~BIT(port);
-
-	if (mc)
-		lan9645x->host_flood_mc_mask |= BIT(port);
-	else
-		lan9645x->host_flood_mc_mask &= ~BIT(port);
-}
-
 static void __lan9645x_port_set_host_flood(struct lan9645x *lan9645x)
 {
 	struct lan9645x_port *p;
@@ -1230,14 +1305,14 @@ static void __lan9645x_port_set_host_flood(struct lan9645x *lan9645x)
 
 static void lan9645x_host_flood_work_fn(struct work_struct *work)
 {
-	struct lan9645x_host_flood_work *w =
-		container_of(work, struct lan9645x_host_flood_work, work);
+	struct lan9645x *lan9645x =
+		container_of(work, struct lan9645x, host_flood_work);
 
-	mutex_lock(&w->lan9645x->fwd_domain_lock);
-	__lan9645x_port_mark_host_flood(w->lan9645x, w->port, w->uc, w->mc);
-	__lan9645x_port_set_host_flood(w->lan9645x);
-	mutex_unlock(&w->lan9645x->fwd_domain_lock);
-	kfree(w);
+	mutex_lock(&lan9645x->fwd_domain_lock);
+	lan9645x->host_flood_uc_mask = READ_ONCE(lan9645x->host_flood_uc_req);
+	lan9645x->host_flood_mc_mask = READ_ONCE(lan9645x->host_flood_mc_req);
+	__lan9645x_port_set_host_flood(lan9645x);
+	mutex_unlock(&lan9645x->fwd_domain_lock);
 }
 
 /* Called in atomic context */
@@ -1245,18 +1320,10 @@ static void lan9645x_port_set_host_flood(struct dsa_switch *ds, int port,
 					 bool uc, bool mc)
 {
 	struct lan9645x *lan9645x = ds->priv;
-	struct lan9645x_host_flood_work *w;
 
-	w = kzalloc(sizeof(*w), GFP_ATOMIC);
-	if (!w)
-		return;
-
-	INIT_WORK(&w->work, lan9645x_host_flood_work_fn);
-	w->lan9645x = lan9645x;
-	w->port = port;
-	w->uc = uc;
-	w->mc = mc;
-	schedule_work(&w->work);
+	assign_bit(port, &lan9645x->host_flood_uc_req, uc);
+	assign_bit(port, &lan9645x->host_flood_mc_req, mc);
+	schedule_work(&lan9645x->host_flood_work);
 }
 
 static int lan9645x_port_bridge_join(struct dsa_switch *ds, int port,
@@ -2708,12 +2775,19 @@ static int lan9645x_probe(struct platform_device *pdev)
 	lan9645x->ds = ds;
 	lan9645x->tag_proto = DSA_TAG_PROTO_LAN9645X;
 	lan9645x->shared_queue_sz = LAN9645X_BUFFER_MEMORY;
+	INIT_WORK(&lan9645x->host_flood_work, lan9645x_host_flood_work_fn);
 
 	lan9645x_set_feat_dis(lan9645x);
 
-	err = dsa_register_switch(ds);
+	err = lan9645x_stats_alloc(lan9645x);
 	if (err)
+		return dev_err_probe(dev, err, "Failed to allocate stats");
+
+	err = dsa_register_switch(ds);
+	if (err) {
+		lan9645x_stats_free(lan9645x);
 		return dev_err_probe(dev, err, "Failed to register DSA switch");
+	}
 
 	return 0;
 }
@@ -2727,6 +2801,7 @@ static void lan9645x_remove(struct platform_device *pdev)
 
 	/* Calls lan9645x DSA .teardown */
 	dsa_unregister_switch(lan9645x->ds);
+	lan9645x_stats_free(lan9645x);
 	dev_set_drvdata(&pdev->dev, NULL);
 }
 
@@ -2736,6 +2811,8 @@ static void lan9645x_shutdown(struct platform_device *pdev)
 
 	if (!lan9645x)
 		return;
+
+	lan9645x_stats_deinit(lan9645x);
 
 	dsa_switch_shutdown(lan9645x->ds);
 
