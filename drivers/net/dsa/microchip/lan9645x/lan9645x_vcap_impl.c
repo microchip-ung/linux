@@ -494,6 +494,9 @@ static int lan9645x_vcap_is1_get_port_keysets(struct net_device *ndev, int looku
 		}
 	}
 
+	if (l3_proto == ETH_P_IP || l3_proto == ETH_P_IPV6)
+		return 0;
+
 	switch (ANA_VCAP_S1_CFG_KEY_OTHER_CFG_GET(val)) {
 	case VCAP_IS1_PS_OTHER_7TUPLE:
 		vcap_keyset_list_add(keysetlist, VCAP_KFS_7TUPLE);
