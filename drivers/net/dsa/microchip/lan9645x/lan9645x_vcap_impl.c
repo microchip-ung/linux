@@ -538,7 +538,8 @@ lan9645x_vcap_is2_get_port_keysets(struct net_device *dev, int lookup,
 		found = true;
 	}
 
-	if (l3_proto == ETH_P_ALL || l3_proto == ETH_P_SNAP) {
+	if (l3_proto == ETH_P_ALL || l3_proto == ETH_P_802_2 ||
+	    l3_proto == ETH_P_SNAP) {
 		if (ANA_VCAP_S2_CFG_SNAP_DIS_GET(val) & (BIT(0) << lookup))
 			vcap_keyset_list_add(keysetlist, VCAP_KFS_MAC_LLC);
 		else
