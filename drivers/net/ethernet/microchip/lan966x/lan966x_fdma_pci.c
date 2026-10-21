@@ -266,7 +266,7 @@ int lan966x_xdp_pci_run(struct lan966x_port *port, void *data, u32 data_len)
 }
 
 static int lan966x_fdma_pci_xmit(struct sk_buff *skb, __be32 *ifh,
-				 struct net_device *dev)
+				 struct net_device *dev, bool more)
 {
 	struct lan966x_port *port = netdev_priv(dev);
 	struct lan966x *lan966x = port->lan966x;

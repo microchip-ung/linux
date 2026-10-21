@@ -392,9 +392,9 @@ void lan966x_ifh_set_seq_num(void *ifh, u64 seq_num)
 	lan966x_ifh_set(ifh, seq_num, IFH_POS_SEQ_NUM, IFH_WID_SEQ_NUM);
 }
 
-netdev_tx_t lan966x_xmit(struct lan966x_port *port,
-			 struct sk_buff *skb,
-			 __be32 ifh[IFH_LEN])
+static netdev_tx_t __lan966x_xmit(struct lan966x_port *port,
+				  struct sk_buff *skb,
+				  __be32 ifh[IFH_LEN], bool more)
 {
 	struct lan966x *lan966x = port->lan966x;
 	const struct lan966x_ops *ops;
@@ -404,12 +404,19 @@ netdev_tx_t lan966x_xmit(struct lan966x_port *port,
 
 	spin_lock(&lan966x->tx_lock);
 	if (port->lan966x->fdma)
-		err = ops->fdma_xmit(skb, ifh, port->dev);
+		err = ops->fdma_xmit(skb, ifh, port->dev, more);
 	else
 		err = lan966x_port_ifh_xmit(skb, ifh, port->dev);
 	spin_unlock(&lan966x->tx_lock);
 
 	return err;
+}
+
+netdev_tx_t lan966x_xmit(struct lan966x_port *port,
+			 struct sk_buff *skb,
+			 __be32 ifh[IFH_LEN])
+{
+	return __lan966x_xmit(port, skb, ifh, false);
 }
 
 static netdev_tx_t lan966x_port_xmit(struct sk_buff *skb,
@@ -429,15 +436,18 @@ static netdev_tx_t lan966x_port_xmit(struct sk_buff *skb,
 
 	if (port->lan966x->ptp && skb_shinfo(skb)->tx_flags & SKBTX_HW_TSTAMP) {
 		err = lan966x_ptp_txtstamp_request(port, skb);
-		if (err)
+		if (err) {
+			if (port->lan966x->fdma_tx_napi && !netdev_xmit_more())
+				lan966x_fdma_tx_kick(port->lan966x);
 			return err;
+		}
 
 		lan966x_ifh_set_rew_op(ifh, LAN966X_SKB_CB(skb)->rew_op);
 		lan966x_ifh_set_oam_type(ifh, LAN966X_SKB_CB(skb)->pdu_type);
 		lan966x_ifh_set_timestamp(ifh, LAN966X_SKB_CB(skb)->ts_id);
 	}
 
-	return lan966x_xmit(port, skb, ifh);
+	return __lan966x_xmit(port, skb, ifh, netdev_xmit_more());
 }
 
 static int lan966x_port_change_mtu(struct net_device *dev, int new_mtu)
@@ -1134,6 +1144,7 @@ static void lan966x_init(struct lan966x *lan966x)
 		lan966x, ANA_ANAINTR);
 
 	spin_lock_init(&lan966x->tx_lock);
+	spin_lock_init(&lan966x->fdma_intr_lock);
 
 	lan966x_taprio_init(lan966x);
 }
@@ -1426,6 +1437,7 @@ static const struct lan966x_match_data lan966x_desc = {
 		.fdma_deinit = &lan966x_fdma_deinit,
 		.fdma_xmit = &lan966x_fdma_xmit,
 		.fdma_poll = &lan966x_fdma_napi_poll,
+		.fdma_tx_poll = &lan966x_fdma_tx_napi_poll,
 		.fdma_mtu = &lan966x_fdma_change_mtu,
 		.xdp_setup = &lan966x_xdp_setup,
 	},
