@@ -87,8 +87,7 @@ __lan9645x_keyset_claim(struct lan9645x_port *port, enum vcap_type vtype,
 	e = lan9645x_keyset_find(port, vtype, lookup);
 	if (e) {
 		NL_SET_ERR_MSG_FMT_MOD(extack,
-				       "port %d VCAP %s lookup %d keyset is controlled by %s",
-				       port->chip_port,
+				       "VCAP %s lookup %d keyset is controlled by %s",
 				       vcap_type_name(port->lan9645x->vcap_ctrl, vtype),
 				       lookup,
 				       lan9645x_keyset_owner_name(e->owner));
@@ -127,12 +126,6 @@ void lan9645x_vcap_keyset_release(struct lan9645x_port *port,
 		list_del(&e->list);
 		kfree(e);
 	}
-}
-
-bool lan9645x_vcap_keyset_claimed(struct lan9645x_port *port,
-				  enum vcap_type vtype, int lookup)
-{
-	return lan9645x_keyset_find(port, vtype, lookup);
 }
 
 /* ISDXes are used by several features such as:
@@ -2793,6 +2786,7 @@ static bool lan9645x_tc_flower_is_goto_only(struct flow_rule *frule,
 int lan9645x_tc_flower_add(struct lan9645x_port *p, struct flow_cls_offload *f,
 			   bool ingress)
 {
+	struct lan9645x_tc_flower_template *owner;
 	struct vcap_tc_flower_parse_usage state = {
 		.fco = f,
 		.l3_proto = ETH_P_ALL,
@@ -2869,6 +2863,8 @@ int lan9645x_tc_flower_add(struct lan9645x_port *p, struct flow_cls_offload *f,
 	if (err)
 		goto out;
 
+	owner = lan9645x_keyset_find(p, admin->vtype,
+				     vcap_chain_id_to_lookup(admin, fcid));
 	err = lan9645x_tc_flower_use_template(p, f, admin, vrule,
 					      state.l3_proto, state.l4_proto);
 	if (err < 0)
@@ -2880,14 +2876,14 @@ int lan9645x_tc_flower_add(struct lan9645x_port *p, struct flow_cls_offload *f,
 		multi.rule[0][0].kset = vrule->keyset;
 		multi.rule[0][0].tid = (u8)-1;
 		multi.rule[0][0].tid_mask = 0xff;
-	} else if (lan9645x_vcap_keyset_claimed(p, admin->vtype,
-						vcap_chain_id_to_lookup(admin, fcid))) {
+	} else if (owner) {
 		/* The lookup's keyset selection is pinned by a template on
 		 * another chain or by a system feature (HSR/PRP); a
 		 * dynamically-keyed filter here would be corrupted by it.
 		 */
-		NL_SET_ERR_MSG_MOD(extack,
-				   "Lookup keyset is controlled by a template on another chain");
+		NL_SET_ERR_MSG_FMT_MOD(extack,
+				       "Lookup keyset is controlled by %s",
+				       lan9645x_keyset_owner_name(owner->owner));
 		err = -EBUSY;
 		goto out;
 	} else {

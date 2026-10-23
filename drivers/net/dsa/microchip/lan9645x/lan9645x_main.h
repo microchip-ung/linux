@@ -1235,8 +1235,6 @@ int lan9645x_vcap_keyset_claim(struct lan9645x_port *port, enum vcap_type vtype,
 void lan9645x_vcap_keyset_release(struct lan9645x_port *port,
 				  enum vcap_type vtype, int lookup,
 				  enum lan9645x_keyset_owner owner);
-bool lan9645x_vcap_keyset_claimed(struct lan9645x_port *port,
-				  enum vcap_type vtype, int lookup);
 const char *lan9645x_vcap_keyset_name(struct lan9645x *lan9645x,
 				      enum vcap_keyfield_set keyset);
 const char *lan9645x_vcap_keyset_name_short(struct lan9645x *lan9645x,
