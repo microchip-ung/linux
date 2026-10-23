@@ -37,6 +37,7 @@
 #define NUM_PRIO_QUEUES		8
 #define LAN9645X_NUM_TC		8
 #define LAN9645X_TAS_NUM_GCL	900
+#define LAN9645X_TAS_NUM_LISTS	18
 
 /* 0-87 : Queue scheduler elements
  * 8 queues per egress port
@@ -610,6 +611,15 @@ struct lan9645x {
 	DECLARE_BITMAP(sfi_idx_mask, LAN9645X_PSFP_NUM_SFI);
 	DECLARE_BITMAP(sgi_idx_mask, LAN9645X_PSFP_NUM_SGI);
 	DECLARE_BITMAP(tas_gcl_bitmap, LAN9645X_TAS_NUM_GCL);
+	struct lan9645x_tas_list {
+		ktime_t base_time;
+		u64 cycle_time;
+		u64 last_op;
+		int gcl_base;
+		int gcl_count;
+		int port;
+	} tas_lists[LAN9645X_TAS_NUM_LISTS];
+	bool tas_ready;
 	struct mutex qos_lock; /* Global QOS: dscp, qos policers */
 	/* Lock SFI/SGI allocation, and tables SG_ACCESS/SFID_ACCESS
 	 *
@@ -739,14 +749,9 @@ struct lan9645x_port {
 	struct {
 		struct tc_taprio_qopt_offload *taprio; /* Stored schedule */
 		int list_base;    /* Pre-computed TAS list base index */
-		int active_list;  /* Which list is OPERATING, or -1 */
-		/* Per-list GCL tracking for deferred freeing. Entries are
-		 * only freed when HW confirms the list is in ADMIN state.
-		 */
-		struct {
-			int gcl_base;
-			int gcl_count;
-		} lists[2];
+		int oper;
+		int pend;
+		ktime_t signal_time;
 	} tas;
 
 	/* Frame preemption */
@@ -1433,6 +1438,7 @@ int lan9645x_taprio_add(struct lan9645x *lan9645x, int port,
 int lan9645x_taprio_del(struct lan9645x *lan9645x, int port);
 void lan9645x_taprio_init(struct lan9645x *lan9645x);
 void lan9645x_taprio_deinit(struct lan9645x *lan9645x);
+void lan9645x_taprio_time_changed(struct lan9645x *lan9645x, s64 delta);
 int lan9645x_taprio_speed_set(struct lan9645x_port *port, int speed);
 void lan9645x_taprio_guard_bands_recalc(struct lan9645x_port *port);
 void lan9645x_new_base_time(struct lan9645x *lan9645x, const u32 cycle_time,

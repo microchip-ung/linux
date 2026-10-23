@@ -176,7 +176,7 @@ static struct sk_buff *lan9645x_xmit(struct sk_buff *skb, struct net_device *nde
 
 	qos_class = netdev_get_num_tc(ndev) ?
 		netdev_get_prio_tc_map(ndev, skb->priority) :
-		skb->priority;
+		min_t(u32, skb->priority, 7);
 
 	/* Make room for IFH */
 	ifh = skb_push(skb, LAN9645X_IFH_LEN);
@@ -189,6 +189,7 @@ static struct sk_buff *lan9645x_xmit(struct sk_buff *skb, struct net_device *nde
 		LAN9645X_IFH_SET(ifh, IFH_BYPASS, 1);
 		LAN9645X_IFH_SET(ifh, IFH_SRCPORT, cpu_port);
 		LAN9645X_IFH_SET(ifh, IFH_QOS_CLASS, qos_class);
+		LAN9645X_IFH_SET(ifh, IFH_IPV, qos_class);
 		LAN9645X_IFH_SET(ifh, IFH_TCI, vlan_tci);
 		LAN9645X_IFH_SET(ifh, IFH_TAG_TYPE, tag_type);
 		LAN9645X_IFH_SET(ifh, IFH_DSTS, BIT_ULL(dp->index));
@@ -245,6 +246,7 @@ static struct sk_buff *lan9645x_xmit(struct sk_buff *skb, struct net_device *nde
 		LAN9645X_IFH_SET(ifh, IFH_BYPASS, 1);
 		LAN9645X_IFH_SET(ifh, IFH_SRCPORT, cpu_port);
 		LAN9645X_IFH_SET(ifh, IFH_QOS_CLASS, qos_class);
+		LAN9645X_IFH_SET(ifh, IFH_IPV, qos_class);
 		LAN9645X_IFH_SET(ifh, IFH_TCI, vlan_tci);
 		LAN9645X_IFH_SET(ifh, IFH_TAG_TYPE, tag_type);
 		LAN9645X_IFH_SET(ifh, IFH_DSTS, BIT_ULL(dp->index));

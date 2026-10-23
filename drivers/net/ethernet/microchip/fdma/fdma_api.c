@@ -28,8 +28,11 @@ int fdma_db_add(struct fdma *fdma, int dcb_idx, int db_idx, u64 status)
 			     fdma->ops.dataptr_cb);
 }
 
-/* Add a DCB with callbacks for getting the DB dataptr and the DCB nextptr. */
-int __fdma_dcb_add(struct fdma *fdma, int dcb_idx, u64 info, u64 status,
+/* Add a DCB with n_dbs DBs, where DB i gets status[i], with callbacks for
+ * getting the DB dataptr and the DCB nextptr.
+ */
+int __fdma_dcb_add(struct fdma *fdma, int dcb_idx, u64 info,
+		   const u64 *status, int n_dbs,
 		   int (*dcb_cb)(struct fdma *fdma, int dcb_idx, u64 *nextptr),
 		   int (*db_cb)(struct fdma *fdma, int dcb_idx, int db_idx,
 				u64 *dataptr))
@@ -47,11 +50,17 @@ int __fdma_dcb_add(struct fdma *fdma, int dcb_idx, u64 info, u64 status,
 	 * 2) Clear the LSB to complete the link.
 	 */
 
-	for (i = 0; i < fdma->n_dbs; i++) {
-		err = __fdma_db_add(fdma, dcb_idx, i, status, db_cb);
+	if (WARN_ON_ONCE(n_dbs < 1 || n_dbs > fdma->n_dbs))
+		return -EINVAL;
+
+	for (i = 0; i < n_dbs; i++) {
+		err = __fdma_db_add(fdma, dcb_idx, i, status[i], db_cb);
 		if (unlikely(err))
 			return err;
 	}
+
+	if (n_dbs < fdma->n_dbs)
+		fdma_db_get(fdma, dcb_idx, n_dbs)->status = 0;
 
 	err = dcb_cb(fdma, dcb_idx, &nextptr);
 	if (unlikely(err))
@@ -78,9 +87,17 @@ EXPORT_SYMBOL_GPL(__fdma_dcb_add);
 /* Add a DCB, using the preset callbacks in the fdma_ops struct. */
 int fdma_dcb_add(struct fdma *fdma, int dcb_idx, u64 info, u64 status)
 {
+	u64 db_status[FDMA_DB_MAX];
+	int i;
+
+	for (i = 0; i < fdma->n_dbs; i++)
+		db_status[i] = status;
+
 	return __fdma_dcb_add(fdma,
 			      dcb_idx,
-			      info, status,
+			      info,
+			      db_status,
+			      fdma->n_dbs,
 			      fdma->ops.nextptr_cb,
 			      fdma->ops.dataptr_cb);
 }

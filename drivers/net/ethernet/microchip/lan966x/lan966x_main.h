@@ -97,7 +97,8 @@
 #define IFH_PDU_TYPE_IPV6		8
 
 #define FDMA_RX_DCB_MAX_DBS		1
-#define FDMA_TX_DCB_MAX_DBS		1
+#define FDMA_TX_DCB_MAX_DBS		3
+#define LAN966X_FDMA_TX_TIMER_US	1000
 
 #define FDMA_XTR_CHANNEL		6
 #define FDMA_INJ_CHANNEL		0
@@ -251,6 +252,7 @@ struct lan966x_rx {
 
 struct lan966x_tx_dcb_buf {
 	dma_addr_t dma_addr;
+	dma_addr_t frag_dma_addr;
 	struct net_device *dev;
 	union {
 		struct sk_buff *skb;
@@ -258,6 +260,9 @@ struct lan966x_tx_dcb_buf {
 		struct page *page;
 	} data;
 	u32 len;
+	u32 map_len;
+	u32 frag_len;
+	u32 n_dbs : 2;
 	u32 used : 1;
 	u32 ptp : 1;
 	u32 use_skb : 1;
@@ -274,6 +279,13 @@ struct lan966x_tx {
 #endif
 	/* Array of dcbs that are given to the HW */
 	struct lan966x_tx_dcb_buf *dcbs_buf;
+
+	int next_to_clean;
+
+	dma_addr_t fcs_pad_dma;
+
+	struct hrtimer timer;
+	bool last_intr;
 
 	bool activated;
 };
@@ -375,14 +387,16 @@ struct lan966x_ops {
 	int (*fdma_init)(struct lan966x *lan966x);
 	void (*fdma_deinit)(struct lan966x *lan966x);
 	int (*fdma_xmit)(struct sk_buff *skb, __be32 *ifh,
-			 struct net_device *dev);
+			 struct net_device *dev, bool more);
 	int (*fdma_poll)(struct napi_struct *napi, int weight);
+	int (*fdma_tx_poll)(struct napi_struct *napi, int weight);
 	int (*fdma_mtu)(struct lan966x *lan966x);
 	int (*xdp_setup)(struct net_device *dev, struct netdev_bpf *xdp);
 };
 
 struct lan966x_match_data {
 	const struct lan966x_ops ops;
+	bool fdma_sg;
 };
 
 struct lan966x {
@@ -446,9 +460,12 @@ struct lan966x {
 	/* fdma */
 	bool fdma;
 	struct net_device *fdma_ndev;
+	bool fdma_tx_napi;
 	struct lan966x_rx rx;
 	struct lan966x_tx tx;
 	struct napi_struct napi;
+	struct napi_struct napi_tx;
+	spinlock_t fdma_intr_lock; /* lock for FDMA_INTR_DB_ENA */
 
 #if IS_ENABLED(CONFIG_FDMA_PCI)
 	/* fdma pci */
@@ -736,7 +753,8 @@ int lan966x_ptp_setup_traps(struct lan966x_port *port,
 			    struct kernel_hwtstamp_config *cfg);
 int lan966x_ptp_del_traps(struct lan966x_port *port);
 
-int lan966x_fdma_xmit(struct sk_buff *skb, __be32 *ifh, struct net_device *dev);
+int lan966x_fdma_xmit(struct sk_buff *skb, __be32 *ifh, struct net_device *dev,
+		      bool more);
 int lan966x_fdma_xmit_xdpf(struct lan966x_port *port, void *ptr, u32 len);
 int lan966x_fdma_change_mtu(struct lan966x *lan966x);
 void lan966x_fdma_netdev_init(struct lan966x *lan966x, struct net_device *dev);
@@ -758,6 +776,8 @@ int lan966x_qsys_sw_status(struct lan966x *lan966x);
 void lan966x_fdma_tx_reload(struct lan966x_tx *tx);
 void lan966x_fdma_tx_activate(struct lan966x_tx *tx);
 int lan966x_fdma_napi_poll(struct napi_struct *napi, int weight);
+int lan966x_fdma_tx_napi_poll(struct napi_struct *napi, int weight);
+void lan966x_fdma_tx_kick(struct lan966x *lan966x);
 void lan966x_fdma_tx_start(struct lan966x_tx *tx);
 
 #if IS_ENABLED(CONFIG_FDMA_PCI)
