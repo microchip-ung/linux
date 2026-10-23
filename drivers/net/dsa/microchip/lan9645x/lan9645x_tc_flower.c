@@ -2582,7 +2582,10 @@ int lan9645x_tc_flower_add(struct lan9645x_port *p, struct flow_cls_offload *f,
 	};
 	struct lan9645x *lan9645x = p->lan9645x;
 	struct lan9645x_multi_rules multi = {};
-	struct lan9645x_act_state act_s = { };
+	struct lan9645x_act_state act_s = {
+		.sfi_ix = -1,
+		.sgi_ix = -1,
+	};
 	struct netlink_ext_ack *extack;
 	struct vcap_admin *admin;
 	struct vcap_rule *vrule;
