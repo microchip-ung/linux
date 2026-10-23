@@ -612,6 +612,9 @@ lan9645x_vcap_validate_keyset(struct net_device *dev, struct vcap_admin *admin,
 	if (!kslist || kslist->cnt == 0)
 		return -ENOENT;
 
+	if (rule->user == VCAP_USER_HSR_PRP && rule->keyset != VCAP_KFS_NO_VALUE)
+		return rule->keyset;
+
 	keysetlist.max = ARRAY_SIZE(keysets);
 	keysetlist.keysets = keysets;
 
