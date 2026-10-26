@@ -207,7 +207,7 @@ static void sparx5_update_src_fwd(struct sparx5 *sparx5,
 
 		port = sparx5->ports[i];
 
-		spin_lock(&sparx5->lock);
+		spin_lock_bh(&sparx5->lock);
 		if (port->lag_master) {
 			/* Do not send frames back on the LAG they were
 			 * received on.
@@ -215,7 +215,7 @@ static void sparx5_update_src_fwd(struct sparx5 *sparx5,
 			sparx5_lag_mask_get(sparx5, port->lag_master, lagmask);
 			bitmap_andnot(workmask, workmask, lagmask, SPX5_PORTS);
 		}
-		spin_unlock(&sparx5->lock);
+		spin_unlock_bh(&sparx5->lock);
 
 		bitmap_to_arr32(mask, workmask, SPX5_PORTS);
 		spx5_wr(mask[0], sparx5, ANA_AC_SRC_CFG(i));

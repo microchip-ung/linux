@@ -33,18 +33,18 @@ static void sparx5_lag_add_locked(struct sparx5_port *port,
 {
 	struct sparx5 *sparx5 = port->sparx5;
 
-	spin_lock(&sparx5->lock);
+	spin_lock_bh(&sparx5->lock);
 	sparx5_lag_add(port, lag_master);
-	spin_unlock(&sparx5->lock);
+	spin_unlock_bh(&sparx5->lock);
 }
 
 static void sparx5_lag_del_locked(struct sparx5_port *port)
 {
 	struct sparx5 *sparx5 = port->sparx5;
 
-	spin_lock(&sparx5->lock);
+	spin_lock_bh(&sparx5->lock);
 	sparx5_lag_del(port);
-	spin_unlock(&sparx5->lock);
+	spin_unlock_bh(&sparx5->lock);
 }
 
 void sparx5_lag_mask_get(struct sparx5 *sparx5, struct net_device *lag_master,

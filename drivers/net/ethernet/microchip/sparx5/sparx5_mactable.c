@@ -260,10 +260,10 @@ static struct sparx5_mact_entry *alloc_mact_entry(struct sparx5 *sparx5,
 	mact_entry->vid = vid;
 	mact_entry->port = port_index;
 
-	spin_lock(&sparx5->lock);
+	spin_lock_bh(&sparx5->lock);
 	mact_entry->lag = !!(mact_entry->port < sparx5->data->consts->n_ports &&
 			     port->lag_master);
-	spin_unlock(&sparx5->lock);
+	spin_unlock_bh(&sparx5->lock);
 
 	return mact_entry;
 }
@@ -307,9 +307,9 @@ static void sparx5_fdb_call_notifiers(enum switchdev_notifier_type type,
 	info.vid = vid;
 	info.offloaded = offloaded;
 
-	spin_lock(&sparx5->lock);
+	spin_lock_bh(&sparx5->lock);
 	ndev = (port->lag_master ? port->lag_master : port->ndev);
-	spin_unlock(&sparx5->lock);
+	spin_unlock_bh(&sparx5->lock);
 
 	call_switchdev_notifiers(type, ndev, &info.info, NULL);
 }
