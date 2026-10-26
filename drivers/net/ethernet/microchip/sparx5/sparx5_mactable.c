@@ -66,8 +66,9 @@ static void sparx5_mact_select(struct sparx5 *sparx5,
 	spx5_wr(macl, sparx5, LRN_MAC_ACCESS_CFG_1);
 }
 
-int sparx5_mact_learn(struct sparx5 *sparx5, int pgid,
-		      const unsigned char mac[ETH_ALEN], u16 vid)
+static int __sparx5_mact_learn(struct sparx5 *sparx5, int pgid,
+			       const unsigned char mac[ETH_ALEN], u16 vid,
+			       bool locked)
 {
 	const struct sparx5_consts *consts = sparx5->data->consts;
 	int addr, type, ret;
@@ -90,7 +91,7 @@ int sparx5_mact_learn(struct sparx5 *sparx5, int pgid,
 	spx5_wr(LRN_MAC_ACCESS_CFG_2_MAC_ENTRY_ADDR_SET(addr) |
 		LRN_MAC_ACCESS_CFG_2_MAC_ENTRY_ADDR_TYPE_SET(type) |
 		LRN_MAC_ACCESS_CFG_2_MAC_ENTRY_VLD_SET(1) |
-		LRN_MAC_ACCESS_CFG_2_MAC_ENTRY_LOCKED_SET(1),
+		LRN_MAC_ACCESS_CFG_2_MAC_ENTRY_LOCKED_SET(locked),
 		sparx5, LRN_MAC_ACCESS_CFG_2);
 	spx5_wr(0, sparx5, LRN_MAC_ACCESS_CFG_3);
 
@@ -104,6 +105,18 @@ int sparx5_mact_learn(struct sparx5 *sparx5, int pgid,
 	spin_unlock_irqrestore(&sparx5->lock, flags);
 
 	return ret;
+}
+
+int sparx5_mact_learn(struct sparx5 *sparx5, int pgid,
+		      const unsigned char mac[ETH_ALEN], u16 vid)
+{
+	return __sparx5_mact_learn(sparx5, pgid, mac, vid, true);
+}
+
+int sparx5_mact_learn_dynamic(struct sparx5 *sparx5, int pgid,
+			      const unsigned char mac[ETH_ALEN], u16 vid)
+{
+	return __sparx5_mact_learn(sparx5, pgid, mac, vid, false);
 }
 
 int sparx5_mc_unsync(struct net_device *dev, const unsigned char *addr)

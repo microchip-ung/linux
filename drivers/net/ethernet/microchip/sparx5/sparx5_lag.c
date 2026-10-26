@@ -268,8 +268,15 @@ static int sparx5_lag_replace_mact_entries(struct sparx5_port *src_port,
 			sparx5_mact_forget(sparx5, mact_entry->mac,
 					   mact_entry->vid);
 
-			sparx5_mact_learn(sparx5, dst_port->portno,
-					  mact_entry->mac, mact_entry->vid);
+			if (mact_entry->flags & MAC_ENT_LOCK)
+				sparx5_mact_learn(sparx5, dst_port->portno,
+						  mact_entry->mac,
+						  mact_entry->vid);
+			else
+				sparx5_mact_learn_dynamic(sparx5,
+							  dst_port->portno,
+							  mact_entry->mac,
+							  mact_entry->vid);
 
 			mact_entry->port = dst_port->portno;
 		}

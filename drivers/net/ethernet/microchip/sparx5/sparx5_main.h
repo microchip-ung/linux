@@ -760,6 +760,8 @@ struct sparx5_mact_entry {
 
 int sparx5_mact_learn(struct sparx5 *sparx5, int port,
 		      const unsigned char mac[ETH_ALEN], u16 vid);
+int sparx5_mact_learn_dynamic(struct sparx5 *sparx5, int port,
+			      const unsigned char mac[ETH_ALEN], u16 vid);
 bool sparx5_mact_getnext(struct sparx5 *sparx5,
 			 unsigned char mac[ETH_ALEN], u16 *vid, u32 *pcfg2);
 int sparx5_mact_find(struct sparx5 *sparx5,
