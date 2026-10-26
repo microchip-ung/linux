@@ -297,6 +297,7 @@ int lan966x_port_bridge_join(struct lan966x_port *port,
 		if (br_port_flag_is_set(brport_dev, BIT(bit)))
 			flags.val |= BIT(bit);
 	lan966x_port_bridge_flags(port, flags);
+	lan966x_port_mc_set(port, br_multicast_enabled(bridge));
 
 	return 0;
 }
