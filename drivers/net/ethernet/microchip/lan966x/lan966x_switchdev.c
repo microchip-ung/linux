@@ -302,8 +302,8 @@ int lan966x_port_bridge_join(struct lan966x_port *port,
 	return 0;
 }
 
-static void lan966x_port_bridge_leave(struct lan966x_port *port,
-				      struct net_device *bridge)
+void lan966x_port_bridge_leave(struct lan966x_port *port,
+			       struct net_device *bridge)
 {
 	struct switchdev_brport_flags flags = {0};
 	struct lan966x *lan966x = port->lan966x;

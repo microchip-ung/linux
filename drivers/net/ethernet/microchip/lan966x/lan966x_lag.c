@@ -184,9 +184,12 @@ void lan966x_lag_port_leave(struct lan966x_port *port, struct net_device *bond)
 		}
 	}
 
+	lan966x_port_stp_state_set(port, BR_STATE_DISABLED);
 	port->bond = NULL;
 	lan966x_lag_update_ids(lan966x);
-	lan966x_port_stp_state_set(port, BR_STATE_FORWARDING);
+
+	if (lan966x->bridge_mask & BIT(port->chip_port))
+		lan966x_port_bridge_leave(port, lan966x->bridge);
 }
 
 static bool lan966x_lag_port_check_hash_types(struct lan966x *lan966x,
