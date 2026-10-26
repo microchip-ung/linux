@@ -328,10 +328,13 @@ int sparx5_lag_join(struct sparx5_port *port, struct net_device *brport_dev,
 			.upper_dev = br,
 		};
 
-		/* Port PVID is not set in case the netdevice event was for a
-		 * lag device. Set it here. Is reset on bridge_leave();
+		/* VLAN filtering is not replayed to a port joining a bridged
+		 * lag. Set it here, and the PVID of a VLAN-unaware bridge.
+		 * Both are reset on bridge_leave();
 		 */
-		port->pvid = 1;
+		port->vlan_aware = br_vlan_enabled(br);
+		if (!port->vlan_aware)
+			port->pvid = 1;
 
 		sparx5_port_prechangeupper(port->ndev, brport_dev, &info);
 		err = sparx5_port_changeupper(port->ndev, brport_dev, &info);
@@ -339,6 +342,7 @@ int sparx5_lag_join(struct sparx5_port *port, struct net_device *brport_dev,
 			for (vid = 1; vid < VLAN_N_VID; vid++)
 				if (test_bit(port->portno, sparx5->vlan_mask[vid]))
 					sparx5_vlan_vid_del(port, vid);
+			port->vlan_aware = 0;
 			port->pvid = NULL_VID;
 			port->vid = NULL_VID;
 			sparx5_lag_del_locked(port);
