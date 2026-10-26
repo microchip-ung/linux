@@ -266,6 +266,7 @@ int lan966x_port_bridge_join(struct lan966x_port *port,
 	struct switchdev_brport_flags flags = {0};
 	struct lan966x *lan966x = port->lan966x;
 	struct net_device *dev = port->dev;
+	int bit;
 	int err;
 
 	if (!lan966x->bridge_mask) {
@@ -292,7 +293,9 @@ int lan966x_port_bridge_join(struct lan966x_port *port,
 	lan966x_vlan_port_del_host_vlan(port);
 
 	flags.mask = BR_LEARNING | BR_FLOOD | BR_MCAST_FLOOD | BR_BCAST_FLOOD;
-	flags.val = flags.mask;
+	for_each_set_bit(bit, &flags.mask, BITS_PER_LONG)
+		if (br_port_flag_is_set(brport_dev, BIT(bit)))
+			flags.val |= BIT(bit);
 	lan966x_port_bridge_flags(port, flags);
 
 	return 0;
