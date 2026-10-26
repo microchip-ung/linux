@@ -307,6 +307,12 @@ int sparx5_lag_join(struct sparx5_port *port, struct net_device *brport_dev,
 	struct net_device *dev = port->ndev;
 	struct net_device *br;
 	int lag_id, err;
+	u16 vid;
+
+	/* Get the lagid before adding the new port. */
+	lag_id = sparx5_lag_id_get(sparx5, lag_master);
+
+	sparx5_lag_add_locked(port, lag_master);
 
 	br = netdev_master_upper_dev_get(lag_master);
 	if (br && netif_is_bridge_master(br)) {
@@ -327,18 +333,23 @@ int sparx5_lag_join(struct sparx5_port *port, struct net_device *brport_dev,
 		 */
 		port->pvid = 1;
 
-		sparx5_port_prechangeupper(port->ndev, port->ndev, &info);
-		sparx5_port_changeupper(port->ndev, port->ndev, &info);
+		sparx5_port_prechangeupper(port->ndev, brport_dev, &info);
+		err = sparx5_port_changeupper(port->ndev, brport_dev, &info);
+		if (err) {
+			for (vid = 1; vid < VLAN_N_VID; vid++)
+				if (test_bit(port->portno, sparx5->vlan_mask[vid]))
+					sparx5_vlan_vid_del(port, vid);
+			port->pvid = NULL_VID;
+			port->vid = NULL_VID;
+			sparx5_lag_del_locked(port);
+			sparx5_vlan_port_apply(sparx5, port);
+			return err;
+		}
 
 		/* Must be called _after_ the port joins the bridge */
 		sparx5_attr_stp_state_set(port,
 					  br_port_get_stp_state(brport_dev));
 	}
-
-	/* Get the lagid before adding the new port. */
-	lag_id = sparx5_lag_id_get(sparx5, lag_master);
-
-	sparx5_lag_add_locked(port, lag_master);
 
 	/* MAC table entries for LAG ports, are added for the LAG port
 	 * with the lowest physical port number (lagid). If a new port, with a
