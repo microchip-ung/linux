@@ -252,6 +252,7 @@ static int sparx5_port_bridge_join(struct sparx5_port *port,
 		flags.val |= BR_PORT_LOCKED;
 	}
 	sparx5_port_attr_bridge_flags(port, flags);
+	sparx5_port_attr_mc_set(port, br_multicast_enabled(bridge));
 
 	return 0;
 
