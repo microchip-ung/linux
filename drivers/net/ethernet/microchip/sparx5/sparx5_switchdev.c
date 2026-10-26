@@ -727,6 +727,7 @@ static bool vid_is_rb_reserved(u16 vid)
 static int sparx5_handle_port_vlan_add(struct net_device *dev,
 				       struct notifier_block *nb,
 				       const struct switchdev_obj_port_vlan *v,
+				       const void *ctx,
 				       struct netlink_ext_ack *extack)
 {
 	struct sparx5_port *port = netdev_priv(dev);
@@ -779,7 +780,10 @@ static int sparx5_handle_port_vlan_add(struct net_device *dev,
 	}
 
 	if (!sparx5_netdevice_check(dev))
-		return -EOPNOTSUPP;
+		return ctx ? 0 : -EOPNOTSUPP;
+
+	if (ctx && ctx != port)
+		return 0;
 
 	return sparx5_vlan_vid_add(port, v->vid,
 				  v->flags & BRIDGE_VLAN_INFO_PVID,
@@ -820,6 +824,7 @@ static int sparx5_handle_port_obj_add(struct net_device *dev,
 	case SWITCHDEV_OBJ_ID_PORT_VLAN:
 		err = sparx5_handle_port_vlan_add(dev, nb,
 						  SWITCHDEV_OBJ_PORT_VLAN(obj),
+						  info->info.ctx,
 						  info->info.extack);
 		break;
 	case SWITCHDEV_OBJ_ID_PORT_MDB:
