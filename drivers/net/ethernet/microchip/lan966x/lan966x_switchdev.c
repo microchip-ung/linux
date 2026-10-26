@@ -249,6 +249,15 @@ static int lan966x_port_attr_set(struct net_device *dev, const void *ctx,
 	return err;
 }
 
+static void lan966x_port_vlans_flush(struct lan966x_port *port)
+{
+	struct lan966x *lan966x = port->lan966x;
+
+	for (u16 vid = 1; vid < HOST_PVID; vid++)
+		if (lan966x->vlan_mask[vid] & BIT(port->chip_port))
+			lan966x_vlan_port_del_vlan(port, vid);
+}
+
 int lan966x_port_bridge_join(struct lan966x_port *port,
 			     struct net_device *brport_dev,
 			     struct net_device *bridge,
@@ -272,8 +281,11 @@ int lan966x_port_bridge_join(struct lan966x_port *port,
 					    &lan966x_switchdev_nb,
 					    &lan966x_switchdev_blocking_nb,
 					    false, extack);
-	if (err)
+	if (err) {
+		lan966x_port_vlans_flush(port);
+		lan966x_vlan_port_rew_host(port);
 		return err;
+	}
 
 	lan966x->bridge_mask |= BIT(port->chip_port);
 
