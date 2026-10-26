@@ -249,10 +249,10 @@ static int lan966x_port_attr_set(struct net_device *dev, const void *ctx,
 	return err;
 }
 
-static int lan966x_port_bridge_join(struct lan966x_port *port,
-				    struct net_device *brport_dev,
-				    struct net_device *bridge,
-				    struct netlink_ext_ack *extack)
+int lan966x_port_bridge_join(struct lan966x_port *port,
+			     struct net_device *brport_dev,
+			     struct net_device *bridge,
+			     struct netlink_ext_ack *extack)
 {
 	struct switchdev_brport_flags flags = {0};
 	struct lan966x *lan966x = port->lan966x;

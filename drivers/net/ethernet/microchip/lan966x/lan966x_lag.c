@@ -127,7 +127,7 @@ int lan966x_lag_port_join(struct lan966x_port *port,
 			  struct netlink_ext_ack *extack)
 {
 	struct lan966x *lan966x = port->lan966x;
-	struct net_device *dev = port->dev;
+	struct net_device *br;
 	u32 lag_id = -1;
 	u32 bond_mask;
 	int err;
@@ -139,12 +139,15 @@ int lan966x_lag_port_join(struct lan966x_port *port,
 	port->bond = bond;
 	lan966x_lag_update_ids(lan966x);
 
-	err = switchdev_bridge_port_offload(brport_dev, dev, port,
-					    &lan966x_switchdev_nb,
-					    &lan966x_switchdev_blocking_nb,
-					    false, extack);
-	if (err)
-		goto out;
+	br = netdev_master_upper_dev_get(bond);
+	if (br && netif_is_bridge_master(br)) {
+		err = lan966x_port_bridge_join(port, brport_dev, br, extack);
+		if (err)
+			goto out;
+
+		lan966x_vlan_port_set_vlan_aware(port, br_vlan_enabled(br));
+		lan966x_vlan_port_apply(port);
+	}
 
 	lan966x_port_stp_state_set(port, br_port_get_stp_state(brport_dev));
 
