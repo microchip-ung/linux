@@ -270,18 +270,55 @@ static void sparx5_update_clear_fwd(struct sparx5 *sparx5,
 static void sparx5_update_flood_fwd(struct sparx5 *sparx5,
 				    unsigned long *floodmask)
 {
+	DECLARE_BITMAP(mrouter_mask, SPX5_PORTS) = {0};
+	DECLARE_BITMAP(pgidmask, SPX5_PORTS);
+	DECLARE_BITMAP(flagmask, SPX5_PORTS);
 	u32 mask[3] = {0};
+	int idx;
 
-	/* Divide up fwd mask in 32 bit words. */
-	bitmap_to_arr32(mask, floodmask, SPX5_PORTS);
+	for (int p = 0; p < sparx5->data->consts->n_ports; p++)
+		if (sparx5->ports[p] && sparx5->ports[p]->is_mrouter)
+			set_bit(p, mrouter_mask);
 
-	/* Update flood masks. */
-	for (int port = sparx5_get_pgid_index(sparx5, PGID_UC_FLOOD);
-	     port <= sparx5_get_pgid_index(sparx5, PGID_BCAST); port++) {
-		spx5_wr(mask[0], sparx5, ANA_AC_PGID_CFG(port));
+	/* Flood is the forwarding mask of the bridge ports plus the redbox
+	 * ports, without the locked ports. The flood flags only limit the
+	 * bridge ports (Br):
+	 *
+	 *   PGID_UC_FLOOD        = Flood & ~(Br & ~UC)
+	 *   PGID_MC_FLOOD        = Flood & ~(Br & ~MC)
+	 *   PGID_BCAST           = Flood & ~(Br & ~BC)
+	 *   PGID_IPV{4,6}_MC_*   = Flood & ~(Br & ~(MC | Mrouter))
+	 */
+	for (int pgid = PGID_UC_FLOOD; pgid <= PGID_BCAST; pgid++) {
+		switch (pgid) {
+		case PGID_UC_FLOOD:
+			bitmap_copy(flagmask, sparx5->bridge_uc_flood_mask,
+				    SPX5_PORTS);
+			break;
+		case PGID_MC_FLOOD:
+			bitmap_copy(flagmask, sparx5->bridge_mc_flood_mask,
+				    SPX5_PORTS);
+			break;
+		case PGID_BCAST:
+			bitmap_copy(flagmask, sparx5->bridge_bc_flood_mask,
+				    SPX5_PORTS);
+			break;
+		default:
+			bitmap_or(flagmask, sparx5->bridge_mc_flood_mask,
+				  mrouter_mask, SPX5_PORTS);
+			break;
+		}
+
+		bitmap_andnot(pgidmask, sparx5->bridge_mask, flagmask,
+			      SPX5_PORTS);
+		bitmap_andnot(pgidmask, floodmask, pgidmask, SPX5_PORTS);
+		bitmap_to_arr32(mask, pgidmask, SPX5_PORTS);
+
+		idx = sparx5_get_pgid_index(sparx5, pgid);
+		spx5_wr(mask[0], sparx5, ANA_AC_PGID_CFG(idx));
 		if (is_sparx5(sparx5)) {
-			spx5_wr(mask[1], sparx5, ANA_AC_PGID_CFG1(port));
-			spx5_wr(mask[2], sparx5, ANA_AC_PGID_CFG2(port));
+			spx5_wr(mask[1], sparx5, ANA_AC_PGID_CFG1(idx));
+			spx5_wr(mask[2], sparx5, ANA_AC_PGID_CFG2(idx));
 		}
 	}
 }

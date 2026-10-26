@@ -36,52 +36,29 @@ static int sparx5_port_attr_pre_bridge_flags(struct sparx5_port *port,
 	return 0;
 }
 
-static void sparx5_port_update_mcast_ip_flood(struct sparx5_port *port, bool flood_flag)
-{
-	bool should_flood = flood_flag || port->is_mrouter;
-	struct sparx5 *sparx5 = port->sparx5;
-	int pgid;
-
-	for (pgid = sparx5_get_pgid(sparx5, PGID_IPV4_MC_DATA);
-	     pgid <= sparx5_get_pgid(sparx5, PGID_IPV6_MC_CTRL); pgid++)
-		sparx5_pgid_update_mask(port, pgid, should_flood);
-}
-
 static void sparx5_port_attr_bridge_flags(struct sparx5_port *port,
 					  struct switchdev_brport_flags flags)
 {
 	struct sparx5 *sparx5 = port->sparx5;
 
-	if (flags.mask & BR_MCAST_FLOOD) {
-		sparx5_pgid_update_mask(port,
-					sparx5_get_pgid(sparx5, PGID_MC_FLOOD),
-					!!(flags.val & BR_MCAST_FLOOD));
-		sparx5_port_update_mcast_ip_flood(port, !!(flags.val & BR_MCAST_FLOOD));
-	}
-
+	if (flags.mask & BR_MCAST_FLOOD)
+		assign_bit(port->portno, sparx5->bridge_mc_flood_mask,
+			   !!(flags.val & BR_MCAST_FLOOD));
 	if (flags.mask & BR_FLOOD)
-		sparx5_pgid_update_mask(port,
-					sparx5_get_pgid(sparx5, PGID_UC_FLOOD),
-					!!(flags.val & BR_FLOOD));
+		assign_bit(port->portno, sparx5->bridge_uc_flood_mask,
+			   !!(flags.val & BR_FLOOD));
 	if (flags.mask & BR_BCAST_FLOOD)
-		sparx5_pgid_update_mask(port,
-					sparx5_get_pgid(sparx5, PGID_BCAST),
-					!!(flags.val & BR_BCAST_FLOOD));
+		assign_bit(port->portno, sparx5->bridge_bc_flood_mask,
+			   !!(flags.val & BR_BCAST_FLOOD));
 
 	if (flags.mask & BR_PORT_LOCKED)
 		sparx5_psec_set(port, (flags.val & BR_PORT_LOCKED));
 
-	if (flags.mask & BR_LEARNING) {
-		if (flags.val & BR_LEARNING)
-			set_bit(port->portno, sparx5->bridge_learn_flag_mask);
-		else
-			clear_bit(port->portno, sparx5->bridge_learn_flag_mask);
+	if (flags.mask & BR_LEARNING)
+		assign_bit(port->portno, sparx5->bridge_learn_flag_mask,
+			   !!(flags.val & BR_LEARNING));
 
-		/* Recompute the auto-learn mask (STP state and BR_PORT_LOCKED
-		 * still gate it; locked ports are removed in sparx5_update_fwd).
-		 */
-		sparx5_update_fwd(sparx5);
-	}
+	sparx5_update_fwd(sparx5);
 }
 
 void sparx5_attr_stp_state_set(struct sparx5_port *port, u8 state)
@@ -128,7 +105,6 @@ static void sparx5_port_attr_mrouter_set(struct sparx5_port *port,
 {
 	struct sparx5 *sparx5 = port->sparx5;
 	struct sparx5_mdb_entry *e;
-	bool flood_flag;
 
 	if ((enable && port->is_mrouter) || (!enable && !port->is_mrouter))
 		return;
@@ -149,8 +125,7 @@ static void sparx5_port_attr_mrouter_set(struct sparx5_port *port,
 	 * or if mcast flood is enabled.
 	 */
 	port->is_mrouter = enable;
-	flood_flag = br_port_flag_is_set(port->ndev, BR_MCAST_FLOOD);
-	sparx5_port_update_mcast_ip_flood(port, flood_flag);
+	sparx5_update_fwd(sparx5);
 }
 
 static void sparx5_port_attr_mc_set(struct sparx5_port *port, bool mcast_ena)

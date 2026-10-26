@@ -616,6 +616,9 @@ struct sparx5 {
 	DECLARE_BITMAP(bridge_fwd_mask, SPX5_PORTS);
 	DECLARE_BITMAP(bridge_lrn_mask, SPX5_PORTS);
 	DECLARE_BITMAP(bridge_learn_flag_mask, SPX5_PORTS);
+	DECLARE_BITMAP(bridge_uc_flood_mask, SPX5_PORTS);
+	DECLARE_BITMAP(bridge_mc_flood_mask, SPX5_PORTS);
+	DECLARE_BITMAP(bridge_bc_flood_mask, SPX5_PORTS);
 	DECLARE_BITMAP(bridge_psec_mask, SPX5_PORTS);
 	DECLARE_BITMAP(vlan_mask[VLAN_N_VID], SPX5_PORTS);
 	/* SW MAC table */
