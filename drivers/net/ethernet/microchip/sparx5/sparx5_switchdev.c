@@ -213,7 +213,7 @@ static int sparx5_port_bridge_join(struct sparx5_port *port,
 	struct switchdev_brport_flags flags = {0};
 	struct sparx5 *sparx5 = port->sparx5;
 	struct net_device *ndev = port->ndev;
-	int err;
+	int bit, err;
 
 	if (bitmap_empty(sparx5->bridge_mask, SPX5_PORTS))
 		/* First bridged port */
@@ -242,9 +242,15 @@ static int sparx5_port_bridge_join(struct sparx5_port *port,
 	 */
 	__dev_mc_unsync(ndev, sparx5_mc_unsync);
 
-	/* Enable uc/mc/bc flooding */
+	/* Apply the learning, flooding and port lock flags of the bridge port */
 	flags.mask = BR_FLOOD | BR_MCAST_FLOOD | BR_BCAST_FLOOD | BR_LEARNING;
-	flags.val = flags.mask;
+	for_each_set_bit(bit, &flags.mask, BITS_PER_LONG)
+		if (br_port_flag_is_set(brport_dev, BIT(bit)))
+			flags.val |= BIT(bit);
+	if (br_port_flag_is_set(brport_dev, BR_PORT_LOCKED)) {
+		flags.mask |= BR_PORT_LOCKED;
+		flags.val |= BR_PORT_LOCKED;
+	}
 	sparx5_port_attr_bridge_flags(port, flags);
 
 	return 0;
