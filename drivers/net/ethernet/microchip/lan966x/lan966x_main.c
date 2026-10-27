@@ -463,6 +463,7 @@ static int lan966x_port_change_mtu(struct net_device *dev, int new_mtu)
 	lan_wr(DEV_MAC_MAXLEN_CFG_MAX_LEN_SET(LAN966X_HW_MTU(new_mtu)),
 	       lan966x, DEV_MAC_MAXLEN_CFG(port->chip_port));
 	WRITE_ONCE(dev->mtu, new_mtu);
+	lan966x_port_mtu_wm_set(port);
 
 	if (!lan966x->fdma)
 		return 0;
@@ -471,7 +472,8 @@ static int lan966x_port_change_mtu(struct net_device *dev, int new_mtu)
 	if (err) {
 		lan_wr(DEV_MAC_MAXLEN_CFG_MAX_LEN_SET(LAN966X_HW_MTU(old_mtu)),
 		       lan966x, DEV_MAC_MAXLEN_CFG(port->chip_port));
-		dev->mtu = old_mtu;
+		WRITE_ONCE(dev->mtu, old_mtu);
+		lan966x_port_mtu_wm_set(port);
 	}
 
 	return err;
@@ -907,6 +909,7 @@ static int lan966x_probe_port(struct lan966x *lan966x, u32 p,
 	port->dev = dev;
 	port->lan966x = lan966x;
 	port->chip_port = p;
+	mutex_init(&port->wm_lock);
 	lan966x->ports[p] = port;
 
 	dev->max_mtu = 10000 - ETH_HLEN - ETH_FCS_LEN;
