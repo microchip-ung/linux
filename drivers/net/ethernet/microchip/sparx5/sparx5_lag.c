@@ -314,7 +314,6 @@ int sparx5_lag_join(struct sparx5_port *port, struct net_device *brport_dev,
 	struct net_device *dev = port->ndev;
 	struct net_device *br;
 	int lag_id, err;
-	u16 vid;
 
 	/* Get the lagid before adding the new port. */
 	lag_id = sparx5_lag_id_get(sparx5, lag_master);
@@ -346,9 +345,8 @@ int sparx5_lag_join(struct sparx5_port *port, struct net_device *brport_dev,
 		sparx5_port_prechangeupper(port->ndev, brport_dev, &info);
 		err = sparx5_port_changeupper(port->ndev, brport_dev, &info);
 		if (err) {
-			for (vid = 1; vid < VLAN_N_VID; vid++)
-				if (test_bit(port->portno, sparx5->vlan_mask[vid]))
-					sparx5_vlan_vid_del(port, vid);
+			sparx5_vlan_port_flush(port);
+			sparx5_mdb_port_flush(port);
 			port->vlan_aware = 0;
 			port->pvid = NULL_VID;
 			port->vid = NULL_VID;

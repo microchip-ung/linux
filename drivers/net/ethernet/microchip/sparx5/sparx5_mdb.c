@@ -37,6 +37,31 @@ int sparx5_mdb_entries_restore(struct sparx5 *sparx5)
 	return 0;
 }
 
+void sparx5_mdb_port_flush(struct sparx5_port *port)
+{
+	struct sparx5 *sparx5 = port->sparx5;
+	struct sparx5_mdb_entry *entry, *tmp;
+
+	mutex_lock(&sparx5->mdb_lock);
+	list_for_each_entry_safe(entry, tmp, &sparx5->mdb_entries, list) {
+		if (!test_and_clear_bit(port->portno, entry->port_mask))
+			continue;
+
+		sparx5_pgid_update_mask(port, entry->pgid_idx, false);
+
+		if (!bitmap_empty(entry->port_mask, SPX5_PORTS) ||
+		    entry->cpu_copy)
+			continue;
+
+		sparx5_pgid_clear(sparx5, entry->pgid_idx);
+		sparx5_mact_forget(sparx5, entry->addr, entry->vid);
+		list_del(&entry->list);
+		sparx5_pgid_free(sparx5, entry->pgid_idx);
+		kfree(entry);
+	}
+	mutex_unlock(&sparx5->mdb_lock);
+}
+
 static int sparx5_mdb_entry_alloc(struct sparx5 *sparx5,
 				  const unsigned char *addr,
 				  u16 vid,

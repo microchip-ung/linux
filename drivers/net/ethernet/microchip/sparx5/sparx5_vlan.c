@@ -110,6 +110,13 @@ int sparx5_vlan_vid_add(struct sparx5_port *port, u16 vid, bool pvid,
 	return 0;
 }
 
+void sparx5_vlan_port_flush(struct sparx5_port *port)
+{
+	for (u16 vid = 1; vid < VLAN_N_VID; vid++)
+		if (test_bit(port->portno, port->sparx5->vlan_mask[vid]))
+			sparx5_vlan_vid_del(port, vid);
+}
+
 int sparx5_vlan_vid_del(struct sparx5_port *port, u16 vid)
 {
 	struct sparx5 *sparx5 = port->sparx5;
