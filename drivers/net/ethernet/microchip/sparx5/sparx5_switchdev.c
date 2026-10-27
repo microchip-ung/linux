@@ -282,8 +282,10 @@ static void sparx5_port_bridge_leave(struct sparx5_port *port,
 	/* Port enters in host more therefore restore mc list */
 	__dev_mc_sync(port->ndev, sparx5_mc_sync, sparx5_mc_unsync);
 
-	/* Disable uc/mc/bc flooding */
+	/* Disable learning and flooding, and unlock the port */
 	flags.mask = BR_FLOOD | BR_MCAST_FLOOD | BR_BCAST_FLOOD | BR_LEARNING;
+	if (test_bit(port->portno, sparx5->bridge_psec_mask))
+		flags.mask |= BR_PORT_LOCKED;
 	flags.val = 0;
 	sparx5_port_attr_bridge_flags(port, flags);
 }
