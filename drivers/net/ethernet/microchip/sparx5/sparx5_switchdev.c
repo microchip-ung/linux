@@ -305,7 +305,8 @@ sparx5_port_prechangeupper(struct net_device *dev,
 		if (info->linking)
 			return 0;
 		else
-			switchdev_bridge_port_unoffload(dev, port, NULL, NULL);
+			switchdev_bridge_port_unoffload(brport_dev, port,
+							NULL, NULL);
 	}
 
 	if (netif_is_lag_master(info->upper_dev)) {
@@ -316,7 +317,10 @@ sparx5_port_prechangeupper(struct net_device *dev,
 		if (info->linking)
 			return 0;
 
-		switchdev_bridge_port_unoffload(brport_dev, port, NULL, NULL);
+		if (netif_is_bridge_port(info->upper_dev))
+			switchdev_bridge_port_unoffload(info->upper_dev, port,
+							NULL,
+							&port->sparx5->switchdev_blocking_nb);
 	}
 
 	return err;
@@ -754,6 +758,9 @@ static int sparx5_handle_port_vlan_add(struct net_device *dev,
 			if (port->lag_master != dev)
 				continue;
 
+			if (ctx && ctx != port)
+				continue;
+
 			err = sparx5_vlan_vid_add(port,
 						  v->vid,
 						  v->flags & BRIDGE_VLAN_INFO_PVID,
@@ -852,6 +859,7 @@ static int sparx5_handle_port_obj_add(struct net_device *dev,
 static int sparx5_handle_port_vlan_del(struct net_device *dev,
 				       struct notifier_block *nb,
 				       u16 vid,
+				       const void *ctx,
 				       struct netlink_ext_ack *extack)
 {
 	struct sparx5_port *port = netdev_priv(dev);
@@ -872,6 +880,9 @@ static int sparx5_handle_port_vlan_del(struct net_device *dev,
 			container_of(nb, struct sparx5,
 				     switchdev_blocking_nb);
 
+		if (ctx)
+			return 0;
+
 		sparx5_mact_forget(sparx5, dev->broadcast, vid);
 		return 0;
 	}
@@ -891,6 +902,9 @@ static int sparx5_handle_port_vlan_del(struct net_device *dev,
 			if (port->lag_master != dev)
 				continue;
 
+			if (ctx && ctx != port)
+				continue;
+
 			ret = sparx5_vlan_vid_del(port, vid);
 			if (ret)
 				return ret;
@@ -900,7 +914,10 @@ static int sparx5_handle_port_vlan_del(struct net_device *dev,
 	}
 
 	if (!sparx5_netdevice_check(dev))
-		return -EOPNOTSUPP;
+		return ctx ? 0 : -EOPNOTSUPP;
+
+	if (ctx && ctx != port)
+		return 0;
 
 	ret = sparx5_vlan_vid_del(port, vid);
 	if (ret)
@@ -917,6 +934,9 @@ static int sparx5_handle_port_obj_del_mdb(struct net_device *dev,
 	int err;
 
 	if (ctx && ctx != port)
+		return 0;
+
+	if (ctx && obj->id == SWITCHDEV_OBJ_ID_HOST_MDB)
 		return 0;
 
 	switch (obj->id) {
@@ -943,6 +963,7 @@ static int sparx5_handle_port_obj_del(struct net_device *dev,
 	case SWITCHDEV_OBJ_ID_PORT_VLAN:
 		err = sparx5_handle_port_vlan_del(dev, nb,
 						  SWITCHDEV_OBJ_PORT_VLAN(obj)->vid,
+						  info->info.ctx,
 						  info->info.extack);
 		break;
 	case SWITCHDEV_OBJ_ID_PORT_MDB:

@@ -404,7 +404,6 @@ void sparx5_lag_leave(struct sparx5_port *port, struct net_device *lag_master)
 		sparx5_attr_stp_state_set(port,
 					  br_port_get_stp_state(port->ndev));
 
-		sparx5_port_prechangeupper(port->ndev, port->ndev, &info);
 		sparx5_port_changeupper(port->ndev, port->ndev, &info);
 	}
 
