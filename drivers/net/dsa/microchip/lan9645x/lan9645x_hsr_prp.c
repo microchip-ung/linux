@@ -1015,7 +1015,7 @@ static void apply_ring_port_cfg(struct lan9645x *lan9645x, int port, int lan_id,
 	/* Ingress redundancy-tag awareness: PRP or HSR, plus LAN-id / NET-id. */
 	lan_rmw(ANA_RED_CFG_PRP_AWARE_ENA_SET(type == LAN9645X_PRP) |
 		ANA_RED_CFG_HSR_AWARE_ENA_SET(type == LAN9645X_HSR) |
-		ANA_RED_CFG_LANID_SET(!lan_id) |
+		ANA_RED_CFG_LANID_SET(type == LAN9645X_HSR ? !lan_id : lan_id) |
 		ANA_RED_CFG_NETID_SET(net_id),
 		ANA_RED_CFG_PRP_AWARE_ENA |
 		ANA_RED_CFG_HSR_AWARE_ENA |
