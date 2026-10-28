@@ -497,6 +497,10 @@ bool prp_drop_frame(struct hsr_frame_info *frame, struct hsr_port *port)
 		 port->type == HSR_PT_SLAVE_A));
 }
 
+static const u8 hsr_nearest_bridge_addr[ETH_ALEN] __aligned(2) = {
+	0x01, 0x80, 0xc2, 0x00, 0x00, 0x0e
+};
+
 bool hsr_drop_frame(struct hsr_frame_info *frame, struct hsr_port *port)
 {
 	struct sk_buff *skb;
@@ -550,6 +554,11 @@ bool hsr_drop_frame(struct hsr_frame_info *frame, struct hsr_port *port)
 
 	if (port->dev->features & NETIF_F_HW_HSR_FWD)
 		return prp_drop_frame(frame, port);
+
+	skb = frame->skb_hsr ? frame->skb_hsr : frame->skb_std;
+	if (skb && prp_drop_frame(frame, port) &&
+	    ether_addr_equal(eth_hdr(skb)->h_dest, hsr_nearest_bridge_addr))
+		return true;
 
 	/* Do not forward to other HSR port (A or B) unicast frames which
 	 * are addressed to interlink port (and are in the ProxyNodeTable).
