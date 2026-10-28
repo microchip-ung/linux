@@ -234,6 +234,11 @@
 #define LAN9645X_VCAP_IPV6_PTP_SYNC_REW_CMD	(LAN9645X_VCAP_PTP_RULE_ID + 10)
 #define LAN9645X_VCAP_IS2_HSR_FWD1		(LAN9645X_VCAP_PTP_RULE_ID + 11)
 #define LAN9645X_VCAP_IS2_HSR_FWD2		(LAN9645X_VCAP_PTP_RULE_ID + 12)
+#define LAN9645X_VCAP_L2_PRP_PTP_TRAP		(LAN9645X_VCAP_PTP_RULE_ID + 13)
+#define LAN9645X_VCAP_IPV4_EV_PRP_PTP_TRAP	(LAN9645X_VCAP_PTP_RULE_ID + 14)
+#define LAN9645X_VCAP_IPV4_GEN_PRP_PTP_TRAP	(LAN9645X_VCAP_PTP_RULE_ID + 15)
+#define LAN9645X_VCAP_IPV6_EV_PRP_PTP_TRAP	(LAN9645X_VCAP_PTP_RULE_ID + 16)
+#define LAN9645X_VCAP_IPV6_GEN_PRP_PTP_TRAP	(LAN9645X_VCAP_PTP_RULE_ID + 17)
 
 #define LAN9645X_LED_PROP_CNT		2
 #define LAN9645X_LED_PROP_IDX		0
@@ -918,6 +923,15 @@ static inline bool lan9645x_port_is_hsr(struct lan9645x_port *p)
 		 lan9645x->hsr.port_b == p->chip_port);
 }
 
+static inline bool lan9645x_port_is_prp(struct lan9645x_port *p)
+{
+	struct lan9645x *lan9645x = p->lan9645x;
+
+	return lan9645x->hsr.enabled && lan9645x->hsr.type == LAN9645X_PRP &&
+		(lan9645x->hsr.port_a == p->chip_port ||
+		 lan9645x->hsr.port_b == p->chip_port);
+}
+
 static inline bool lan9645x_port_is_hsr_interlink(struct lan9645x_port *p)
 {
 	struct lan9645x *lan9645x = p->lan9645x;
@@ -1416,6 +1430,7 @@ bool lan9645x_rxtstamp_all_defer(struct dsa_switch *ds, int port,
 int lan9645x_get_ts_info(struct dsa_switch *ds, int port,
 			 struct kernel_ethtool_ts_info *info);
 int lan9645x_ptp_init(struct lan9645x *lan9645x);
+int lan9645x_ptp_traps_update(struct lan9645x_port *port);
 void lan9645x_ptp_deinit(struct lan9645x *lan9645x);
 irqreturn_t lan9645x_ptp_irq_handler(int irq, void *args);
 irqreturn_t lan9645x_ptp_ext_irq_handler(int irq, void *args);

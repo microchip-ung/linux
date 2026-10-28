@@ -1480,6 +1480,18 @@ unlock:
 	return err;
 }
 
+static void lan9645x_prp_ptp_update(struct lan9645x *lan9645x,
+				    struct lan9645x_port *p)
+{
+	int err;
+
+	err = lan9645x_ptp_traps_update(p);
+	if (err)
+		dev_warn(lan9645x->dev,
+			 "port %d: failed to update the PTP trap: %d, re-issue SIOCSHWTSTAMP\n",
+			 p->chip_port, err);
+}
+
 int lan9645x_hsr_prp_pair_add(struct lan9645x *lan9645x, struct lan9645x_port *lrea,
 			      struct lan9645x_port *lreb,
 			      struct net_device *lrea_dev, struct net_device *hsr,
@@ -1524,7 +1536,7 @@ int lan9645x_hsr_prp_pair_add(struct lan9645x *lan9645x, struct lan9645x_port *l
 	h->ptp_ports = 0;
 	h->enabled = true;
 
-	if (lrea->ptp_rx_cmd || lreb->ptp_rx_cmd)
+	if (type == LAN9645X_HSR && (lrea->ptp_rx_cmd || lreb->ptp_rx_cmd))
 		dev_warn(lan9645x->dev,
 			 "hardware timestamping was enabled before the HSR ring; re-issue SIOCSHWTSTAMP on the ring ports to get PTP over HSR\n");
 
@@ -1644,6 +1656,11 @@ int lan9645x_hsr_prp_pair_add(struct lan9645x *lan9645x, struct lan9645x_port *l
 	mutex_unlock(&lan9645x->fwd_domain_lock);
 
 	mutex_unlock(&h->lock);
+
+	if (type == LAN9645X_PRP) {
+		lan9645x_prp_ptp_update(lan9645x, lrea);
+		lan9645x_prp_ptp_update(lan9645x, lreb);
+	}
 
 	return 0;
 
@@ -1823,6 +1840,14 @@ int lan9645x_hsr_prp_pair_del(struct lan9645x *lan9645x, int port,
 	mutex_unlock(&lan9645x->mdb_lock);
 
 	h->enabled = false;
+	mutex_unlock(&h->lock);
+
+	if (type == LAN9645X_PRP) {
+		lan9645x_prp_ptp_update(lan9645x, lrea);
+		lan9645x_prp_ptp_update(lan9645x, lreb);
+	}
+
+	return err;
 unlock:
 	mutex_unlock(&h->lock);
 	return err;
