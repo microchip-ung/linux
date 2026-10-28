@@ -158,6 +158,37 @@ static bool lan9645x_is_prp_dev(struct net_device *hsr)
 	return v == PRP_V1;
 }
 
+static bool lan9645x_has_rct(struct sk_buff *skb, unsigned int offset)
+{
+	__be16 _rct[3], *rct, _proto, *protop;
+	unsigned int lsdu;
+
+	if (skb->len < offset + ETH_ZLEN + sizeof(_rct))
+		return false;
+
+	rct = skb_header_pointer(skb, skb->len - sizeof(_rct), sizeof(_rct),
+				 _rct);
+	if (!rct || rct[2] != htons(ETH_P_PRP))
+		return false;
+
+	protop = skb_header_pointer(skb, offset + 2 * ETH_ALEN, sizeof(_proto),
+				    &_proto);
+	if (!protop)
+		return false;
+
+	lsdu = skb->len - offset - ETH_HLEN;
+	if (*protop == htons(ETH_P_8021Q))
+		lsdu -= VLAN_HLEN;
+
+	return (ntohs(rct[1]) & 0x0fff) == (lsdu & 0x0fff);
+}
+
+static bool lan9645x_is_prp_direct(struct dsa_port *dp, struct sk_buff *skb)
+{
+	return lan9645x_is_prp_dev(dp->hsr_dev) &&
+	       !lan9645x_has_rct(skb, LAN9645X_IFH_LEN);
+}
+
 static struct sk_buff *lan9645x_xmit(struct sk_buff *skb, struct net_device *ndev)
 {
 	struct dsa_port *dp = dsa_user_to_port(ndev);
@@ -193,7 +224,7 @@ static struct sk_buff *lan9645x_xmit(struct sk_buff *skb, struct net_device *nde
 		LAN9645X_IFH_SET(ifh, IFH_TCI, vlan_tci);
 		LAN9645X_IFH_SET(ifh, IFH_TAG_TYPE, tag_type);
 		LAN9645X_IFH_SET(ifh, IFH_DSTS, BIT_ULL(dp->index));
-	} else if (dp->hsr_dev) {
+	} else if (dp->hsr_dev && !lan9645x_is_prp_direct(dp, skb)) {
 		/* At the moment the HSR driver does not implement special
 		 * handling of PRP San nodes. The standard suggests that DANP
 		 * nodes which maintain a nodetable should:
@@ -213,24 +244,10 @@ static struct sk_buff *lan9645x_xmit(struct sk_buff *skb, struct net_device *nde
 		 * duplication, but only for PRP frames with RCT, not SAN nodes,
 		 * since lan9645x can not offload the node table.
 		 *
-		 * If an skb is meant for a SAN, and hsr driver did not prepare
-		 * the RCT, then we want the BYPASS=1 logic below.
-		 *
-		 * At the moment we will get two kinds of bugs:
-		 *
-		 * 1) This branch is taken, and we set BYPASS=0 and RCT_INJ=1.
-		 * This tells lan9645x that the tail of the frame is a prepared
-		 * RCT, so it will insert seq number and lanid, leading to a
-		 * potentially corrupted frame, unless padding bytes were
-		 * modified.
-		 *
-		 * 2) The HSR driver will only xmit the frame on one interface,
-		 * since we set the DUP flag. But for these SAN frames the HW
-		 * does not offload duplication.
-		 *
-		 * Handling this in the tag driver is a bit delicate, since we
-		 * only get the SKB, and does not have access to the decisions
-		 * made in the HSR driver.
+		 * A PRP frame without an RCT, such as one meant for a SAN, takes
+		 * the BYPASS=1 path below and leaves on this port only. The HSR
+		 * driver sends it on one interface only, since we set the DUP
+		 * flag, so it would not reach the other LAN.
 		 */
 		LAN9645X_IFH_SET(ifh, IFH_BYPASS, 0);
 		/* When bypass=0 the IFH is just thrown away by the port.
