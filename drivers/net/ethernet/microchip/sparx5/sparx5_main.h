@@ -1188,6 +1188,7 @@ int sparx5_handle_mdb_del(struct net_device *dev,
 int sparx5_mdb_entries_clear(struct sparx5 *sparx5);
 int sparx5_mdb_entries_restore(struct sparx5 *sparx5);
 void sparx5_mdb_port_flush(struct sparx5_port *port);
+void sparx5_mdb_flush(struct sparx5 *sparx5);
 
 /* sparx5_watchdog.c */
 void sparx5_watchdog_init(struct sparx5 *sparx5);
