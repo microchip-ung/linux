@@ -1175,7 +1175,6 @@ void lan9645x_port_pgid_set(struct lan9645x *lan9645x, u16 pgid,
 
 void __lan9645x_pgid_mc_update(struct lan9645x *lan9645x)
 {
-	u32 snoop_off_flood;
 	u32 cpu_bit = 0;
 	u32 l2mc, ipmc;
 
@@ -1184,10 +1183,8 @@ void __lan9645x_pgid_mc_update(struct lan9645x *lan9645x)
 	if (lan9645x->host_flood_mc_mask)
 		cpu_bit = BIT(CPU_PORT);
 
-	snoop_off_flood = lan9645x->mc_disabled_mask & lan9645x->mc_flood_mask;
-
 	l2mc = lan9645x->mc_flood_mask | cpu_bit;
-	ipmc = lan9645x->mrouter_mask | snoop_off_flood | cpu_bit;
+	ipmc = lan9645x->mrouter_mask | lan9645x->mc_flood_mask | cpu_bit;
 
 	lan_wr(ANA_PGID_PGID_SET(l2mc), lan9645x, ANA_PGID(PGID_MC));
 	lan_wr(ANA_PGID_PGID_SET(ipmc), lan9645x, ANA_PGID(PGID_MCIPV4));
