@@ -2804,13 +2804,20 @@ int lan9645x_tc_flower_add(struct lan9645x_port *p, struct flow_cls_offload *f,
 	struct flow_rule *frule;
 	int err, fcid, to_cid;
 
-	err = lan9645x_tc_flower_action_check(lan9645x->vcap_ctrl, f, ingress);
-	if (err)
-		return err;
-
 	fcid = f->common.chain_index;
 	extack = f->common.extack;
 	frule = flow_cls_offload_flow_rule(f);
+
+	admin = vcap_find_admin(lan9645x->vcap_ctrl, fcid);
+	if (admin && admin->ingress != ingress) {
+		NL_SET_ERR_MSG_MOD(extack,
+				   "VCAP chain does not match the block direction");
+		return -EOPNOTSUPP;
+	}
+
+	err = lan9645x_tc_flower_action_check(lan9645x->vcap_ctrl, f, ingress);
+	if (err)
+		return err;
 
 	/* Enabling a lookup path only makes sense between the first chains of
 	 * two lookups, so both chain ids must be a multiple of the per-lookup
@@ -2822,7 +2829,6 @@ int lan9645x_tc_flower_add(struct lan9645x_port *p, struct flow_cls_offload *f,
 		return lan9645x_tc_enable_lookups(p, fcid, to_cid, f->cookie,
 						  extack, true);
 
-	admin = vcap_find_admin(lan9645x->vcap_ctrl, fcid);
 	if (!admin) {
 		NL_SET_ERR_MSG_MOD(extack, "Invalid chain");
 		return -EINVAL;
