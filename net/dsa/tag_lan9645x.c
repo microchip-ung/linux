@@ -296,7 +296,6 @@ static struct sk_buff *lan9645x_rcv(struct sk_buff *skb, struct net_device *ndev
 	u64 vlan_tci, tag_type, popcnt, etype_ofs, acl_id, acl_hit, cpuq;
 	u64 src_port, qos_class, rtagd, rct, rx_ts;
 	u8 *orig_skb_data = skb->data;
-	struct dsa_port *dp;
 	u32 ifh_gap_len = 0;
 	u16 vlan_tpid;
 	u8 *ifh;
@@ -384,20 +383,13 @@ static struct sk_buff *lan9645x_rcv(struct sk_buff *skb, struct net_device *ndev
 	/* While we have REW_PORT_NO_REWRITE=0 on the NPI port, we still disable
 	 * port VLAN tagging with REW_TAG_CFG. Any classified VID, different
 	 * from a VID in the frame, will not be written to the frame, but is
-	 * only communicated via the IFH. So for VLAN-aware ports we add the IFH
+	 * only communicated via the IFH. So when a tag was popped we add the IFH
 	 * vlan to the skb.
 	 */
-	dp = dsa_user_to_port(skb->dev);
 	vlan_tpid = tag_type ? ETH_P_8021AD : ETH_P_8021Q;
 
-	if (dsa_port_is_vlan_filtering(dp) && vlan_tci) {
-		u16 port_pvid = 0;
-
-		br_vlan_get_pvid_rcu(skb->dev, &port_pvid);
-
-		if ((vlan_tci & VLAN_VID_MASK) != port_pvid)
-			__vlan_hwaccel_put_tag(skb, htons(vlan_tpid), vlan_tci);
-	}
+	if (ifh_gap_len)
+		__vlan_hwaccel_put_tag(skb, htons(vlan_tpid), vlan_tci);
 
 	return skb;
 }
