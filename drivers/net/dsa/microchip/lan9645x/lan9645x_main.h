@@ -1141,8 +1141,6 @@ int lan9645x_mact_entry_add(struct lan9645x *lan9645x, int pgid,
 void lan9645x_migrate_lag_fdb(struct lan9645x *lan9645x,
 			      struct net_device *bond, int old_lag_id,
 			      int new_lag_id);
-int lan9645x_mac_bc_flood_add(struct lan9645x *lan9645x, u16 vid);
-int lan9645x_mac_bc_flood_del(struct lan9645x *lan9645x, u16 vid);
 int lan9645x_mact_learn_cpu_copy(struct lan9645x *lan9645x, int port,
 				 const unsigned char *addr, u16 vid,
 				 enum macaccess_entry_type type, bool cpu_copy);

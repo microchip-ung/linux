@@ -325,30 +325,6 @@ int lan9645x_mact_learn(struct lan9645x *lan9645x, int port,
 	return ret;
 }
 
-int lan9645x_mac_bc_flood_add(struct lan9645x *lan9645x, u16 vid)
-{
-	unsigned char bc[ETH_ALEN];
-	int ret;
-
-	eth_broadcast_addr(bc);
-
-	mutex_lock(&lan9645x->mact_lock);
-	ret = __lan9645x_mact_learn_cpu_copy(lan9645x, PGID_BC, bc, vid,
-					     ENTRYTYPE_LOCKED, true);
-	mutex_unlock(&lan9645x->mact_lock);
-
-	return ret;
-}
-
-int lan9645x_mac_bc_flood_del(struct lan9645x *lan9645x, u16 vid)
-{
-	unsigned char bc[ETH_ALEN];
-
-	eth_broadcast_addr(bc);
-
-	return lan9645x_mact_forget(lan9645x, bc, vid, ENTRYTYPE_LOCKED);
-}
-
 int lan9645x_mact_flush(struct lan9645x *lan9645x, int port)
 {
 	int err = 0;

@@ -849,8 +849,8 @@ static int lan9645x_setup(struct dsa_switch *ds)
 	/* Unicast to all front ports */
 	lan_wr(all_phys_ports, lan9645x, ANA_PGID(PGID_UC));
 
-	/* Broadcast to all front ports, CPU port BC controlled with mactable */
-	lan_wr(all_phys_ports, lan9645x, ANA_PGID(PGID_BC));
+	/* Broadcast to the CPU and all front ports */
+	lan_wr(all_phys_ports | BIT(CPU_PORT), lan9645x, ANA_PGID(PGID_BC));
 
 	/* Transmit cpu frames as received without any tagging, timing or other
 	 * updates
