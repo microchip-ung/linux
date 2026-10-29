@@ -11,6 +11,7 @@
 #include <linux/skbuff.h>
 #include <linux/etherdevice.h>
 #include <linux/ethtool.h>
+#include <linux/net_tstamp.h>
 #include <linux/rtnetlink.h>
 #include <linux/pkt_sched.h>
 #include "hsr_device.h"
@@ -660,21 +661,22 @@ static int hsr_hwtstamp_get(struct net_device *dev,
 			    struct kernel_hwtstamp_config *cfg)
 {
 	struct hsr_priv *hsr = netdev_priv(dev);
+	struct ifreq *ifr = cfg->ifr;
 	struct hsr_port *port;
-	int ret = -EINVAL;
+	int ret;
 
 	/* Pick the first slave (e.g. Slave A). */
-	hsr_for_each_port(hsr, port) {
+	hsr_for_each_port_rtnl(hsr, port) {
 		if ((port->type == HSR_PT_SLAVE_A ||
 		     port->type == HSR_PT_SLAVE_B) &&
 		     port->dev) {
 			ret = generic_hwtstamp_get_lower(port->dev, cfg);
-			if (ret)
-				break;
+			cfg->ifr = ifr;
+			return ret;
 		}
 	}
 
-	return ret;
+	return -EINVAL;
 }
 
 static int hsr_get_link_ksettings(struct net_device *dev,
