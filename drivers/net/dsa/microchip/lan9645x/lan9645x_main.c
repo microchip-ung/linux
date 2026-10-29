@@ -1371,6 +1371,7 @@ static int lan9645x_port_bridge_join(struct dsa_switch *ds, int port,
 
 	p->bridge = bridge.dev;
 	p->bridge_num = bridge.num;
+	p->stp_state = BR_STATE_DISABLED;
 	__lan9645x_port_set_host_flood(lan9645x);
 
 	lan9645x_vlan_set_port_mask(lan9645x, HOST_PVID,
