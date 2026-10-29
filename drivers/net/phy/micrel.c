@@ -593,6 +593,11 @@ static const struct kszphy_type lan8841_type = {
 	.pair_mask		= LAN8814_WIRE_PAIR_MASK,
 };
 
+static const struct kszphy_type lan9645x_type = {
+	.cable_diag_reg		= LAN8814_CABLE_DIAG,
+	.pair_mask		= LAN8814_WIRE_PAIR_MASK,
+};
+
 static int kszphy_extended_write(struct phy_device *phydev,
 				u32 regnum, u16 val)
 {
@@ -2716,11 +2721,12 @@ static __always_inline int ksz886x_cable_test_fault_length(struct phy_device *ph
 
 	/* According to the data sheet the distance to the fault is
 	 * DELTA_TIME * 0.4 meters for ksz phys.
-	 * (DELTA_TIME - 22) * 0.8 for lan8814 phy.
+	 * (DELTA_TIME - 22) * 0.8 for lan8814 and lan9645x phys.
 	 */
 	dt = FIELD_GET(data_mask, status);
 
-	if (phydev_id_compare(phydev, PHY_ID_LAN8814))
+	if (phydev_id_compare(phydev, PHY_ID_LAN8814) ||
+	    phydev_id_compare(phydev, PHY_ID_LAN9645X))
 		return ((dt - 22) * 800) / 10;
 	else
 		return (dt * 400) / 10;
@@ -7417,8 +7423,9 @@ static struct phy_driver ksphy_driver[] = {
 }, {
 	PHY_ID_MATCH_MODEL(PHY_ID_LAN9645X),
 	.name		= "Microchip LAN9645X Gigabit PHY",
+	.flags		= PHY_POLL_CABLE_TEST,
 	.config_init	= lan9645x_config_init,
-	.driver_data	= &ksz9021_type,
+	.driver_data	= &lan9645x_type,
 	.probe		= kszphy_probe,
 	.soft_reset	= genphy_soft_reset,
 	.suspend	= lan9645x_suspend,
@@ -7429,6 +7436,8 @@ static struct phy_driver ksphy_driver[] = {
 	.set_tunable	= lan8842_set_tunable,
 	.get_phy_stats	= lan9645x_get_phy_stats,
 	.set_loopback	= lan9645x_set_loopback,
+	.cable_test_start	= lan8814_cable_test_start,
+	.cable_test_get_status	= ksz886x_cable_test_get_status,
 }, {
 	PHY_ID_MATCH_MODEL(PHY_ID_LAN8841),
 	.name		= "Microchip LAN8841 Gigabit PHY",
