@@ -1175,21 +1175,13 @@ void lan9645x_port_pgid_set(struct lan9645x *lan9645x, u16 pgid,
 
 void __lan9645x_pgid_mc_update(struct lan9645x *lan9645x)
 {
-	struct lan9645x_port *p;
-	u32 unbridged = 0;
 	u32 snoop_off_flood;
 	u32 cpu_bit = 0;
 	u32 l2mc, ipmc;
-	int port;
 
 	lockdep_assert_held(&lan9645x->fwd_domain_lock);
 
-	lan9645x_for_each_port(lan9645x, port, p) {
-		if (!p->bridge)
-			unbridged |= BIT(p->chip_port);
-	}
-
-	if (lan9645x->host_flood_mc_mask & unbridged)
+	if (lan9645x->host_flood_mc_mask)
 		cpu_bit = BIT(CPU_PORT);
 
 	snoop_off_flood = lan9645x->mc_disabled_mask & lan9645x->mc_flood_mask;
@@ -1293,33 +1285,11 @@ void lan9645x_update_fwd_mask(struct lan9645x *lan9645x, bool joining)
 
 static void __lan9645x_port_set_host_flood(struct lan9645x *lan9645x)
 {
-	struct lan9645x_port *p;
 	bool uc_ena;
-	u16 unbridged;
-	int port;
 
 	lockdep_assert_held(&lan9645x->fwd_domain_lock);
 
-	/* We want promiscuous and all_multi to affect standalone ports, for
-	 * debug and test purposes.
-	 *
-	 * However, the linux bridge is incredibly eager to put bridged ports in
-	 * promiscuous mode.
-	 *
-	 * This is unfortunate since lan9645x flood masks are global and not per
-	 * ingress port. When some port triggers unknown uc/mc to the CPU, the
-	 * traffic from any port is forwarded to the CPU.
-	 *
-	 * If the host CPU is weak, this can cause tremendous stress. Therefore,
-	 * we compromise by ignoring this host flood request for bridged ports.
-	 */
-	unbridged = 0;
-	lan9645x_for_each_port(lan9645x, port, p) {
-		if (!p->bridge)
-			unbridged |= BIT(p->chip_port);
-	}
-
-	uc_ena = !!(lan9645x->host_flood_uc_mask & unbridged);
+	uc_ena = !!lan9645x->host_flood_uc_mask;
 	lan9645x_port_pgid_set(lan9645x, PGID_UC, CPU_PORT, uc_ena);
 
 	__lan9645x_pgid_mc_update(lan9645x);
@@ -1372,7 +1342,6 @@ static int lan9645x_port_bridge_join(struct dsa_switch *ds, int port,
 	p->bridge = bridge.dev;
 	p->bridge_num = bridge.num;
 	p->stp_state = BR_STATE_DISABLED;
-	__lan9645x_port_set_host_flood(lan9645x);
 
 	lan9645x_vlan_set_port_mask(lan9645x, HOST_PVID,
 				    lan9645x->vlans[HOST_PVID].portmask &
@@ -1442,7 +1411,7 @@ static void lan9645x_port_bridge_leave(struct dsa_switch *ds, int port,
 	p->bridge_num = -1;
 
 	lan9645x->mc_disabled_mask &= ~BIT(p->chip_port);
-	__lan9645x_port_set_host_flood(lan9645x);
+	__lan9645x_pgid_mc_update(lan9645x);
 	lan9645x_vlan_set_hostmode(p);
 	lan9645x_update_fwd_mask(lan9645x, false);
 
