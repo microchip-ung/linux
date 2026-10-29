@@ -7024,6 +7024,8 @@ static void lan8842_get_phy_stats(struct phy_device *phydev,
 
 #define LAN9645X_STRAP_LOW_OVERRIDE_CR_DEBUG	0x8
 
+#define LAN9645X_LOOPBACK_SETTLE_MS		1000
+
 static const struct lanphy_reg_data force_dac_tx_errata[] = {
 	/* Force channel A/B/C/D TX on */
 	{ LAN8814_PAGE_POWER_REGS,
@@ -7128,6 +7130,20 @@ static int lan9645x_suspend(struct phy_device *phydev)
 		return ret;
 
 	return genphy_suspend(phydev);
+}
+
+static int lan9645x_set_loopback(struct phy_device *phydev, bool enable,
+				 int speed)
+{
+	int ret;
+
+	ret = ksz9031_set_loopback(phydev, enable, speed);
+	if (ret || !enable)
+		return ret;
+
+	msleep(LAN9645X_LOOPBACK_SETTLE_MS);
+
+	return 0;
 }
 
 static int lan9645x_config_intr(struct phy_device *phydev)
@@ -7412,6 +7428,7 @@ static struct phy_driver ksphy_driver[] = {
 	.get_tunable	= lan8842_get_tunable,
 	.set_tunable	= lan8842_set_tunable,
 	.get_phy_stats	= lan9645x_get_phy_stats,
+	.set_loopback	= lan9645x_set_loopback,
 }, {
 	PHY_ID_MATCH_MODEL(PHY_ID_LAN8841),
 	.name		= "Microchip LAN8841 Gigabit PHY",
