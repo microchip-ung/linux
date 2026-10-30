@@ -905,6 +905,12 @@ static int sparx5_start(struct sparx5 *sparx5)
 				 sparx5_get_pgid_index(sparx5, PGID_CPU), true);
 	sparx5_pgid_cpu_copy_ena(sparx5,
 				 sparx5_get_pgid_index(sparx5, PGID_BCAST), true);
+	sparx5_pgid_cpu_copy_ena(sparx5,
+				 sparx5_get_pgid_index(sparx5, PGID_IPV4_MC_CTRL),
+				 true);
+	sparx5_pgid_cpu_copy_ena(sparx5,
+				 sparx5_get_pgid_index(sparx5, PGID_IPV6_MC_CTRL),
+				 true);
 
 	/* Recalc injected frame FCS */
 	for (idx = sparx5_get_internal_port(sparx5, SPX5_PORT_CPU_0);
