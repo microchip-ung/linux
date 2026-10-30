@@ -664,7 +664,7 @@ static enum hrtimer_restart lan966x_fdma_tx_timer(struct hrtimer *timer)
 void lan966x_fdma_tx_kick(struct lan966x *lan966x)
 {
 	hrtimer_start(&lan966x->tx.timer,
-		      us_to_ktime(LAN966X_FDMA_TX_TIMER_US),
+		      us_to_ktime(FDMA_TX_TIMER_US),
 		      HRTIMER_MODE_REL);
 }
 
