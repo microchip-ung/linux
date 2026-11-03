@@ -1007,6 +1007,51 @@ static int lan9645x_db_bridge_num(struct dsa_db db)
 	return 0;
 }
 
+static u16 lan9645x_db_vid(u16 vid, const struct dsa_db *db)
+{
+	if (vid)
+		return vid;
+
+	return lan9645x_vlan_unaware_pvid(lan9645x_db_bridge_num(*db));
+}
+
+static bool lan9645x_db_equal(const struct dsa_db *a, const struct dsa_db *b)
+{
+	if (a->type != b->type)
+		return false;
+
+	switch (a->type) {
+	case DSA_DB_PORT:
+		return a->dp == b->dp;
+	case DSA_DB_LAG:
+		return a->lag.dev == b->lag.dev;
+	case DSA_DB_BRIDGE:
+		return a->bridge.num == b->bridge.num;
+	}
+
+	return false;
+}
+
+static bool lan9645x_host_addr_shared(struct dsa_port *dp,
+				      const struct list_head *addrs,
+				      const unsigned char *addr, u16 vid,
+				      const struct dsa_db *db)
+{
+	u16 hw_vid = lan9645x_db_vid(vid, db);
+	struct dsa_mac_addr *a;
+
+	lockdep_assert_held(&dp->addr_lists_lock);
+
+	list_for_each_entry(a, addrs, list) {
+		if (ether_addr_equal(a->addr, addr) &&
+		    !lan9645x_db_equal(&a->db, db) &&
+		    lan9645x_db_vid(a->vid, &a->db) == hw_vid)
+			return true;
+	}
+
+	return false;
+}
+
 static int lan9645x_single_vlan_aware_bridge(struct lan9645x *lan9645x,
 					     struct netlink_ext_ack *extack)
 {
@@ -1086,12 +1131,11 @@ static int lan9645x_fdb_add(struct dsa_switch *ds, int port,
 	if (IS_ERR(br))
 		return PTR_ERR(br);
 
-	if (dsa_port_is_cpu(dp) && !br &&
-	    dsa_fdb_present_in_other_db(ds, port, addr, vid, db))
+	if (dsa_port_is_cpu(dp) &&
+	    lan9645x_host_addr_shared(dp, &dp->fdbs, addr, vid, &db))
 		return 0;
 
-	if (!vid)
-		vid = lan9645x_vlan_unaware_pvid(lan9645x_db_bridge_num(db));
+	vid = lan9645x_db_vid(vid, &db);
 
 	if (dsa_port_is_cpu(dp))
 		port = PGID_CPU;
@@ -1110,12 +1154,11 @@ static int lan9645x_fdb_del(struct dsa_switch *ds, int port,
 	if (IS_ERR(br))
 		return PTR_ERR(br);
 
-	if (dsa_port_is_cpu(dp) && !br &&
-	    dsa_fdb_present_in_other_db(ds, port, addr, vid, db))
+	if (dsa_port_is_cpu(dp) &&
+	    lan9645x_host_addr_shared(dp, &dp->fdbs, addr, vid, &db))
 		return 0;
 
-	if (!vid)
-		vid = lan9645x_vlan_unaware_pvid(lan9645x_db_bridge_num(db));
+	vid = lan9645x_db_vid(vid, &db);
 
 	return lan9645x_mact_forget(lan9645x, addr, vid, ENTRYTYPE_LOCKED);
 }
@@ -1586,8 +1629,7 @@ static int lan9645x_lag_fdb_add(struct dsa_switch *ds, struct dsa_lag lag,
 	if (IS_ERR(br))
 		return PTR_ERR(br);
 
-	if (!vid)
-		vid = lan9645x_vlan_unaware_pvid(lan9645x_db_bridge_num(db));
+	vid = lan9645x_db_vid(vid, &db);
 
 	return lan9645x_lag_fdb_learn(ds->priv, lag.dev, addr, vid);
 }
@@ -1601,8 +1643,7 @@ static int lan9645x_lag_fdb_del(struct dsa_switch *ds, struct dsa_lag lag,
 	if (IS_ERR(br))
 		return PTR_ERR(br);
 
-	if (!vid)
-		vid = lan9645x_vlan_unaware_pvid(lan9645x_db_bridge_num(db));
+	vid = lan9645x_db_vid(vid, &db);
 
 	return lan9645x_lag_fdb_forget(ds->priv, lag.dev, addr, vid);
 }
@@ -1612,6 +1653,7 @@ static int lan9645x_mdb_add(struct dsa_switch *ds, int port,
 			    struct dsa_db db)
 {
 	struct net_device *bridge_dev = lan9645x_classify_db(db);
+	struct dsa_port *dp = dsa_to_port(ds, port);
 	struct lan9645x *lan9645x = ds->priv;
 
 	dev_dbg(lan9645x->dev, "port=%d vid=%u addr=%pM\n", port, mdb->vid,
@@ -1620,8 +1662,8 @@ static int lan9645x_mdb_add(struct dsa_switch *ds, int port,
 	if (IS_ERR(bridge_dev))
 		return PTR_ERR(bridge_dev);
 
-	if (dsa_is_cpu_port(ds, port) && !bridge_dev &&
-	    dsa_mdb_present_in_other_db(ds, port, mdb, db))
+	if (dsa_port_is_cpu(dp) &&
+	    lan9645x_host_addr_shared(dp, &dp->mdbs, mdb->addr, mdb->vid, &db))
 		return 0;
 
 	if (port == lan9645x->npi)
@@ -1636,6 +1678,7 @@ static int lan9645x_mdb_del(struct dsa_switch *ds, int port,
 			    struct dsa_db db)
 {
 	struct net_device *bridge_dev = lan9645x_classify_db(db);
+	struct dsa_port *dp = dsa_to_port(ds, port);
 	struct lan9645x *lan9645x = ds->priv;
 
 	dev_dbg(lan9645x->dev, "port=%d vid=%u addr=%pM\n", port, mdb->vid,
@@ -1644,8 +1687,8 @@ static int lan9645x_mdb_del(struct dsa_switch *ds, int port,
 	if (IS_ERR(bridge_dev))
 		return PTR_ERR(bridge_dev);
 
-	if (dsa_is_cpu_port(ds, port) && !bridge_dev &&
-	    dsa_mdb_present_in_other_db(ds, port, mdb, db))
+	if (dsa_port_is_cpu(dp) &&
+	    lan9645x_host_addr_shared(dp, &dp->mdbs, mdb->addr, mdb->vid, &db))
 		return 0;
 
 	if (port == lan9645x->npi)
