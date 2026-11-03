@@ -17,6 +17,12 @@
 #define CMD_WRITE		7
 #define CMD_SYNC_GET_NEXT	8
 
+/* The chip has 2048 * 4 = 8192 total entries in the mac table */
+#define MACT_ROWS		(FIELD_MAX(ANA_MACTINDX_M_INDEX) + 1)
+#define MACT_BUCKETS		(FIELD_MAX(ANA_MACTINDX_BUCKET) + 1)
+#define MACT_ENTRIES		(MACT_ROWS * MACT_BUCKETS)
+#define MACT_GET_NEXT_MAX	(MACT_ENTRIES + 1)
+
 #define LAN9645X_INVALID_ROW	(-1)
 
 static bool lan9645x_mact_entry_equal(struct lan9645x_mact_entry *entry,
@@ -448,29 +454,21 @@ void lan9645x_mac_deinit(struct lan9645x *lan9645x)
 int lan9645x_mact_dsa_dump(struct lan9645x *lan9645x, int port,
 			   dsa_fdb_dump_cb_t *cb, void *data)
 {
-	struct lan9645x_mact_entry entry = { 0 };
+	u8 mac[ETH_ALEN] __aligned(2);
 	u32 mach, macl, maca;
-	u64 t0 = ktime_get_ns();
 	int err = 0;
-	u32 autoage;
-	u32 cnt = 0;
-
-	mach = 0;
-	macl = 0;
-	entry.common.type = ENTRYTYPE_NORMAL;
+	u64 addr;
+	int iter;
+	u16 vid;
+	u8 type;
 
 	mutex_lock(&lan9645x->mact_lock);
 
-	/* The aging filter works both for aging scans and GET_NEXT table scans */
-
-	/* Disable automatic aging temporarily */
-	autoage = lan_rd(lan9645x, ANA_AUTOAGE);
-
-	lan_rmw(ANA_AUTOAGE_AGE_PERIOD_SET(0),
-		ANA_AUTOAGE_AGE_PERIOD,
-		lan9645x, ANA_AUTOAGE);
-
-	/* Setup filter on our port */
+	/* The aging filter works both for aging scans and GET_NEXT table scans.
+	 * With it, the HW table iteration only stops at entries matching our
+	 * filter. Since DSA calls us for each port on a table dump, this helps
+	 * avoid unnecessary work.
+	 */
 	lan_wr(ANA_ANAGEFIL_PID_EN_SET(1) |
 	       ANA_ANAGEFIL_PID_VAL_SET(port),
 	       lan9645x, ANA_ANAGEFIL);
@@ -478,50 +476,62 @@ int lan9645x_mact_dsa_dump(struct lan9645x *lan9645x, int port,
 	lan_wr(0, lan9645x, ANA_MACHDATA);
 	lan_wr(0, lan9645x, ANA_MACLDATA);
 
-	while (1) {
-		/* NOTE: we rely on mach, macl and type being set correctly in
+	type = ENTRYTYPE_NORMAL;
+
+	for (iter = 0; iter < MACT_GET_NEXT_MAX; iter++) {
+		/* CMD_GET_NEXT returns the smallest entry ordered above the one
+		 * left in the registers.
+		 * We rely on mach, macl and type being set correctly in
 		 * the registers from previous round, vis a vis the GET_NEXT
 		 * semantics, so locking entire loop is important.
 		 */
 		lan_wr(ANA_MACACCESS_MAC_TABLE_CMD_SET(CMD_GET_NEXT) |
-		       ANA_MACACCESS_ENTRYTYPE_SET(entry.common.type),
+		       ANA_MACACCESS_ENTRYTYPE_SET(type),
 		       lan9645x, ANA_MACACCESS);
 
-		if (lan9645x_mac_wait_for_completion(lan9645x, &maca))
+		err = lan9645x_mac_wait_for_completion(lan9645x, &maca);
+		if (err)
 			break;
 
 		if (ANA_MACACCESS_VALID_GET(maca) == 0)
 			break;
 
+		type = ANA_MACACCESS_ENTRYTYPE_GET(maca);
 		mach = lan_rd(lan9645x, ANA_MACHDATA);
 		macl = lan_rd(lan9645x, ANA_MACLDATA);
 
-		lan9645x_mact_parse(mach, macl, maca, &entry.common);
-
+		/* Only dynamic entries are surfaced through the user port dump.
+		 * ENTRYTYPE_LOCKED entries are already reported by the bridge
+		 * master's ndo_fdb_dump as NTF_MASTER, so we avoid duplicating
+		 * them as NTF_SELF.
+		 * Entries toward the host (NTF_SELF) have DEST_IDX == PGID_CPU
+		 * and are filtered out by the DEST_IDX check.
+		 */
 		if (ANA_MACACCESS_DEST_IDX_GET(maca) == port &&
-		    entry.common.type == ENTRYTYPE_NORMAL) {
-			cnt++;
+		    type == ENTRYTYPE_NORMAL) {
+			addr = (u64)ANA_MACHDATA_MACHDATA_GET(mach) << 32 |
+			       macl;
+			u64_to_ether_addr(addr, mac);
+			vid = ANA_MACHDATA_VID_GET(mach);
+			if (vid > VLAN_MAX)
+				vid = 0;
 
-			if (entry.common.key.vid >= VLAN_RSV_RANGE_START)
-				entry.common.key.vid = 0;
-
-			err = cb(entry.common.key.mac, entry.common.key.vid,
-				 false, data);
+			err = cb(mac, vid, false, data);
 			if (err)
 				break;
 		}
 	}
 
-	/* Remove aging filters and reenable aging */
+	if (iter == MACT_GET_NEXT_MAX) {
+		dev_err(lan9645x->dev,
+			"MAC table walk on port %d did not terminate\n", port);
+		err = -EIO;
+	}
+
+	/* Remove aging filters */
 	lan_wr(0, lan9645x, ANA_ANAGEFIL);
-	lan_rmw(ANA_AUTOAGE_AGE_PERIOD_SET(ANA_AUTOAGE_AGE_PERIOD_GET(autoage)),
-		ANA_AUTOAGE_AGE_PERIOD,
-		lan9645x, ANA_AUTOAGE);
 
 	mutex_unlock(&lan9645x->mact_lock);
-
-	dev_dbg(lan9645x->dev, "dump port=%d cnt=%u elapsed=%llu", port, cnt,
-		ktime_get_ns() - t0);
 
 	return err;
 }
