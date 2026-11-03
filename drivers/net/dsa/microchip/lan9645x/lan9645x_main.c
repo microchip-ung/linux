@@ -1094,10 +1094,9 @@ static int lan9645x_fdb_add(struct dsa_switch *ds, int port,
 		vid = lan9645x_vlan_unaware_pvid(lan9645x_db_bridge_num(db));
 
 	if (dsa_port_is_cpu(dp))
-		return lan9645x_mact_learn(lan9645x, PGID_CPU, addr, vid,
-					   ENTRYTYPE_LOCKED);
+		port = PGID_CPU;
 
-	return lan9645x_mact_entry_add(lan9645x, port, addr, vid);
+	return lan9645x_mact_learn(lan9645x, port, addr, vid, ENTRYTYPE_LOCKED);
 }
 
 static int lan9645x_fdb_del(struct dsa_switch *ds, int port,
@@ -1107,7 +1106,6 @@ static int lan9645x_fdb_del(struct dsa_switch *ds, int port,
 	struct net_device *br = lan9645x_classify_db(db);
 	struct dsa_port *dp = dsa_to_port(ds, port);
 	struct lan9645x *lan9645x = ds->priv;
-	int err;
 
 	if (IS_ERR(br))
 		return PTR_ERR(br);
@@ -1119,19 +1117,7 @@ static int lan9645x_fdb_del(struct dsa_switch *ds, int port,
 	if (!vid)
 		vid = lan9645x_vlan_unaware_pvid(lan9645x_db_bridge_num(db));
 
-	if (dsa_port_is_cpu(dp))
-		return lan9645x_mact_forget(lan9645x, addr, vid,
-					    ENTRYTYPE_LOCKED);
-
-	err = lan9645x_mact_entry_del(lan9645x, port, addr, vid);
-	if (err == -ENOENT) {
-		dev_dbg(lan9645x->dev,
-			"fdb not found port=%d addr=%pM vid=%u\n", port, addr,
-			vid);
-		return 0;
-	}
-
-	return err;
+	return lan9645x_mact_forget(lan9645x, addr, vid, ENTRYTYPE_LOCKED);
 }
 
 static int lan9645x_set_ageing_time(struct dsa_switch *ds, unsigned int msecs)
@@ -1522,9 +1508,8 @@ static int lan9645x_lag_join(struct dsa_switch *ds, int port,
 	 * but doing fdb_dump will show old entries on old_lag_id until
 	 * they are relearned or aged out.
 	 */
-	if (old_lag_id >= 0 && old_lag_id != new_lag_id)
-		lan9645x_migrate_lag_fdb(lan9645x, lag.dev, old_lag_id,
-					 new_lag_id);
+	if (old_lag_id != new_lag_id)
+		lan9645x_lag_fdb_migrate(lan9645x, lag.dev, new_lag_id);
 
 	mutex_unlock(&lan9645x->fwd_domain_lock);
 
@@ -1562,8 +1547,7 @@ static int lan9645x_lag_leave(struct dsa_switch *ds, int port,
 	 * bond, DSA will kindly call you with lag_fdb_add
 	 */
 	if (new_lag_id >= 0 && old_lag_id != new_lag_id)
-		lan9645x_migrate_lag_fdb(lan9645x, lag.dev, old_lag_id,
-					 new_lag_id);
+		lan9645x_lag_fdb_migrate(lan9645x, lag.dev, new_lag_id);
 
 	mutex_unlock(&lan9645x->fwd_domain_lock);
 
@@ -1598,26 +1582,14 @@ static int lan9645x_lag_fdb_add(struct dsa_switch *ds, struct dsa_lag lag,
 				struct dsa_db db)
 {
 	struct net_device *br = lan9645x_classify_db(db);
-	struct lan9645x *lan9645x = ds->priv;
-	int lag_port;
 
 	if (IS_ERR(br))
 		return PTR_ERR(br);
 
-	mutex_lock(&lan9645x->fwd_domain_lock);
-	lag_port = lan9645x_lag_dev_get_id(lan9645x, lag.dev);
-	mutex_unlock(&lan9645x->fwd_domain_lock);
-
-	dev_dbg(lan9645x->dev, "mac=%pM vid=%u lag_id=%d\n", addr, vid,
-		lag_port);
-
-	if (lag_port < 0)
-		return 0;
-
 	if (!vid)
 		vid = lan9645x_vlan_unaware_pvid(lan9645x_db_bridge_num(db));
 
-	return lan9645x_mact_entry_add(lan9645x, lag_port, addr, vid);
+	return lan9645x_lag_fdb_learn(ds->priv, lag.dev, addr, vid);
 }
 
 static int lan9645x_lag_fdb_del(struct dsa_switch *ds, struct dsa_lag lag,
@@ -1625,33 +1597,14 @@ static int lan9645x_lag_fdb_del(struct dsa_switch *ds, struct dsa_lag lag,
 				struct dsa_db db)
 {
 	struct net_device *br = lan9645x_classify_db(db);
-	struct lan9645x *lan9645x = ds->priv;
-	int lag_id;
-	int err;
 
 	if (IS_ERR(br))
 		return PTR_ERR(br);
 
-	mutex_lock(&lan9645x->fwd_domain_lock);
-	lag_id = lan9645x_lag_dev_get_id(lan9645x, lag.dev);
-	mutex_unlock(&lan9645x->fwd_domain_lock);
-
-	dev_dbg(lan9645x->dev, "mac=%pM vid=%u lag_id=%d\n", addr, vid, lag_id);
-
-	if (lag_id < 0)
-		return -ENOENT;
-
 	if (!vid)
 		vid = lan9645x_vlan_unaware_pvid(lan9645x_db_bridge_num(db));
 
-	err = lan9645x_mact_entry_del(lan9645x, lag_id, addr, vid);
-	if (err == -ENOENT) {
-		dev_dbg(lan9645x->dev, "fdb not found mac %pM vid %u pgid %u\n",
-			addr, vid, lag_id);
-		return 0;
-	}
-
-	return err;
+	return lan9645x_lag_fdb_forget(ds->priv, lag.dev, addr, vid);
 }
 
 static int lan9645x_mdb_add(struct dsa_switch *ds, int port,

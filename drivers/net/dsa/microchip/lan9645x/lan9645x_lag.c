@@ -227,3 +227,108 @@ int lan9645x_lag_reconfigure(struct lan9645x *lan9645x, struct net_device *bond,
 
 	return new_lag_id;
 }
+
+static struct lan9645x_lag_fdb *
+lan9645x_lag_fdb_find(struct lan9645x *lan9645x, struct net_device *bond,
+		      const unsigned char *addr, u16 vid)
+{
+	struct lan9645x_lag_fdb *fdb;
+
+	lockdep_assert_held(&lan9645x->fwd_domain_lock);
+
+	list_for_each_entry(fdb, &lan9645x->lag_fdbs, list)
+		if (fdb->bond == bond && fdb->vid == vid &&
+		    ether_addr_equal(fdb->addr, addr))
+			return fdb;
+
+	return NULL;
+}
+
+int lan9645x_lag_fdb_learn(struct lan9645x *lan9645x, struct net_device *bond,
+			   const unsigned char *addr, u16 vid)
+{
+	struct lan9645x_lag_fdb *fdb;
+	int lag_id, err = 0;
+
+	fdb = kzalloc(sizeof(*fdb), GFP_KERNEL);
+	if (!fdb)
+		return -ENOMEM;
+
+	fdb->bond = bond;
+	fdb->vid = vid;
+	ether_addr_copy(fdb->addr, addr);
+
+	mutex_lock(&lan9645x->fwd_domain_lock);
+
+	lag_id = lan9645x_lag_dev_get_id(lan9645x, bond);
+	if (lag_id >= 0)
+		err = lan9645x_mact_learn(lan9645x, lag_id, addr, vid,
+					  ENTRYTYPE_LOCKED);
+	if (err) {
+		mutex_unlock(&lan9645x->fwd_domain_lock);
+		kfree(fdb);
+		return err;
+	}
+
+	list_add_tail(&fdb->list, &lan9645x->lag_fdbs);
+
+	mutex_unlock(&lan9645x->fwd_domain_lock);
+
+	return 0;
+}
+
+int lan9645x_lag_fdb_forget(struct lan9645x *lan9645x,
+			    struct net_device *bond,
+			    const unsigned char *addr, u16 vid)
+{
+	struct lan9645x_lag_fdb *fdb;
+	int err = 0;
+
+	mutex_lock(&lan9645x->fwd_domain_lock);
+
+	fdb = lan9645x_lag_fdb_find(lan9645x, bond, addr, vid);
+	if (fdb) {
+		err = lan9645x_mact_forget(lan9645x, addr, vid,
+					   ENTRYTYPE_LOCKED);
+		if (!err) {
+			list_del(&fdb->list);
+			kfree(fdb);
+		}
+	}
+
+	mutex_unlock(&lan9645x->fwd_domain_lock);
+
+	return err;
+}
+
+void lan9645x_lag_fdb_migrate(struct lan9645x *lan9645x,
+			      struct net_device *bond, int lag_id)
+{
+	struct lan9645x_lag_fdb *fdb;
+	int err;
+
+	lockdep_assert_held(&lan9645x->fwd_domain_lock);
+
+	list_for_each_entry(fdb, &lan9645x->lag_fdbs, list) {
+		if (fdb->bond != bond)
+			continue;
+
+		err = lan9645x_mact_learn(lan9645x, lag_id, fdb->addr,
+					  fdb->vid, ENTRYTYPE_LOCKED);
+		if (err)
+			dev_err(lan9645x->dev,
+				"Failed to move %s fdb %pM vid %u to lag id %d: %pe\n",
+				netdev_name(bond), fdb->addr, fdb->vid, lag_id,
+				ERR_PTR(err));
+	}
+}
+
+void lan9645x_lag_fdb_flush(struct lan9645x *lan9645x)
+{
+	struct lan9645x_lag_fdb *fdb, *tmp;
+
+	list_for_each_entry_safe(fdb, tmp, &lan9645x->lag_fdbs, list) {
+		list_del(&fdb->list);
+		kfree(fdb);
+	}
+}
