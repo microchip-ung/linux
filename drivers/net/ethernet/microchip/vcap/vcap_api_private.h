@@ -120,15 +120,14 @@ bool vcap_detect_uninit_keyset_addr(struct vcap_control *vctrl,
 				    u32 *maskstream);
 
 /* Read a single address into key, mask and actionstreams. */
-void vcap_read_addr(struct vcap_control *vctrl, struct net_device *ndev,
-		    struct vcap_admin *admin, int addr);
+void vcap_read_addr(struct vcap_control *vctrl, struct vcap_admin *admin,
+		    int addr);
 
 /* Read key data from a VCAP address and discover if there are any rule keysets
  * here
  */
-int vcap_addr_keysets(struct vcap_control *vctrl, struct net_device *ndev,
-		      struct vcap_admin *admin, int addr,
-		      struct vcap_keyset_list *kslist);
+int vcap_addr_keysets(struct vcap_control *vctrl, struct vcap_admin *admin,
+		      int addr, struct vcap_keyset_list *kslist);
 
 /* Verify that the typegroup information, subword count, keyset and type id
  * are in sync and correct, return the list of matching keysets

@@ -5,6 +5,10 @@
 
 #include "lan966x_main.h"
 
+/* Pause watermarks in number of 1518 byte frames */
+#define LAN966X_PAUSE_START_FRAMES	6
+#define LAN966X_PAUSE_STOP_FRAMES	4
+
 /* Watermark encode */
 #define MULTIPLIER_BIT BIT(8)
 static u32 lan966x_wm_enc(u32 value)
@@ -20,6 +24,45 @@ static u32 lan966x_wm_enc(u32 value)
 	}
 
 	return value;
+}
+
+static void lan966x_port_wm_set_locked(struct lan966x_port *port)
+{
+	/* The MAC accepts up to two VLAN tags on top of MAX_LEN */
+	u32 len = LAN966X_HW_MTU(READ_ONCE(port->dev->mtu)) + 2 * VLAN_HLEN;
+	struct lan966x *lan966x = port->lan966x;
+	u32 start, stop;
+
+	lockdep_assert_held(&port->wm_lock);
+
+	/* Stop pausing below one max-length frame plus 1518 bytes */
+	stop = max(len + ETH_FRAME_LEN + ETH_FCS_LEN,
+		   LAN966X_PAUSE_STOP_FRAMES * (ETH_FRAME_LEN + ETH_FCS_LEN));
+	/* Start pausing at two max-length frames */
+	start = max(2 * len,
+		    LAN966X_PAUSE_START_FRAMES * (ETH_FRAME_LEN + ETH_FCS_LEN));
+
+	lan_rmw(SYS_PAUSE_CFG_PAUSE_STOP_SET(lan966x_wm_enc(stop)) |
+		SYS_PAUSE_CFG_PAUSE_START_SET(lan966x_wm_enc(start)),
+		SYS_PAUSE_CFG_PAUSE_STOP |
+		SYS_PAUSE_CFG_PAUSE_START,
+		lan966x, SYS_PAUSE_CFG(port->chip_port));
+}
+
+static void lan966x_port_pause_ena_locked(struct lan966x_port *port, bool ena)
+{
+	lockdep_assert_held(&port->wm_lock);
+
+	lan_rmw(SYS_PAUSE_CFG_PAUSE_ENA_SET(ena),
+		SYS_PAUSE_CFG_PAUSE_ENA,
+		port->lan966x, SYS_PAUSE_CFG(port->chip_port));
+}
+
+void lan966x_port_mtu_wm_set(struct lan966x_port *port)
+{
+	mutex_lock(&port->wm_lock);
+	lan966x_port_wm_set_locked(port);
+	mutex_unlock(&port->wm_lock);
 }
 
 static void lan966x_port_link_down(struct lan966x_port *port)
@@ -71,9 +114,9 @@ static void lan966x_port_link_down(struct lan966x_port *port)
 		lan966x, QSYS_PORT_MODE(port->chip_port));
 
 	/* 5: Disable Flowcontrol */
-	lan_rmw(SYS_PAUSE_CFG_PAUSE_ENA_SET(0),
-		SYS_PAUSE_CFG_PAUSE_ENA,
-		lan966x, SYS_PAUSE_CFG(port->chip_port));
+	mutex_lock(&port->wm_lock);
+	lan966x_port_pause_ena_locked(port, false);
+	mutex_unlock(&port->wm_lock);
 
 	/* 5.1: Disable PFC */
 	lan_rmw(QSYS_SW_PORT_MODE_TX_PFC_ENA_SET(0),
@@ -223,11 +266,11 @@ static void lan966x_port_link_up(struct lan966x_port *port)
 		DEV_PCS1G_SD_CFG_SD_ENA,
 		lan966x, DEV_PCS1G_SD_CFG(port->chip_port));
 
-	/* Set Pause WM hysteresis, start/stop are in 1518 byte units */
-	lan_wr(SYS_PAUSE_CFG_PAUSE_ENA_SET(1) |
-	       SYS_PAUSE_CFG_PAUSE_STOP_SET(lan966x_wm_enc(4 * 1518)) |
-	       SYS_PAUSE_CFG_PAUSE_START_SET(lan966x_wm_enc(6 * 1518)),
-	       lan966x, SYS_PAUSE_CFG(port->chip_port));
+	/* Set Pause WM hysteresis */
+	mutex_lock(&port->wm_lock);
+	lan966x_port_wm_set_locked(port);
+	lan966x_port_pause_ena_locked(port, true);
+	mutex_unlock(&port->wm_lock);
 
 	/* Set SMAC of Pause frame (00:00:00:00:00:00) */
 	lan_wr(0, lan966x, DEV_FC_MAC_LOW_CFG(port->chip_port));

@@ -575,6 +575,7 @@ struct lan966x_port {
 	struct phylink *phylink;
 	struct phy *serdes;
 	struct fwnode_handle *fwnode;
+	struct mutex wm_lock; /* Protects SYS_PAUSE_CFG */
 
 	u8 ptp_tx_cmd;
 	bool ptp_rx_cmd;
@@ -632,6 +633,7 @@ int lan966x_stats_init(struct lan966x *lan966x);
 
 void lan966x_port_config_down(struct lan966x_port *port);
 void lan966x_port_config_up(struct lan966x_port *port);
+void lan966x_port_mtu_wm_set(struct lan966x_port *port);
 void lan966x_port_status_get(struct lan966x_port *port, unsigned int neg_mode,
 			     struct phylink_link_state *state);
 int lan966x_port_pcs_set(struct lan966x_port *port,

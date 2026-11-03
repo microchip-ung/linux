@@ -435,8 +435,8 @@ bool vcap_detect_uninit_keyset_addr(struct vcap_control *vctrl,
 }
 
 /* Read a single address into key, mask and actionstreams. */
-void vcap_read_addr(struct vcap_control *vctrl, struct net_device *ndev,
-			   struct vcap_admin *admin, int addr)
+void vcap_read_addr(struct vcap_control *vctrl, struct vcap_admin *admin,
+		    int addr)
 {
 	int keyset_sw_regs, actionset_sw_regs;
 	enum vcap_type vt = admin->vtype;
@@ -444,9 +444,9 @@ void vcap_read_addr(struct vcap_control *vctrl, struct net_device *ndev,
 	/* Read the cache at the specified address */
 	keyset_sw_regs = DIV_ROUND_UP(vctrl->vcaps[vt].sw_width, 32);
 	actionset_sw_regs = DIV_ROUND_UP(vctrl->vcaps[vt].act_width, 32);
-	vctrl->ops->update(ndev, admin, VCAP_CMD_READ, VCAP_SEL_ALL, addr);
-	vctrl->ops->cache_read(ndev, admin, VCAP_SEL_ENTRY, 0, keyset_sw_regs);
-	vctrl->ops->cache_read(ndev, admin, VCAP_SEL_ACTION, 0,
+	vctrl->ops->update(admin, VCAP_CMD_READ, VCAP_SEL_ALL, addr);
+	vctrl->ops->cache_read(admin, VCAP_SEL_ENTRY, 0, keyset_sw_regs);
+	vctrl->ops->cache_read(admin, VCAP_SEL_ACTION, 0,
 			       actionset_sw_regs);
 	return;
 }
@@ -455,7 +455,6 @@ void vcap_read_addr(struct vcap_control *vctrl, struct net_device *ndev,
  * here
  */
 int vcap_addr_keysets(struct vcap_control *vctrl,
-		      struct net_device *ndev,
 		      struct vcap_admin *admin,
 		      int addr,
 		      struct vcap_keyset_list *kslist)
@@ -463,7 +462,7 @@ int vcap_addr_keysets(struct vcap_control *vctrl,
 	enum vcap_type vt = admin->vtype;
 
 	/* Read the cache at the specified address */
-	vcap_read_addr(vctrl, ndev, admin, addr);
+	vcap_read_addr(vctrl, admin, addr);
 	/* Skip uninitialized key/mask entries */
 	if (vcap_detect_uninit_keyset_addr(vctrl, admin, admin->cache.keystream,
 					   admin->cache.keystream))
@@ -980,6 +979,11 @@ int vcap_api_check(struct vcap_control *ctrl)
 	    !ctrl->ops->init || !ctrl->ops->update || !ctrl->ops->move ||
 	    !ctrl->ops->port_info) {
 		pr_err("%s:%d: client operations are missing\n",
+		       __func__, __LINE__);
+		return -ENOENT;
+	}
+	if (!ctrl->ops->grow != !ctrl->ops->growable) {
+		pr_err("%s:%d: grow and growable must be set together\n",
 		       __func__, __LINE__);
 		return -ENOENT;
 	}
@@ -1731,16 +1735,16 @@ static int vcap_read_rule(struct vcap_rule_internal *ri)
 	vcap_erase_cache(ri);
 	/* Use the values in the streams to read the VCAP cache */
 	for (sw_idx = 0; sw_idx < ri->size; sw_idx++, addr++) {
-		ri->vctrl->ops->update(ri->ndev, admin, VCAP_CMD_READ,
+		ri->vctrl->ops->update(admin, VCAP_CMD_READ,
 				       VCAP_SEL_ALL, addr);
-		ri->vctrl->ops->cache_read(ri->ndev, admin,
+		ri->vctrl->ops->cache_read(admin,
 					   VCAP_SEL_ENTRY, ent_idx,
 					   ri->keyset_sw_regs);
-		ri->vctrl->ops->cache_read(ri->ndev, admin,
+		ri->vctrl->ops->cache_read(admin,
 					   VCAP_SEL_ACTION, act_idx,
 					   ri->actionset_sw_regs);
 		if (sw_idx == 0)
-			ri->vctrl->ops->cache_read(ri->ndev, admin,
+			ri->vctrl->ops->cache_read(admin,
 						   VCAP_SEL_COUNTER,
 						   ri->counter_id, 0);
 		ent_idx += ri->keyset_sw_regs;
@@ -1762,13 +1766,13 @@ static int vcap_write_rule(struct vcap_rule_internal *ri)
 	}
 	/* Use the values in the streams to write the VCAP cache */
 	for (sw_idx = 0; sw_idx < ri->size; sw_idx++, addr++) {
-		ri->vctrl->ops->cache_write(ri->ndev, admin,
+		ri->vctrl->ops->cache_write(admin,
 					    VCAP_SEL_ENTRY, ent_idx,
 					    ri->keyset_sw_regs);
-		ri->vctrl->ops->cache_write(ri->ndev, admin,
+		ri->vctrl->ops->cache_write(admin,
 					    VCAP_SEL_ACTION, act_idx,
 					    ri->actionset_sw_regs);
-		ri->vctrl->ops->update(ri->ndev, admin, VCAP_CMD_WRITE,
+		ri->vctrl->ops->update(admin, VCAP_CMD_WRITE,
 				       VCAP_SEL_ALL, addr);
 		ent_idx += ri->keyset_sw_regs;
 		act_idx += ri->actionset_sw_regs;
@@ -1783,9 +1787,9 @@ static int vcap_write_counter(struct vcap_rule_internal *ri,
 
 	admin->cache.counter = ctr->value;
 	admin->cache.sticky = ctr->sticky;
-	ri->vctrl->ops->cache_write(ri->ndev, admin, VCAP_SEL_COUNTER,
+	ri->vctrl->ops->cache_write(admin, VCAP_SEL_COUNTER,
 				    ri->counter_id, 0);
-	ri->vctrl->ops->update(ri->ndev, admin, VCAP_CMD_WRITE,
+	ri->vctrl->ops->update(admin, VCAP_CMD_WRITE,
 			       VCAP_SEL_COUNTER, ri->addr);
 	ri->counter = *ctr;
 	ri->tc_last_cnt = *ctr;
@@ -1935,15 +1939,26 @@ bool vcap_is_next_lookup(struct vcap_control *vctrl, int src_cid, int dst_cid)
 }
 EXPORT_SYMBOL_GPL(vcap_is_next_lookup);
 
-/* Check if there is room for a new rule */
+/* Check if there is room for a new rule, now or after growing the VCAP.
+ * Called with the vcap lock held.
+ */
 static int vcap_rule_space(struct vcap_admin *admin, int size)
 {
+	int avail = admin->last_used_addr - admin->first_valid_addr;
+
 	/* NOTE: this is an approximation, even if maximum rule size is
 	 * used, due to potential alignment padding.
 	 * See vcap_insert_rule for the work necessary to determine if rule fits
 	 * exactly.
 	 */
-	if (admin->last_used_addr - size < admin->first_valid_addr) {
+	if (size <= avail)
+		return 0;
+
+	/* The client may be able to give the VCAP more addresses. */
+	if (admin->vctrl->ops->growable)
+		avail += admin->vctrl->ops->growable(admin);
+
+	if (size > avail) {
 		pr_err("%s:%d: No room for rule size: %u, %u\n",
 		       __func__, __LINE__, size, admin->first_valid_addr);
 		return -ENOSPC;
@@ -2307,8 +2322,15 @@ int vcap_val_rule(struct vcap_rule *rule, u16 l3_proto)
 	/* Rule size is the maximum of the entry and action subword count */
 	ri->size = max(ri->keyset_sw, ri->actionset_sw);
 
-	/* Finally check if there is room for the rule in the VCAP */
-	return vcap_rule_space(ri->admin, ri->size);
+	/* Finally check if there is room for the rule in the VCAP. The address
+	 * range and anything growable() reports on are covered by the vcap
+	 * lock.
+	 */
+	vcap_lock(ri->admin);
+	ret = vcap_rule_space(ri->admin, ri->size);
+	vcap_unlock(ri->admin);
+
+	return ret;
 }
 EXPORT_SYMBOL_GPL(vcap_val_rule);
 
@@ -2419,6 +2441,13 @@ static int vcap_insert_rule(struct vcap_rule_internal *ri,
 	}
 
 	if (!block_first) {
+		if (admin->last_used_addr - ri->size < admin->first_valid_addr) {
+			pr_err("%s:%d: No room for rule size: %u, %u\n",
+			       __func__, __LINE__, ri->size,
+			       admin->first_valid_addr);
+			return -ENOSPC;
+		}
+
 		ri->addr = vcap_next_rule_addr(admin->last_used_addr, ri);
 		admin->last_used_addr = ri->addr;
 
@@ -2472,7 +2501,7 @@ static void vcap_move_rules(struct vcap_rule_internal *ri,
 {
 	if (move->count == 0 || move->offset == 0)
 		return;
-	ri->vctrl->ops->move(ri->ndev, ri->admin, move->addr,
+	ri->vctrl->ops->move(ri->admin, move->addr,
 			 move->offset, move->count);
 }
 
@@ -2565,6 +2594,35 @@ static void vcap_rule_set_state(struct vcap_rule_internal *ri)
 		ri->state = VCAP_RS_DISABLED;
 }
 
+/* Number of times to ask for more room for one rule. A client hands out a whole
+ * block at a time, which is far more than the widest rule, so one is enough;
+ * the second is slack for a client whose block is smaller than that.
+ */
+#define VCAP_GROW_ATTEMPTS 2
+
+/* Give the VCAP more addresses until a rule of any size would fit.
+ *
+ * Growing may not be possible, and a rule smaller than the maximum size can
+ * fit without it, so this does not fail. vcap_insert_rule() decides whether
+ * the rule actually fits.
+ */
+static void vcap_rule_make_room(struct vcap_rule_internal *ri)
+{
+	struct vcap_admin *admin = ri->admin;
+	int need, try;
+
+	if (!admin->vctrl->ops->grow)
+		return;
+
+	need = admin->vctrl->vcaps[admin->vtype].sw_count;
+	for (try = 0; try < VCAP_GROW_ATTEMPTS; ++try) {
+		if (admin->last_used_addr - need >= admin->first_valid_addr)
+			return;
+		if (admin->vctrl->ops->grow(admin))
+			return;
+	}
+}
+
 /* Encode and write a validated rule to the VCAP */
 int vcap_add_rule(struct vcap_rule *rule)
 {
@@ -2579,11 +2637,17 @@ int vcap_add_rule(struct vcap_rule *rule)
 	/* Insert the new rule in the list of vcap rules */
 	vcap_lock(ri->admin);
 
+	vcap_rule_make_room(ri);
 	vcap_rule_set_state(ri);
 	ret = vcap_insert_rule(ri, &move);
 	if (ret < 0) {
 		pr_err("%s:%d: could not insert rule in vcap list: %d\n",
 		       __func__, __LINE__, ret);
+		/* vcap_rule_make_room() may have taken address range for a
+		 * rule that is not going to be added after all
+		 */
+		if (ri->vctrl->ops->shrink)
+			ri->vctrl->ops->shrink(ri->admin);
 		goto out;
 	}
 	vcap_move_rules(ri, &move);
@@ -2595,7 +2659,7 @@ int vcap_add_rule(struct vcap_rule *rule)
 
 	if (ri->state == VCAP_RS_DISABLED) {
 		/* Erase the rule area */
-		ri->vctrl->ops->init(ri->ndev, ri->admin, ri->addr, ri->size);
+		ri->vctrl->ops->init(ri->admin, ri->addr, ri->size);
 		goto out;
 	}
 
@@ -2809,7 +2873,6 @@ static int vcap_fill_rule_gap(struct vcap_rule_internal *ri)
 {
 	struct vcap_rule_internal *block_first = NULL, *block_last = NULL;
 	struct vcap_admin *admin = ri->admin;
-	struct net_device *ndev = ri->ndev;
 	struct vcap_rule_move move = { 0 };
 	int block_lcm, addr;
 
@@ -2829,7 +2892,7 @@ static int vcap_fill_rule_gap(struct vcap_rule_internal *ri)
 	vcap_move_rules_sw(admin, ri, &move);
 
 	/* Initialize space used by ri, as it may not be overwritten by move */
-	ri->vctrl->ops->init(ndev, admin, ri->addr, ri->size);
+	ri->vctrl->ops->init(admin, ri->addr, ri->size);
 
 	/* Apply move to HW */
 	vcap_move_rules(ri, &move);
@@ -2864,10 +2927,102 @@ int vcap_del_rule(struct vcap_control *vctrl, struct net_device *ndev, u32 id)
 	/* Delete the rule from the list of rules and the cache */
 	list_del(&ri->list);
 	vcap_free_rule(&ri->data);
+
+	/* The addresses the rule occupied may be a whole block the client can
+	 * take back.
+	 */
+	if (vctrl->ops->shrink)
+		vctrl->ops->shrink(admin);
+
 	vcap_unlock(admin);
 	return err;
 }
 EXPORT_SYMBOL_GPL(vcap_del_rule);
+
+/* Widen the address range of a VCAP by addrs addresses at the bottom.
+ *
+ * The API packs rules downwards from the top of the range, so lowering
+ * first_valid_addr leaves every rule where it is. A VCAP that had no addresses
+ * at all is given its first range here.
+ *
+ * Must be called with the vcap lock held, as must the helpers below.
+ */
+int vcap_admin_grow(struct vcap_admin *admin, int first_valid_addr, int addrs)
+{
+	int ret = vcap_api_check(admin->vctrl);
+
+	if (ret)
+		return ret;
+
+	if (admin->last_valid_addr < admin->first_valid_addr) {
+		admin->last_valid_addr = first_valid_addr + addrs - 1;
+		admin->last_used_addr = admin->last_valid_addr + 1;
+	} else if (WARN_ON(first_valid_addr + addrs !=
+			   admin->first_valid_addr)) {
+		return -EINVAL;
+	}
+	admin->first_valid_addr = first_valid_addr;
+
+	return 0;
+}
+EXPORT_SYMBOL_GPL(vcap_admin_grow);
+
+/* Narrow the address range of a VCAP by addrs addresses at the bottom.
+ *
+ * Fails if any rule occupies the addresses that are given up. A VCAP left with
+ * no addresses is returned to having no range at all.
+ */
+int vcap_admin_shrink(struct vcap_admin *admin, int addrs)
+{
+	int ret = vcap_api_check(admin->vctrl);
+
+	if (ret)
+		return ret;
+
+	if (admin->last_used_addr < admin->first_valid_addr + addrs)
+		return -EBUSY;
+
+	admin->first_valid_addr += addrs;
+	if (admin->first_valid_addr > admin->last_valid_addr) {
+		admin->first_valid_addr = 0;
+		admin->last_valid_addr = -1;
+		admin->last_used_addr = 0;
+	}
+
+	return 0;
+}
+EXPORT_SYMBOL_GPL(vcap_admin_shrink);
+
+/* Move a VCAP and all of its rules by offset addresses.
+ *
+ * The caller must have made the destination addresses part of this VCAP
+ * already, so that the move stays within it. Relative rule order and the
+ * distance from each rule to the top of the range are preserved, so this is
+ * invisible to rule placement.
+ */
+int vcap_admin_relocate(struct vcap_admin *admin, int offset)
+{
+	int count, ret = vcap_api_check(admin->vctrl);
+	struct vcap_rule_internal *ri;
+
+	if (ret)
+		return ret;
+
+	count = admin->last_valid_addr + 1 - admin->last_used_addr;
+	if (count > 0)
+		admin->vctrl->ops->move(admin, admin->last_used_addr, offset,
+					count);
+
+	list_for_each_entry(ri, &admin->rules, list)
+		ri->addr += offset;
+
+	admin->first_valid_addr += offset;
+	admin->last_valid_addr += offset;
+	admin->last_used_addr += offset;
+
+	return 0;
+}
+EXPORT_SYMBOL_GPL(vcap_admin_relocate);
 
 /* Delete all rules in the VCAP instance */
 int vcap_del_rules(struct vcap_control *vctrl, struct vcap_admin *admin)
@@ -2881,11 +3036,11 @@ int vcap_del_rules(struct vcap_control *vctrl, struct vcap_admin *admin)
 
 	vcap_lock(admin);
 	list_for_each_entry_safe(ri, next_ri, &admin->rules, list) {
-		vctrl->ops->init(ri->ndev, admin, ri->addr, ri->size);
+		vctrl->ops->init(admin, ri->addr, ri->size);
 		list_del(&ri->list);
 		vcap_free_rule(&ri->data);
 	}
-	admin->last_used_addr = admin->last_valid_addr;
+	admin->last_used_addr = admin->last_valid_addr + 1;
 
 	/* Remove list of enabled ports */
 	list_for_each_entry_safe(eport, next_eport, &admin->enabled, list) {
@@ -3321,9 +3476,9 @@ static int vcap_read_counter(struct vcap_rule_internal *ri,
 {
 	struct vcap_admin *admin = ri->admin;
 
-	ri->vctrl->ops->update(ri->ndev, admin, VCAP_CMD_READ, VCAP_SEL_COUNTER,
+	ri->vctrl->ops->update(admin, VCAP_CMD_READ, VCAP_SEL_COUNTER,
 			       ri->addr);
-	ri->vctrl->ops->cache_read(ri->ndev, admin, VCAP_SEL_COUNTER,
+	ri->vctrl->ops->cache_read(admin, VCAP_SEL_COUNTER,
 				   ri->counter_id, 0);
 
 	vcap_add_cnt(&ri->counter.value, admin->cache.counter);
@@ -3461,7 +3616,7 @@ static int vcap_disable_rule(struct vcap_rule_internal *ri)
 		return err;
 
 	ri->state = VCAP_RS_DISABLED;
-	ri->vctrl->ops->init(ri->ndev, ri->admin, ri->addr, ri->size);
+	ri->vctrl->ops->init(ri->admin, ri->addr, ri->size);
 	return 0;
 }
 

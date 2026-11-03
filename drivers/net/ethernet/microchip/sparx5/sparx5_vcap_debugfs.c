@@ -469,3 +469,46 @@ int sparx5_port_info(struct net_device *ndev,
 	}
 	return 0;
 }
+
+/* Show which VCAP owns each core of the shared super VCAP pool. */
+static int sparx5_vcap_cores_show(struct seq_file *m, void *unused)
+{
+	struct sparx5 *sparx5 = m->private;
+	struct sparx5_vcap_pool *pool;
+	struct vcap_control *ctrl;
+	struct vcap_admin *admin;
+	u32 core;
+
+	pool = &sparx5->vcap_pool;
+	ctrl = sparx5->vcap_ctrl;
+	mutex_lock(&ctrl->lock);
+
+	seq_printf(m, "cores: %u\n", pool->core_cnt);
+	seq_printf(m, "core_size: %u\n", pool->core_size);
+	seq_printf(m, "free_cores: %d\n", sparx5_vcap_pool_free_cnt(pool));
+
+	for (core = 0; core < pool->core_cnt; ++core) {
+		u32 first = core * pool->core_size;
+		u32 last = first + pool->core_size - 1;
+
+		admin = pool->core_owner[core];
+		if (admin)
+			seq_printf(m, "core %u: %u-%u %s_%d\n", core, first,
+				   last, ctrl->vcaps[admin->vtype].name,
+				   admin->vinst);
+		else
+			seq_printf(m, "core %u: %u-%u free\n", core, first,
+				   last);
+	}
+
+	mutex_unlock(&ctrl->lock);
+
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(sparx5_vcap_cores);
+
+void sparx5_vcap_cores_debugfs(struct sparx5 *sparx5, struct dentry *dir)
+{
+	debugfs_create_file("super_vcap_cores", 0444, dir, sparx5,
+			    &sparx5_vcap_cores_fops);
+}

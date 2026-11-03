@@ -15,8 +15,10 @@
 #include "sparx5_vcap_ag_api.h"
 #include "sparx5_vcap_debugfs.h"
 
-#define SUPER_VCAP_BLK_SIZE 3072 /* addresses per Super VCAP block */
 #define STREAMSIZE (64 * 4)  /* bytes in the VCAP cache area */
+
+#define SPX5_VCAP_SUPER_TIMEOUT_US	10000
+#define SPX5_VCAP_SUPER_CLKS_PER_ADDR	64
 
 #define VCAP_IS2_KEYSEL(_ena, _noneth, _v4_mc, _v4_uc, _v6_mc, _v6_uc, _arp) \
 	(ANA_ACL_VCAP_S2_KEY_SEL_KEY_SEL_ENA_SET(_ena) | \
@@ -50,61 +52,51 @@ const struct sparx5_vcap_inst sparx5_vcap_inst_cfg[] = {
 	{
 		.vtype = VCAP_TYPE_IS0, /* CLM-0 */
 		.vinst = 0,
-		.map_id = 1,
+		.map_id = SPARX5_VCAP_MAP_CLM0,
 		.lookups = SPARX5_IS0_LOOKUPS,
 		.lookups_per_instance = SPARX5_IS0_LOOKUPS / 3,
 		.first_cid = SPARX5_VCAP_CID_IS0_L0,
 		.last_cid = SPARX5_VCAP_CID_IS0_L2 - 1,
-		.blockno = 8, /* Maps block 8-9 */
-		.blocks = 1,
 		.ingress = true,
 	},
 	{
 		.vtype = VCAP_TYPE_IS0, /* CLM-1 */
 		.vinst = 1,
-		.map_id = 2,
+		.map_id = SPARX5_VCAP_MAP_CLM1,
 		.lookups = SPARX5_IS0_LOOKUPS,
 		.lookups_per_instance = SPARX5_IS0_LOOKUPS / 3,
 		.first_cid = SPARX5_VCAP_CID_IS0_L2,
 		.last_cid = SPARX5_VCAP_CID_IS0_L4 - 1,
-		.blockno = 6, /* Maps block 6-7 */
-		.blocks = 2,
 		.ingress = true,
 	},
 	{
 		.vtype = VCAP_TYPE_IS0, /* CLM-2 */
 		.vinst = 2,
-		.map_id = 3,
+		.map_id = SPARX5_VCAP_MAP_CLM2,
 		.lookups = SPARX5_IS0_LOOKUPS,
 		.lookups_per_instance = SPARX5_IS0_LOOKUPS / 3,
 		.first_cid = SPARX5_VCAP_CID_IS0_L4,
 		.last_cid = SPARX5_VCAP_CID_IS0_MAX,
-		.blockno = 4, /* Maps block 4-5 */
-		.blocks = 2,
 		.ingress = true,
 	},
 	{
 		.vtype = VCAP_TYPE_IS2, /* IS2-0 */
 		.vinst = 0,
-		.map_id = 4,
+		.map_id = SPARX5_VCAP_MAP_IS2_0,
 		.lookups = SPARX5_IS2_LOOKUPS,
 		.lookups_per_instance = SPARX5_IS2_LOOKUPS / 2,
 		.first_cid = SPARX5_VCAP_CID_IS2_L0,
 		.last_cid = SPARX5_VCAP_CID_IS2_L2 - 1,
-		.blockno = 0, /* Maps block 0-1 */
-		.blocks = 2,
 		.ingress = true,
 	},
 	{
 		.vtype = VCAP_TYPE_IS2, /* IS2-1 */
 		.vinst = 1,
-		.map_id = 5,
+		.map_id = SPARX5_VCAP_MAP_IS2_1,
 		.lookups = SPARX5_IS2_LOOKUPS,
 		.lookups_per_instance = SPARX5_IS2_LOOKUPS / 2,
 		.first_cid = SPARX5_VCAP_CID_IS2_L2,
 		.last_cid = SPARX5_VCAP_CID_IS2_MAX,
-		.blockno = 2, /* Maps block 2-3 */
-		.blocks = 2,
 		.ingress = true,
 	},
 	{
@@ -128,13 +120,11 @@ const struct sparx5_vcap_inst sparx5_vcap_inst_cfg[] = {
 	{
 		.vtype = VCAP_TYPE_LPM,
 		.vinst = 0,
-		.map_id = 6,
+		.map_id = SPARX5_VCAP_MAP_LPM,
 		.lookups = SPARX5_LPM_LOOKUPS,
 		.lookups_per_instance = SPARX5_LPM_LOOKUPS,
 		.first_cid = SPARX5_VCAP_CID_LPM_L0,
 		.last_cid = SPARX5_VCAP_CID_LPM_MAX,
-		.blockno = 9,
-		.blocks = 1,
 		.ingress = true,
 	},
 };
@@ -176,14 +166,35 @@ static void sparx5_vcap_type_err(struct sparx5 *sparx5,
 	       fname, sparx5_vcaps[admin->vtype].name);
 }
 
-/* Await the super VCAP completion of the current operation */
-static void sparx5_vcap_wait_super_update(struct sparx5 *sparx5)
+/* Wait for a super VCAP operation to finish.
+ *
+ * A move or an init covers a range of addresses rather than one, and the
+ * dynamic core allocation moves a whole VCAP at a time, so the budget scales
+ * with the number of addresses. A move takes about 40 core clocks per address
+ * and an init takes less.
+ */
+static void sparx5_vcap_wait_super_range(struct sparx5 *sparx5, u32 count)
 {
+	u32 clk_ps = sparx5_clk_period(sparx5->coreclock);
+	unsigned long timeout_us;
 	u32 value;
 
-	read_poll_timeout(spx5_rd, value,
-			  !VCAP_SUPER_CTRL_UPDATE_SHOT_GET(value), 500, 10000,
-			  false, sparx5, VCAP_SUPER_CTRL);
+	timeout_us = SPX5_VCAP_SUPER_TIMEOUT_US +
+		     DIV_ROUND_UP_ULL((u64)count *
+				      SPX5_VCAP_SUPER_CLKS_PER_ADDR * clk_ps,
+				      PSEC_PER_NSEC * NSEC_PER_USEC);
+
+	if (read_poll_timeout(spx5_rd, value,
+			      !VCAP_SUPER_CTRL_UPDATE_SHOT_GET(value), 500,
+			      timeout_us, false, sparx5, VCAP_SUPER_CTRL))
+		dev_err_ratelimited(sparx5->dev,
+				    "super VCAP busy after %lu us, %u addresses\n",
+				    timeout_us, count);
+}
+
+static void sparx5_vcap_wait_super_update(struct sparx5 *sparx5)
+{
+	sparx5_vcap_wait_super_range(sparx5, 1);
 }
 
 /* Await the ES0 VCAP completion of the current operation */
@@ -206,6 +217,45 @@ static void sparx5_vcap_wait_es2_update(struct sparx5 *sparx5)
 			  false, sparx5, VCAP_ES2_CTRL);
 }
 
+/* Name a VCAP instance the way its debugfs file is named, for log lines */
+static const char *sparx5_vcap_admin_name(struct vcap_admin *admin)
+{
+	return admin->vctrl->vcaps[admin->vtype].name;
+}
+
+/* Is this VCAP backed by the shared pool of super VCAP cores */
+static bool sparx5_vcap_is_super(enum vcap_type vtype)
+{
+	return vtype == VCAP_TYPE_IS0 || vtype == VCAP_TYPE_IS2 ||
+	       vtype == VCAP_TYPE_LPM;
+}
+
+/* Assign ownership of a super VCAP core. */
+static void sparx5_vcap_core_map(struct sparx5 *sparx5, u32 core,
+				 enum sparx5_vcap_map_id map_id)
+{
+	spx5_wr(VCAP_SUPER_IDX_CORE_IDX_SET(core), sparx5, VCAP_SUPER_IDX);
+	spx5_wr(VCAP_SUPER_MAP_CORE_MAP_SET(map_id), sparx5, VCAP_SUPER_MAP);
+}
+
+/* Initializing an address range in the shared super VCAP */
+static void sparx5_vcap_super_range_init(struct sparx5 *sparx5, u32 addr,
+					 u32 count)
+{
+	spx5_wr(VCAP_SUPER_CFG_MV_NUM_POS_SET(0) |
+		VCAP_SUPER_CFG_MV_SIZE_SET(count - 1),
+		sparx5, VCAP_SUPER_CFG);
+	spx5_wr(VCAP_SUPER_CTRL_UPDATE_CMD_SET(VCAP_CMD_INITIALIZE) |
+		VCAP_SUPER_CTRL_UPDATE_ENTRY_DIS_SET(0) |
+		VCAP_SUPER_CTRL_UPDATE_ACTION_DIS_SET(0) |
+		VCAP_SUPER_CTRL_UPDATE_CNT_DIS_SET(0) |
+		VCAP_SUPER_CTRL_UPDATE_ADDR_SET(addr) |
+		VCAP_SUPER_CTRL_CLEAR_CACHE_SET(true) |
+		VCAP_SUPER_CTRL_UPDATE_SHOT_SET(true),
+		sparx5, VCAP_SUPER_CTRL);
+	sparx5_vcap_wait_super_range(sparx5, count);
+}
+
 /* Initializing a VCAP address range */
 static void _sparx5_vcap_range_init(struct sparx5 *sparx5,
 				    struct vcap_admin *admin,
@@ -217,18 +267,7 @@ static void _sparx5_vcap_range_init(struct sparx5 *sparx5,
 	case VCAP_TYPE_LPM:
 	case VCAP_TYPE_IS0:
 	case VCAP_TYPE_IS2:
-		spx5_wr(VCAP_SUPER_CFG_MV_NUM_POS_SET(0) |
-			VCAP_SUPER_CFG_MV_SIZE_SET(size),
-			sparx5, VCAP_SUPER_CFG);
-		spx5_wr(VCAP_SUPER_CTRL_UPDATE_CMD_SET(VCAP_CMD_INITIALIZE) |
-			VCAP_SUPER_CTRL_UPDATE_ENTRY_DIS_SET(0) |
-			VCAP_SUPER_CTRL_UPDATE_ACTION_DIS_SET(0) |
-			VCAP_SUPER_CTRL_UPDATE_CNT_DIS_SET(0) |
-			VCAP_SUPER_CTRL_UPDATE_ADDR_SET(addr) |
-			VCAP_SUPER_CTRL_CLEAR_CACHE_SET(true) |
-			VCAP_SUPER_CTRL_UPDATE_SHOT_SET(true),
-			sparx5, VCAP_SUPER_CTRL);
-		sparx5_vcap_wait_super_update(sparx5);
+		sparx5_vcap_super_range_init(sparx5, addr, count);
 		break;
 	case VCAP_TYPE_ES0:
 		spx5_wr(VCAP_ES0_CFG_MV_NUM_POS_SET(0) |
@@ -264,13 +303,18 @@ static void _sparx5_vcap_range_init(struct sparx5 *sparx5,
 	}
 }
 
-/* Initializing VCAP rule data area */
+/* Initializing VCAP rule data area. The shared super VCAP has already been
+ * initialized as a whole by sparx5_vcap_pool_init().
+ */
 static void sparx5_vcap_block_init(struct sparx5 *sparx5,
 				   struct vcap_admin *admin)
 {
+	if (sparx5_vcap_is_super(admin->vtype))
+		return;
+
 	_sparx5_vcap_range_init(sparx5, admin, admin->first_valid_addr,
 				admin->last_valid_addr -
-					admin->first_valid_addr);
+					admin->first_valid_addr + 1);
 }
 
 /* Get the keyset name from the sparx5 VCAP model */
@@ -1191,14 +1235,12 @@ static void sparx5_vcap_lpm_cache_write(struct sparx5 *sparx5,
 }
 
 /* API callback used for writing to the VCAP cache */
-static void sparx5_vcap_cache_write(struct net_device *ndev,
-				    struct vcap_admin *admin,
+static void sparx5_vcap_cache_write(struct vcap_admin *admin,
 				    enum vcap_selection sel,
 				    u32 start,
 				    u32 count)
 {
-	struct sparx5_port *port = netdev_priv(ndev);
-	struct sparx5 *sparx5 = port->sparx5;
+	struct sparx5 *sparx5 = admin->vctrl->priv;
 
 	switch (admin->vtype) {
 	case VCAP_TYPE_LPM:
@@ -1417,14 +1459,12 @@ static void sparx5_vcap_lpm_cache_read(struct sparx5 *sparx5,
 }
 
 /* API callback used for reading from the VCAP into the VCAP cache */
-static void sparx5_vcap_cache_read(struct net_device *ndev,
-				   struct vcap_admin *admin,
+static void sparx5_vcap_cache_read(struct vcap_admin *admin,
 				   enum vcap_selection sel,
 				   u32 start,
 				   u32 count)
 {
-	struct sparx5_port *port = netdev_priv(ndev);
-	struct sparx5 *sparx5 = port->sparx5;
+	struct sparx5 *sparx5 = admin->vctrl->priv;
 
 	switch (admin->vtype) {
 	case VCAP_TYPE_LPM:
@@ -1449,12 +1489,10 @@ static void sparx5_vcap_cache_read(struct net_device *ndev,
 }
 
 /* API callback used for initializing a VCAP address range */
-static void sparx5_vcap_range_init(struct net_device *ndev,
-				   struct vcap_admin *admin, u32 addr,
+static void sparx5_vcap_range_init(struct vcap_admin *admin, u32 addr,
 				   u32 count)
 {
-	struct sparx5_port *port = netdev_priv(ndev);
-	struct sparx5 *sparx5 = port->sparx5;
+	struct sparx5 *sparx5 = admin->vctrl->priv;
 
 	_sparx5_vcap_range_init(sparx5, admin, addr, count);
 }
@@ -1517,12 +1555,10 @@ static void sparx5_vcap_es2_update(struct sparx5 *sparx5,
 }
 
 /* API callback used for updating the VCAP cache */
-static void sparx5_vcap_update(struct net_device *ndev,
-			       struct vcap_admin *admin, enum vcap_command cmd,
+static void sparx5_vcap_update(struct vcap_admin *admin, enum vcap_command cmd,
 			       enum vcap_selection sel, u32 addr)
 {
-	struct sparx5_port *port = netdev_priv(ndev);
-	struct sparx5 *sparx5 = port->sparx5;
+	struct sparx5 *sparx5 = admin->vctrl->priv;
 
 	switch (admin->vtype) {
 	case VCAP_TYPE_LPM:
@@ -1559,7 +1595,7 @@ static void sparx5_vcap_super_move(struct sparx5 *sparx5,
 		VCAP_SUPER_CTRL_CLEAR_CACHE_SET(false) |
 		VCAP_SUPER_CTRL_UPDATE_SHOT_SET(true),
 		sparx5, VCAP_SUPER_CTRL);
-	sparx5_vcap_wait_super_update(sparx5);
+	sparx5_vcap_wait_super_range(sparx5, mv_size + 1);
 }
 
 static void sparx5_vcap_es0_move(struct sparx5 *sparx5,
@@ -1603,11 +1639,10 @@ static void sparx5_vcap_es2_move(struct sparx5 *sparx5,
 }
 
 /* API callback used for moving a block of rules in the VCAP */
-static void sparx5_vcap_move(struct net_device *ndev, struct vcap_admin *admin,
-			     u32 addr, int offset, int count)
+static void sparx5_vcap_move(struct vcap_admin *admin, u32 addr, int offset,
+			     int count)
 {
-	struct sparx5_port *port = netdev_priv(ndev);
-	struct sparx5 *sparx5 = port->sparx5;
+	struct sparx5 *sparx5 = admin->vctrl->priv;
 	enum vcap_command cmd;
 	u16 mv_num_pos;
 	u16 mv_size;
@@ -1642,6 +1677,239 @@ static void sparx5_vcap_move(struct net_device *ndev, struct vcap_admin *admin,
 	}
 }
 
+/* Find the core owner encoding of a VCAP instance */
+static int sparx5_vcap_admin_map_id(struct sparx5 *sparx5,
+				    struct vcap_admin *admin)
+{
+	const struct sparx5_consts *consts = sparx5->data->consts;
+	int idx;
+
+	for (idx = 0; idx < ARRAY_SIZE(sparx5_vcap_inst_cfg); ++idx)
+		if (consts->vcaps_cfg[idx].vtype == admin->vtype &&
+		    consts->vcaps_cfg[idx].vinst == admin->vinst)
+			return consts->vcaps_cfg[idx].map_id;
+
+	return SPARX5_VCAP_MAP_NONE;
+}
+
+/* Number of cores owned by a VCAP instance */
+static int sparx5_vcap_admin_cores(struct sparx5_vcap_pool *pool,
+				   struct vcap_admin *admin)
+{
+	if (admin->last_valid_addr < admin->first_valid_addr)
+		return 0;
+
+	return (admin->last_valid_addr + 1 - admin->first_valid_addr) /
+	       pool->core_size;
+}
+
+/* Lowest core owned by a VCAP instance, which must own at least one */
+static u32 sparx5_vcap_admin_low_core(struct sparx5_vcap_pool *pool,
+				      struct vcap_admin *admin)
+{
+	return admin->first_valid_addr / pool->core_size;
+}
+
+/* Highest free core, which is the one right below the lowest owned core */
+static int sparx5_vcap_pool_top_free(struct sparx5_vcap_pool *pool)
+{
+	int core;
+
+	for (core = pool->core_cnt - 1; core >= 0; --core)
+		if (!pool->core_owner[core])
+			return core;
+
+	return -ENOSPC;
+}
+
+int sparx5_vcap_pool_free_cnt(struct sparx5_vcap_pool *pool)
+{
+	int cnt = 0;
+	u32 core;
+
+	for (core = 0; core < pool->core_cnt; ++core)
+		if (!pool->core_owner[core])
+			cnt++;
+
+	return cnt;
+}
+
+/* Move a VCAP instance one core down, into the free core below it.
+ *
+ * The destination core is mapped to the VCAP before the rules are moved, so
+ * the VCAP owns a consecutive range of cores throughout and the move stays
+ * inside it. The vacated core is initialized before it is released, so that
+ * the next owner finds it holding disabled entries.
+ */
+static void sparx5_vcap_pool_slide_down(struct sparx5 *sparx5,
+					struct vcap_admin *admin)
+{
+	struct sparx5_vcap_pool *pool = &sparx5->vcap_pool;
+	int map_id, cores;
+	u32 low, released;
+
+	map_id = sparx5_vcap_admin_map_id(sparx5, admin);
+	cores = sparx5_vcap_admin_cores(pool, admin);
+	low = sparx5_vcap_admin_low_core(pool, admin);
+	released = low + cores - 1;
+
+	sparx5_vcap_core_map(sparx5, low - 1, map_id);
+	vcap_admin_relocate(admin, -(int)pool->core_size);
+	sparx5_vcap_super_range_init(sparx5, released * pool->core_size,
+				     pool->core_size);
+	sparx5_vcap_core_map(sparx5, released, SPARX5_VCAP_MAP_NONE);
+
+	pool->core_owner[low - 1] = admin;
+	pool->core_owner[released] = NULL;
+
+	dev_dbg(sparx5->dev, "vcap %s_%d: cores %u-%u slid down to %u-%u\n",
+		sparx5_vcap_admin_name(admin), admin->vinst, low, released,
+		low - 1, released - 1);
+}
+
+/* Move a VCAP instance one core up, into the free core above it. The mirror
+ * image of sparx5_vcap_pool_slide_down().
+ */
+static void sparx5_vcap_pool_slide_up(struct sparx5 *sparx5,
+				      struct vcap_admin *admin)
+{
+	struct sparx5_vcap_pool *pool = &sparx5->vcap_pool;
+	int map_id, cores;
+	u32 low, high;
+
+	map_id = sparx5_vcap_admin_map_id(sparx5, admin);
+	cores = sparx5_vcap_admin_cores(pool, admin);
+	low = sparx5_vcap_admin_low_core(pool, admin);
+	high = low + cores - 1;
+
+	sparx5_vcap_core_map(sparx5, high + 1, map_id);
+	vcap_admin_relocate(admin, (int)pool->core_size);
+	sparx5_vcap_super_range_init(sparx5, low * pool->core_size,
+				     pool->core_size);
+	sparx5_vcap_core_map(sparx5, low, SPARX5_VCAP_MAP_NONE);
+
+	pool->core_owner[high + 1] = admin;
+	pool->core_owner[low] = NULL;
+
+	dev_dbg(sparx5->dev, "vcap %s_%d: cores %u-%u slid up to %u-%u\n",
+		sparx5_vcap_admin_name(admin), admin->vinst, low, high,
+		low + 1, high + 1);
+}
+
+/* Return the cores of a VCAP instance that no longer hold any rule.
+ *
+ * Only the lowest core of a VCAP can be given back, because the rules sit at
+ * the top of its address range. Every VCAP group below then slides one core up
+ * to close the hole, highest group first, so the free cores end up at the
+ * bottom of the pool again.
+ */
+static void sparx5_vcap_shrink(struct vcap_admin *admin)
+{
+	struct sparx5 *sparx5 = admin->vctrl->priv;
+	struct sparx5_vcap_pool *pool;
+	int free;
+
+	if (sparx5_vcap_admin_map_id(sparx5, admin) == SPARX5_VCAP_MAP_NONE)
+		return;
+
+	pool = &sparx5->vcap_pool;
+
+	while (sparx5_vcap_admin_cores(pool, admin)) {
+		free = sparx5_vcap_admin_low_core(pool, admin);
+		if (vcap_admin_shrink(admin, pool->core_size))
+			break;
+
+		sparx5_vcap_super_range_init(sparx5, free * pool->core_size,
+					     pool->core_size);
+		sparx5_vcap_core_map(sparx5, free, SPARX5_VCAP_MAP_NONE);
+		pool->core_owner[free] = NULL;
+
+		dev_dbg(sparx5->dev,
+			"vcap %s_%d: gave back core %d, %d left in the pool\n",
+			sparx5_vcap_admin_name(admin), admin->vinst, free,
+			sparx5_vcap_pool_free_cnt(pool));
+
+		while (free > 0 && pool->core_owner[free - 1]) {
+			struct vcap_admin *below = pool->core_owner[free - 1];
+
+			free -= sparx5_vcap_admin_cores(pool, below);
+			sparx5_vcap_pool_slide_up(sparx5, below);
+		}
+	}
+}
+
+/* Report how many addresses a VCAP instance could still be given */
+static int sparx5_vcap_growable(struct vcap_admin *admin)
+{
+	struct sparx5 *sparx5 = admin->vctrl->priv;
+	struct sparx5_vcap_pool *pool;
+
+	if (sparx5_vcap_admin_map_id(sparx5, admin) == SPARX5_VCAP_MAP_NONE)
+		return 0;
+
+	pool = &sparx5->vcap_pool;
+
+	return sparx5_vcap_pool_free_cnt(pool) * pool->core_size;
+}
+
+/* Give a VCAP instance one more core from the shared pool.
+ *
+ * A VCAP can only take the core right below the ones it already owns, so every
+ * VCAP group below it slides one core down first, lowest group first. That is
+ * always possible because the free cores sit below all of the groups.
+ *
+ * The vcap lock covers every instance of a control, so it serializes the pool
+ * as well as the rules of the VCAPs being relocated.
+ */
+static int sparx5_vcap_grow(struct vcap_admin *admin)
+{
+	struct sparx5 *sparx5 = admin->vctrl->priv;
+	struct sparx5_vcap_pool *pool;
+	int free, target, map_id;
+
+	pool = &sparx5->vcap_pool;
+	map_id = sparx5_vcap_admin_map_id(sparx5, admin);
+	if (map_id == SPARX5_VCAP_MAP_NONE)
+		return -EINVAL;
+
+	free = sparx5_vcap_pool_top_free(pool);
+	if (free < 0) {
+		dev_dbg(sparx5->dev, "vcap %s_%d: pool empty, cannot grow\n",
+			sparx5_vcap_admin_name(admin), admin->vinst);
+		return free;
+	}
+
+	if (sparx5_vcap_admin_cores(pool, admin))
+		target = sparx5_vcap_admin_low_core(pool, admin) - 1;
+	else
+		target = free;
+
+	while (free < target) {
+		struct vcap_admin *below = pool->core_owner[free + 1];
+
+		free += sparx5_vcap_admin_cores(pool, below);
+		sparx5_vcap_pool_slide_down(sparx5, below);
+	}
+
+	if (WARN_ON(free != target))
+		return -EINVAL;
+
+	sparx5_vcap_core_map(sparx5, target, map_id);
+	if (vcap_admin_grow(admin, target * pool->core_size,
+			    pool->core_size)) {
+		sparx5_vcap_core_map(sparx5, target, SPARX5_VCAP_MAP_NONE);
+		return -EINVAL;
+	}
+
+	pool->core_owner[target] = admin;
+
+	dev_dbg(sparx5->dev, "vcap %s_%d: took core %d, %d left in the pool\n",
+		sparx5_vcap_admin_name(admin), admin->vinst, target,
+		sparx5_vcap_pool_free_cnt(pool));
+
+	return 0;
+}
+
 static const struct vcap_operations sparx5_vcap_ops = {
 	.validate_keyset = sparx5_vcap_validate_keyset,
 	.add_default_fields = sparx5_vcap_add_default_fields,
@@ -1651,6 +1919,9 @@ static const struct vcap_operations sparx5_vcap_ops = {
 	.init = sparx5_vcap_range_init,
 	.update = sparx5_vcap_update,
 	.move = sparx5_vcap_move,
+	.growable = sparx5_vcap_growable,
+	.grow = sparx5_vcap_grow,
+	.shrink = sparx5_vcap_shrink,
 	.port_info = sparx5_port_info,
 };
 
@@ -2153,6 +2424,53 @@ sparx5_vcap_admin_alloc(struct sparx5 *sparx5, struct vcap_control *ctrl,
 	return admin;
 }
 
+/* Read the geometry of the shared super VCAP core pool and initialize every
+ * core in it.
+ */
+static int sparx5_vcap_pool_init(struct sparx5 *sparx5)
+{
+	struct sparx5_vcap_pool *pool = &sparx5->vcap_pool;
+	u32 core;
+
+	pool->core_cnt = spx5_rd(sparx5, VCAP_SUPER_CORE_CNT);
+	pool->core_size = spx5_rd(sparx5, VCAP_SUPER_ENTRY_CNT) *
+			  spx5_rd(sparx5, VCAP_SUPER_ENTRY_SWCNT);
+
+	if (!pool->core_cnt || !pool->core_size) {
+		dev_err(sparx5->dev, "bad super VCAP geometry: %u x %u\n",
+			pool->core_cnt, pool->core_size);
+		return -ENODEV;
+	}
+
+	pool->core_owner = kcalloc(pool->core_cnt, sizeof(*pool->core_owner),
+				   GFP_KERNEL);
+	if (!pool->core_owner)
+		return -ENOMEM;
+
+	dev_dbg(sparx5->dev, "vcap pool: %u cores of %u addresses\n",
+		pool->core_cnt, pool->core_size);
+
+	for (core = 0; core < pool->core_cnt; ++core)
+		sparx5_vcap_core_map(sparx5, core, SPARX5_VCAP_MAP_NONE);
+
+	for (core = 0; core < pool->core_cnt; ++core) {
+		sparx5_vcap_core_map(sparx5, core, SPARX5_VCAP_MAP_CLM0);
+		sparx5_vcap_super_range_init(sparx5, core * pool->core_size,
+					     pool->core_size);
+		sparx5_vcap_core_map(sparx5, core, SPARX5_VCAP_MAP_NONE);
+	}
+
+	return 0;
+}
+
+static void sparx5_vcap_pool_uninit(struct sparx5 *sparx5)
+{
+	struct sparx5_vcap_pool *pool = &sparx5->vcap_pool;
+
+	kfree(pool->core_owner);
+	pool->core_owner = NULL;
+}
+
 /* Do block allocations and provide addresses for VCAP instances */
 static void sparx5_vcap_block_alloc(struct sparx5 *sparx5,
 				    struct vcap_admin *admin,
@@ -2164,21 +2482,13 @@ static void sparx5_vcap_block_alloc(struct sparx5 *sparx5,
 	case VCAP_TYPE_LPM:
 	case VCAP_TYPE_IS0:
 	case VCAP_TYPE_IS2:
-		/* Super VCAP block mapping and address configuration. Block 0
-		 * is assigned addresses 0 through 3071, block 1 is assigned
-		 * addresses 3072 though 6143, and so on.
+		/* Cores are taken from the shared pool when the first rule
+		 * needs one. Until then the VCAP has no addresses and every
+		 * lookup in it misses.
 		 */
-		for (idx = cfg->blockno; idx < cfg->blockno + cfg->blocks;
-		     ++idx) {
-			spx5_wr(VCAP_SUPER_IDX_CORE_IDX_SET(idx), sparx5,
-				VCAP_SUPER_IDX);
-			spx5_wr(VCAP_SUPER_MAP_CORE_MAP_SET(cfg->map_id),
-				sparx5, VCAP_SUPER_MAP);
-		}
-		admin->first_valid_addr = cfg->blockno * SUPER_VCAP_BLK_SIZE;
-		admin->last_used_addr = admin->first_valid_addr +
-			cfg->blocks * SUPER_VCAP_BLK_SIZE;
-		admin->last_valid_addr = admin->last_used_addr - 1;
+		admin->first_valid_addr = 0;
+		admin->last_valid_addr = -1;
+		admin->last_used_addr = 0;
 		break;
 	case VCAP_TYPE_ES0:
 		admin->first_valid_addr = 0;
@@ -2234,11 +2544,19 @@ int sparx5_vcap_init(struct sparx5 *sparx5)
 		return -ENOMEM;
 
 	sparx5->vcap_ctrl = ctrl;
+	err = sparx5_vcap_pool_init(sparx5);
+	if (err) {
+		kfree(ctrl);
+		sparx5->vcap_ctrl = NULL;
+		return err;
+	}
+
 	/* select the sparx5 VCAP model */
 	ctrl->vcaps = consts->vcaps;
 	ctrl->stats = consts->vcap_stats;
 	/* Setup callbacks to allow the API to use the VCAP HW */
 	ctrl->ops = &sparx5_vcap_ops;
+	ctrl->priv = sparx5;
 
 	INIT_LIST_HEAD(&ctrl->list);
 	mutex_init(&ctrl->lock);
@@ -2249,6 +2567,7 @@ int sparx5_vcap_init(struct sparx5 *sparx5)
 			err = PTR_ERR(admin);
 			pr_err("%s:%d: vcap allocation failed: %d\n",
 			       __func__, __LINE__, err);
+			sparx5_vcap_destroy(sparx5);
 			return err;
 		}
 		sparx5_vcap_block_alloc(sparx5, admin, cfg);
@@ -2258,6 +2577,8 @@ int sparx5_vcap_init(struct sparx5 *sparx5)
 		list_add_tail(&admin->list, &ctrl->list);
 	}
 	dir = vcap_debugfs(sparx5->dev, sparx5->debugfs_root, ctrl);
+	if (dir)
+		sparx5_vcap_cores_debugfs(sparx5, dir);
 	for (idx = 0; idx < consts->n_ports; ++idx)
 		if (sparx5->ports[idx])
 			vcap_port_debugfs(sparx5->dev, dir, ctrl,
@@ -2290,6 +2611,8 @@ void sparx5_vcap_destroy(struct sparx5 *sparx5)
 		list_del(&admin->list);
 		sparx5_vcap_admin_free(admin);
 	}
+	sparx5_vcap_pool_uninit(sparx5);
 	mutex_destroy(&ctrl->lock);
 	kfree(ctrl);
+	sparx5->vcap_ctrl = NULL;
 }

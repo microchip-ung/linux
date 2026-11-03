@@ -649,6 +649,7 @@ struct sparx5 {
 	int ptp_irq;
 	/* VCAP */
 	struct vcap_control *vcap_ctrl;
+	struct sparx5_vcap_pool vcap_pool;
 	/* PGID allocation map */
 	u8 pgid_map[PGID_TABLE_SIZE];
 	struct list_head mall_entries;

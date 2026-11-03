@@ -1968,7 +1968,7 @@ static int vsc8514_config_pre_init(struct phy_device *phydev)
 	 */
 	static const struct reg_val pre_init1[] = {
 		{0x0f90, 0x00688980},
-		{0x0786, 0x00000003},
+		{0x0796, 0x00000003},
 		{0x07fa, 0x0050100f},
 		{0x0f82, 0x0012b002},
 		{0x1686, 0x00000004},
