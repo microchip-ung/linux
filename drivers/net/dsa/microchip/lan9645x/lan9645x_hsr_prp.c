@@ -1670,6 +1670,7 @@ s1_normal_del:
 	vcap_del_rule(lan9645x->vcap_ctrl, lrea_dev, h->isdx_vrule_id);
 free_isdx:
 	lan9645x_stream_isdx_free(lan9645x, isdx);
+	h->enabled = false;
 mutex_unlock:
 	mutex_unlock(&h->lock);
 	return err;
