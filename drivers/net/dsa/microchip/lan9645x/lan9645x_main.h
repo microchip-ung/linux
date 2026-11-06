@@ -30,6 +30,7 @@
  */
 #define NUM_PHYS_PORTS		9
 #define CPU_PORT		9
+#define LAN9645X_NUM_CUPHY	5
 
 /* The queue system covers the front ports and the first CPU port. */
 #define NUM_QSYS_PORTS		10

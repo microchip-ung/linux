@@ -943,6 +943,25 @@ err_debugfs:
 	return err;
 }
 
+static int lan9645x_port_setup(struct dsa_switch *ds, int port)
+{
+	struct dsa_port *dp = dsa_to_port(ds, port);
+	struct lan9645x *lan9645x = ds->priv;
+	bool coma;
+
+	if (port >= LAN9645X_NUM_CUPHY)
+		return 0;
+
+	coma = !dsa_port_is_user(dp) ||
+	       lan9645x->ports[port]->phy_mode != PHY_INTERFACE_MODE_GMII;
+
+	lan_rmw(CHIP_TOP_CUPHY_PORT_CFG_COMA_MODE_SET(coma),
+		CHIP_TOP_CUPHY_PORT_CFG_COMA_MODE, lan9645x,
+		CHIP_TOP_CUPHY_PORT_CFG(port));
+
+	return 0;
+}
+
 static int lan9645x_port_set_mac_address(struct dsa_switch *ds, int port,
 					 const unsigned char *addr)
 {
@@ -2580,6 +2599,7 @@ static const struct dsa_switch_ops lan9645x_switch_ops = {
 
 	.setup				= lan9645x_setup,
 	.teardown			= lan9645x_teardown,
+	.port_setup			= lan9645x_port_setup,
 
 	/* Phylink integration */
 	.phylink_get_caps		= lan9645x_port_phylink_get_caps,

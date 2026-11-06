@@ -130,7 +130,8 @@ void lan9645x_phylink_mac_config(struct lan9645x *lan9645x, int port,
 static int lan9645x_port_is_cuphy(struct lan9645x *lan9645x, int port,
 				  phy_interface_t interface)
 {
-	return 0 <= port && port <= 4 && interface == PHY_INTERFACE_MODE_GMII;
+	return port >= 0 && port < LAN9645X_NUM_CUPHY &&
+	       interface == PHY_INTERFACE_MODE_GMII;
 }
 
 void lan9645x_phylink_mac_link_up(struct lan9645x *lan9645x, int port,
