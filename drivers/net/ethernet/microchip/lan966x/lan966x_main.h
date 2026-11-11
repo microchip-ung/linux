@@ -96,9 +96,11 @@
 #define IFH_PDU_TYPE_IPV4		7
 #define IFH_PDU_TYPE_IPV6		8
 
-#define FDMA_RX_DCB_MAX_DBS		1
+#define FDMA_RX_DCB_MAX_DBS		3
 #define FDMA_TX_DCB_MAX_DBS		3
-#define LAN966X_FDMA_TX_TIMER_US	1000
+#define FDMA_TX_TIMER_US		1000
+#define FDMA_TX_HEAD_SZ			256
+#define FDMA_RX_COPYBREAK		256
 
 #define FDMA_XTR_CHANNEL		6
 #define FDMA_INJ_CHANNEL		0
@@ -239,9 +241,24 @@ struct lan966x_rx {
 	u8 page_order;
 
 	/* Represents the max size frame that it can receive to the CPU. This
-	 * includes the IFH + VLAN tags + frame + skb_shared_info
+	 * includes the XDP headroom + IFH + VLAN tags + frame + skb_shared_info
 	 */
 	u32 max_mtu;
+
+	/* Length of the RX data blocks set with ethtool -G rx-buf-len, 0 for
+	 * the default layout of one block per frame.
+	 */
+	u32 buf_len;
+
+	/* A frame received into several data blocks is built up in skb, with
+	 * the source port and timestamp from the IFH of its first block.
+	 * skb_drop is set when a frame is dropped before its last block, so
+	 * that its remaining blocks are dropped too.
+	 */
+	struct sk_buff *skb;
+	u64 skb_src_port;
+	u64 skb_timestamp;
+	bool skb_drop;
 
 	struct page_pool *page_pool;
 
@@ -267,6 +284,7 @@ struct lan966x_tx_dcb_buf {
 	u32 ptp : 1;
 	u32 use_skb : 1;
 	u32 xdp_ndo : 1;
+	u32 head_mapped : 1;
 };
 
 struct lan966x_tx {
@@ -283,6 +301,12 @@ struct lan966x_tx {
 	int next_to_clean;
 
 	dma_addr_t fcs_pad_dma;
+
+	/* Coherent buffer of FDMA_TX_HEAD_SZ bytes per TX DCB, linear parts
+	 * of up to that length are copied into it instead of being mapped.
+	 */
+	void *head;
+	dma_addr_t head_dma;
 
 	struct hrtimer timer;
 	bool last_intr;
@@ -620,7 +644,14 @@ bool lan966x_netdevice_check(const struct net_device *dev);
 void lan966x_register_notifier_blocks(void);
 void lan966x_unregister_notifier_blocks(void);
 
-bool lan966x_hw_offload(struct lan966x *lan966x, u32 port, struct sk_buff *skb);
+bool __lan966x_hw_offload(struct lan966x *lan966x, u32 port,
+			  struct sk_buff **pskb);
+
+static inline bool lan966x_hw_offload(struct lan966x *lan966x, u32 port,
+				      struct sk_buff *skb)
+{
+	return __lan966x_hw_offload(lan966x, port, &skb);
+}
 
 void lan966x_ifh_get_src_port(void *ifh, u64 *src_port);
 void lan966x_ifh_get_timestamp(void *ifh, u64 *timestamp);
@@ -757,7 +788,8 @@ int lan966x_ptp_del_traps(struct lan966x_port *port);
 
 int lan966x_fdma_xmit(struct sk_buff *skb, __be32 *ifh, struct net_device *dev,
 		      bool more);
-int lan966x_fdma_xmit_xdpf(struct lan966x_port *port, void *ptr, u32 len);
+int lan966x_fdma_xmit_xdpf(struct lan966x_port *port, void *ptr, u32 offset,
+			   u32 len);
 int lan966x_fdma_change_mtu(struct lan966x *lan966x);
 void lan966x_fdma_netdev_init(struct lan966x *lan966x, struct net_device *dev);
 void lan966x_fdma_netdev_deinit(struct lan966x *lan966x, struct net_device *dev);
@@ -765,6 +797,7 @@ int lan966x_fdma_init(struct lan966x *lan966x);
 void lan966x_fdma_deinit(struct lan966x *lan966x);
 irqreturn_t lan966x_fdma_irq_handler(int irq, void *args);
 int lan966x_fdma_reload_page_pool(struct lan966x *lan966x);
+int lan966x_fdma_set_rx_buf_len(struct lan966x *lan966x, u32 buf_len);
 void lan966x_fdma_wakeup_netdev(struct lan966x *lan966x);
 void lan966x_fdma_rx_reload(struct lan966x_rx *rx);
 int lan966x_fdma_get_max_frame(struct lan966x *lan966x);
@@ -782,9 +815,13 @@ int lan966x_fdma_tx_napi_poll(struct napi_struct *napi, int weight);
 void lan966x_fdma_tx_kick(struct lan966x *lan966x);
 void lan966x_fdma_tx_start(struct lan966x_tx *tx);
 
-#if IS_ENABLED(CONFIG_FDMA_PCI)
 extern const struct lan966x_match_data lan966x_pci_desc;
-#endif
+
+static inline bool lan966x_is_pci(struct lan966x *lan966x)
+{
+	return IS_ENABLED(CONFIG_FDMA_PCI) &&
+	       lan966x->data == &lan966x_pci_desc;
+}
 
 int lan966x_lag_port_join(struct lan966x_port *port,
 			  struct net_device *brport_dev,
@@ -875,7 +912,8 @@ void lan966x_xdp_port_deinit(struct lan966x_port *port);
 int lan966x_xdp(struct net_device *dev, struct netdev_bpf *xdp);
 int lan966x_xdp_run(struct lan966x_port *port,
 		    struct page *page,
-		    u32 data_len);
+		    u32 *offset,
+		    u32 *len);
 int lan966x_xdp_xmit(struct net_device *dev,
 		     int n,
 		     struct xdp_frame **frames,

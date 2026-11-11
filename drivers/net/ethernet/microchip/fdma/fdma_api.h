@@ -107,6 +107,11 @@ struct fdma {
 	/* Size of DB's */
 	u32 db_size;
 
+	/* Bytes the FDMA may write into each DB, the DATAL of the DCB.
+	 * Set for RX channels.
+	 */
+	u32 datal;
+
 	/* Channel id this FDMA object operates on */
 	u32 channel_id;
 

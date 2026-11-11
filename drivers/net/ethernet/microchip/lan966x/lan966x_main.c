@@ -577,8 +577,10 @@ bool lan966x_netdevice_check(const struct net_device *dev)
 	return dev->netdev_ops == &lan966x_port_netdev_ops;
 }
 
-bool lan966x_hw_offload(struct lan966x *lan966x, u32 port, struct sk_buff *skb)
+bool __lan966x_hw_offload(struct lan966x *lan966x, u32 port,
+			  struct sk_buff **pskb)
 {
+	struct sk_buff *skb = *pskb;
 	u32 val;
 
 	if (is_link_local_ether_addr(eth_hdr(skb)->h_dest))
@@ -595,6 +597,7 @@ bool lan966x_hw_offload(struct lan966x *lan966x, u32 port, struct sk_buff *skb)
 
 	if (eth_type_vlan(skb->protocol)) {
 		skb = skb_vlan_untag(skb);
+		*pskb = skb;
 		if (unlikely(!skb))
 			return false;
 	}
@@ -768,8 +771,14 @@ static irqreturn_t lan966x_xtr_irq_handler(int irq, void *args)
 			skb->offload_fwd_mark = 1;
 
 			skb_reset_network_header(skb);
-			if (!lan966x_hw_offload(lan966x, src_port, skb))
+			if (!__lan966x_hw_offload(lan966x, src_port, &skb)) {
+				if (unlikely(!skb)) {
+					dev->stats.rx_dropped++;
+					goto recover;
+				}
+
 				skb->offload_fwd_mark = 0;
+			}
 		}
 
 		if (!skb_defer_rx_timestamp(skb))

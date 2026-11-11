@@ -639,7 +639,57 @@ static int lan966x_set_eee(struct net_device *dev, struct ethtool_keee *eee)
 	return 0;
 }
 
+static void lan966x_get_ringparam(struct net_device *dev,
+				  struct ethtool_ringparam *ring,
+				  struct kernel_ethtool_ringparam *kring,
+				  struct netlink_ext_ack *extack)
+{
+	struct lan966x_port *port = netdev_priv(dev);
+	struct lan966x *lan966x = port->lan966x;
+
+	if (!lan966x->fdma)
+		return;
+
+	ring->rx_max_pending = lan966x->rx.fdma->n_dcbs;
+	ring->rx_pending = lan966x->rx.fdma->n_dcbs;
+	ring->tx_max_pending = lan966x->tx.fdma->n_dcbs;
+	ring->tx_pending = lan966x->tx.fdma->n_dcbs;
+	kring->rx_buf_len = lan966x->rx.buf_len;
+}
+
+static int lan966x_set_ringparam(struct net_device *dev,
+				 struct ethtool_ringparam *ring,
+				 struct kernel_ethtool_ringparam *kring,
+				 struct netlink_ext_ack *extack)
+{
+	struct lan966x_port *port = netdev_priv(dev);
+	struct lan966x *lan966x = port->lan966x;
+	u32 buf_len = kring->rx_buf_len;
+
+	if (!lan966x->fdma || lan966x_is_pci(lan966x))
+		return -EOPNOTSUPP;
+
+	if (ring->rx_pending != lan966x->rx.fdma->n_dcbs ||
+	    ring->tx_pending != lan966x->tx.fdma->n_dcbs) {
+		NL_SET_ERR_MSG_MOD(extack, "Ring sizes cannot be changed");
+		return -EINVAL;
+	}
+
+	if (buf_len && (!is_power_of_2(buf_len) || buf_len < PAGE_SIZE ||
+			buf_len > PAGE_SIZE << 2)) {
+		NL_SET_ERR_MSG_MOD(extack,
+				   "rx-buf-len must be a power of 2 from PAGE_SIZE to 4 * PAGE_SIZE");
+		return -EINVAL;
+	}
+
+	if (buf_len == PAGE_SIZE << 2)
+		buf_len = 0;
+
+	return lan966x_fdma_set_rx_buf_len(lan966x, buf_len);
+}
+
 const struct ethtool_ops lan966x_ethtool_ops = {
+	.supported_ring_params	= ETHTOOL_RING_USE_RX_BUF_LEN,
 	.get_link_ksettings     = lan966x_get_link_ksettings,
 	.set_link_ksettings     = lan966x_set_link_ksettings,
 	.get_pauseparam		= lan966x_get_pauseparam,
@@ -653,6 +703,8 @@ const struct ethtool_ops lan966x_ethtool_ops = {
 	.get_ts_info		= lan966x_get_ts_info,
 	.get_eee		= lan966x_get_eee,
 	.set_eee		= lan966x_set_eee,
+	.get_ringparam		= lan966x_get_ringparam,
+	.set_ringparam		= lan966x_set_ringparam,
 };
 
 static void lan966x_check_stats_work(struct work_struct *work)
