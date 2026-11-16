@@ -133,6 +133,14 @@ static void lan9645x_offload_fwd_mark(struct sk_buff *skb, u32 rtagd,
 		dsa_default_offload_fwd_mark(skb);
 }
 
+static u32 lan9645x_xmit_ts_id(void *ifh, struct sk_buff *skb)
+{
+	u32 shift = LAN9645X_IFH_GET(ifh, IFH_BYPASS) ?
+		    LAN9645X_TS_ID_SHIFT : LAN9645X_TS_ID_ANA_SHIFT;
+
+	return LAN9645X_SKB_CB(skb)->ts_id << shift;
+}
+
 static void lan9645x_xmit_ptp(struct sk_buff *skb, void *ifh)
 {
 	u8 rew_op = LAN9645X_SKB_CB(skb)->rew_op;
@@ -142,7 +150,7 @@ static void lan9645x_xmit_ptp(struct sk_buff *skb, void *ifh)
 		LAN9645X_IFH_SET(ifh, IFH_PDU_TYPE, LAN9645X_SKB_CB(skb)->pdu_type);
 		if (rew_op == IFH_REW_OP_TWO_STEP_PTP)
 			LAN9645X_IFH_SET(ifh, IFH_INJ_TIMESTAMP,
-					 LAN9645X_SKB_CB(skb)->ts_id << 2);
+					 lan9645x_xmit_ts_id(ifh, skb));
 	}
 }
 

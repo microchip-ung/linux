@@ -446,49 +446,6 @@ int lan9645x_ptp_hsr_setup(struct lan9645x *lan9645x, int port,
 	}
 }
 
-/* Called in atomic context. Used in lan9645x_ptp.c */
-struct sk_buff *lan9645x_ptp_hsr_tx_irq_skb_match(struct lan9645x_port *port)
-{
-	struct lan9645x *lan9645x = port->lan9645x;
-	struct sk_buff *skb_match;
-	struct sk_buff_head tmp;
-	u32 tx_queue_sz;
-	int purged;
-
-	__skb_queue_head_init(&tmp);
-
-	spin_lock_bh(&port->tx_skbs.lock);
-	tx_queue_sz = skb_queue_len(&port->tx_skbs);
-	skb_match = skb_peek_tail(&port->tx_skbs);
-	if (skb_match)
-		lan9645x_ptp_tx_skb_unlink(port, skb_match);
-
-	/* Purge any remaining stale entries. */
-	purged = lan9645x_ptp_tx_skbs_splice(port, &tmp);
-	spin_unlock_bh(&port->tx_skbs.lock);
-
-	__skb_queue_purge_reason(&tmp, SKB_DROP_REASON_QUEUE_PURGE);
-
-	/* Next ts */
-	lan_rmw(PTP_TWOSTEP_CTRL_NXT_SET(1), PTP_TWOSTEP_CTRL_NXT, lan9645x,
-		PTP_TWOSTEP_CTRL);
-
-	if (!skb_match) {
-		dev_err_ratelimited(lan9645x->dev,
-				    "Timestamp IRQ but no SKBs waiting for timestamp. Dropping timestamp on port %d.\n",
-				    port->chip_port);
-		return NULL;
-	}
-
-	if (purged) {
-		dev_err_ratelimited(lan9645x->dev,
-				    "Purged %d stale SKBs on port %d (had %u inflight)\n",
-				    purged, port->chip_port, tx_queue_sz);
-	}
-
-	return skb_match;
-}
-
 static int lan9645x_ptp_hsr_egress_port(struct lan9645x *lan9645x, u8 red_ports)
 {
 	switch (red_ports) {

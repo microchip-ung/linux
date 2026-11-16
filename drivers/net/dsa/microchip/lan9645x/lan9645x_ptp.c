@@ -732,12 +732,10 @@ irqreturn_t lan9645x_ptp_irq_handler(int irq, void *args)
 			break;
 
 		/* Read RX timestamping to get the ID */
-		id = lan_rd(lan9645x, PTP_TWOSTEP_STAMP_NSEC);
+		id = lan_rd(lan9645x, PTP_TWOSTEP_STAMP_NSEC) &
+		     LAN9645X_TS_ID_MASK;
 
-		if (lan9645x_port_is_hsr(port))
-			skb_match = lan9645x_ptp_hsr_tx_irq_skb_match(port);
-		else
-			skb_match = lan9645x_ptp_tx_irq_skb_match(port, id);
+		skb_match = lan9645x_ptp_tx_irq_skb_match(port, id);
 		if (IS_ERR_OR_NULL(skb_match))
 			continue;
 
