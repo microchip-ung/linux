@@ -3073,6 +3073,7 @@ static int ksz886x_cable_test_get_status(struct phy_device *phydev,
 #define LAN8814_ANALOG_CONTROL_1_PLL_TRIM		0x2
 
 #define LAN8814_ANALOG_CONTROL_4			0x04
+#define LAN8814_ANALOG_CONTROL_4_VAL			0x81e0
 #define LAN8814_ANALOG_CONTROL_4_LP_VAL			0x00fd
 
 #define LAN8814_ANALOG_CONTROL_10			0x0d
@@ -3207,13 +3208,13 @@ static int lan8814_rev_workaround(struct phy_device *phydev)
 	val |= LAN8814_ANALOG_CONTROL_10_PLL_DIV;
 	lanphy_write_page_reg(phydev, 29, LAN8814_ANALOG_CONTROL_10, val);
 
-	/* The low power variant of the PHY requires a different analog
-	 * configuration
+	/* Clause 14 UNH fix. The low power variant of the PHY requires a
+	 * different analog configuration
 	 */
-	if (priv->lp)
-		lanphy_write_page_reg(phydev, LAN8814_PAGE_POWER_REGS,
-				      LAN8814_ANALOG_CONTROL_4,
-				      LAN8814_ANALOG_CONTROL_4_LP_VAL);
+	lanphy_write_page_reg(phydev, LAN8814_PAGE_POWER_REGS,
+			      LAN8814_ANALOG_CONTROL_4,
+			      priv->lp ? LAN8814_ANALOG_CONTROL_4_LP_VAL :
+					 LAN8814_ANALOG_CONTROL_4_VAL);
 
 	return 0;
 }
