@@ -423,36 +423,37 @@ static void lan9645x_ptp_classify(struct lan9645x_port *port, struct sk_buff *sk
 	*rew_op = IFH_REW_OP_TWO_STEP_PTP;
 }
 
-static unsigned int lan9645x_ptp_txtstamp_old_release(struct lan9645x_port *p)
+static void lan9645x_ptp_txtstamp_old_release(struct lan9645x_port *p,
+					      unsigned long *in_flight,
+					      struct sk_buff_head *stale)
 {
 	struct sk_buff *skb, *skb_tmp;
-	unsigned int purged = 0;
-	unsigned long flags;
 
-	spin_lock_irqsave(&p->tx_skbs.lock, flags);
+	lockdep_assert_held(&p->tx_skbs.lock);
+
 	skb_queue_walk_safe(&p->tx_skbs, skb, skb_tmp) {
-		if time_after(LAN9645X_SKB_CB(skb)->jiffies + LAN9645X_PTP_TIMEOUT,
-			      jiffies)
-			break;
+		if (time_after(LAN9645X_SKB_CB(skb)->jiffies + LAN9645X_PTP_TIMEOUT,
+			       jiffies)) {
+			__set_bit(LAN9645X_SKB_CB(skb)->ts_id, in_flight);
+			continue;
+		}
 		dev_warn_ratelimited(p->lan9645x->dev,
 				     "port %d invalidating stale timestamp ID %u which seems lost\n",
 				     p->chip_port, LAN9645X_SKB_CB(skb)->ts_id);
 		__skb_unlink(skb, &p->tx_skbs);
-		kfree_skb(skb);
-		purged++;
+		__skb_queue_tail(stale, skb);
 	}
-	spin_unlock_irqrestore(&p->tx_skbs.lock, flags);
-
-	return purged;
 }
 
 static int lan9645x_ptp_txtstamp_request(struct lan9645x *lan9645x, int port,
 					 struct sk_buff *skb,
 					 struct sk_buff **clone)
 {
+	DECLARE_BITMAP(in_flight, LAN9645X_MAX_PTP_ID) = {};
+	struct sk_buff_head stale;
 	struct lan9645x_port *p;
-	unsigned int purged;
 	unsigned long flags;
+	unsigned int ts_id;
 	u8 pdu_type;
 	u8 rew_op;
 
@@ -483,28 +484,40 @@ static int lan9645x_ptp_txtstamp_request(struct lan9645x *lan9645x, int port,
 		return -ENOMEM;
 
 	skb_shinfo(skb)->tx_flags |= SKBTX_IN_PROGRESS;
-	purged = lan9645x_ptp_txtstamp_old_release(p);
+	__skb_queue_head_init(&stale);
 
 	spin_lock_irqsave(&lan9645x->ptp_ts_id_lock, flags);
-	lan9645x->ptp_skbs -= purged;
-	if (lan9645x->ptp_skbs == LAN9645X_MAX_PTP_ID) {
+	spin_lock(&p->tx_skbs.lock);
+
+	lan9645x_ptp_txtstamp_old_release(p, in_flight, &stale);
+	lan9645x->ptp_skbs -= skb_queue_len(&stale);
+
+	ts_id = find_next_zero_bit(in_flight, LAN9645X_MAX_PTP_ID, p->ts_id);
+	if (ts_id >= LAN9645X_MAX_PTP_ID)
+		ts_id = find_first_zero_bit(in_flight, LAN9645X_MAX_PTP_ID);
+
+	if (lan9645x->ptp_skbs == LAN9645X_MAX_PTP_ID ||
+	    ts_id >= LAN9645X_MAX_PTP_ID) {
+		spin_unlock(&p->tx_skbs.lock);
 		spin_unlock_irqrestore(&lan9645x->ptp_ts_id_lock, flags);
+		__skb_queue_purge(&stale);
 		kfree_skb(*clone);
 		return -EBUSY;
 	}
 
 	skb_shinfo(*clone)->tx_flags |= SKBTX_IN_PROGRESS;
 	LAN9645X_SKB_CB(*clone)->pdu_type = pdu_type;
-	LAN9645X_SKB_CB(*clone)->ts_id = p->ts_id;
+	LAN9645X_SKB_CB(*clone)->ts_id = ts_id;
 	LAN9645X_SKB_CB(*clone)->jiffies = jiffies;
-	skb_queue_tail(&p->tx_skbs, *clone);
+	__skb_queue_tail(&p->tx_skbs, *clone);
 
 	lan9645x->ptp_skbs++;
-	p->ts_id++;
-	if (p->ts_id >= LAN9645X_MAX_PTP_ID)
-		p->ts_id = 0;
+	p->ts_id = (ts_id + 1) % LAN9645X_MAX_PTP_ID;
 
+	spin_unlock(&p->tx_skbs.lock);
 	spin_unlock_irqrestore(&lan9645x->ptp_ts_id_lock, flags);
+
+	__skb_queue_purge(&stale);
 
 	return 0;
 }
