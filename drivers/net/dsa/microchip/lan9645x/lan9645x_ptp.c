@@ -9,7 +9,7 @@
 #include "lan9645x_main.h"
 #include "lan9645x_vcap_utils.h"
 
-#define LAN9645X_PTP_TIMEOUT		msecs_to_jiffies(10)
+#define LAN9645X_PTP_TIMEOUT		(5 * HZ)
 
 #define LAN9645X_MAX_PTP_ID	512
 
