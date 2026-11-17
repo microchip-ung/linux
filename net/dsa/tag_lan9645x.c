@@ -191,6 +191,14 @@ static bool lan9645x_has_rct(struct sk_buff *skb, unsigned int offset)
 	return (ntohs(rct[1]) & 0x0fff) == (lsdu & 0x0fff);
 }
 
+static bool lan9645x_xmit_rct_inj(struct dsa_port *dp, struct sk_buff *skb)
+{
+	if (lan9645x_is_prp_dev(dp->hsr_dev))
+		return true;
+
+	return dsa_port_xmit_redundancy_ports(dp, skb) == BIT(1);
+}
+
 static bool lan9645x_is_prp_direct(struct dsa_port *dp, struct sk_buff *skb)
 {
 	return lan9645x_is_prp_dev(dp->hsr_dev) &&
@@ -204,7 +212,6 @@ static struct sk_buff *lan9645x_xmit(struct sk_buff *skb, struct net_device *nde
 	u32 cpu_port = ds->num_ports;
 	u64 vlan_tci, tag_type;
 	u64 qos_class;
-	int src_port;
 	void *ifh;
 
 	skb = lan9645x_xmit_get_vlan_info(skb, dsa_port_bridge_dev_get(dp),
@@ -264,11 +271,11 @@ static struct sk_buff *lan9645x_xmit(struct sk_buff *skb, struct net_device *nde
 		 * However, a few fields get speciel treatment by the port, and
 		 * are passed to the IFH created in the analyzer.
 		 */
-		src_port = dsa_port_xmit_redundancy_src(dp, skb);
 		LAN9645X_IFH_SET(ifh, IFH_MASQ, 1);
-		LAN9645X_IFH_SET(ifh, IFH_MASQ_PORT, src_port);
-		LAN9645X_IFH_SET(ifh, IFH_SRCPORT, src_port);
-		LAN9645X_IFH_SET(ifh, IFH_RCT_INJ, lan9645x_is_prp_dev(dp->hsr_dev));
+		LAN9645X_IFH_SET(ifh, IFH_MASQ_PORT, cpu_port);
+		LAN9645X_IFH_SET(ifh, IFH_SRCPORT, cpu_port);
+		LAN9645X_IFH_SET(ifh, IFH_RCT_INJ,
+				 lan9645x_xmit_rct_inj(dp, skb));
 	} else {
 		LAN9645X_IFH_SET(ifh, IFH_BYPASS, 1);
 		LAN9645X_IFH_SET(ifh, IFH_SRCPORT, cpu_port);

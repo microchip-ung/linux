@@ -2673,7 +2673,7 @@ const struct dsa_switch_ops lan9645x_switch_ops = {
 	.port_hsr_dan_node_del		= lan9645x_port_hsr_node_del,
 
 	/* Tag-driver glue for HSR PTP redundancy offload */
-	.port_xmit_redundancy_src	= lan9645x_port_xmit_redundancy_src,
+	.port_xmit_redundancy_ports	= lan9645x_port_xmit_redundancy_ports,
 	.port_set_rcv_redundancy_info	= lan9645x_port_set_rcv_redundancy_info,
 
 	/* TC integration */

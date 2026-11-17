@@ -234,13 +234,16 @@
 #define LAN9645X_VCAP_L2_PTP_SYNC_REW_CMD	(LAN9645X_VCAP_PTP_RULE_ID + 8)
 #define LAN9645X_VCAP_IPV4_PTP_SYNC_REW_CMD	(LAN9645X_VCAP_PTP_RULE_ID + 9)
 #define LAN9645X_VCAP_IPV6_PTP_SYNC_REW_CMD	(LAN9645X_VCAP_PTP_RULE_ID + 10)
-#define LAN9645X_VCAP_IS2_HSR_FWD1		(LAN9645X_VCAP_PTP_RULE_ID + 11)
-#define LAN9645X_VCAP_IS2_HSR_FWD2		(LAN9645X_VCAP_PTP_RULE_ID + 12)
+#define LAN9645X_VCAP_IS2_HSR_FWD_A		(LAN9645X_VCAP_PTP_RULE_ID + 11)
+#define LAN9645X_VCAP_IS2_HSR_FWD_B		(LAN9645X_VCAP_PTP_RULE_ID + 12)
 #define LAN9645X_VCAP_L2_PRP_PTP_TRAP		(LAN9645X_VCAP_PTP_RULE_ID + 13)
 #define LAN9645X_VCAP_IPV4_EV_PRP_PTP_TRAP	(LAN9645X_VCAP_PTP_RULE_ID + 14)
 #define LAN9645X_VCAP_IPV4_GEN_PRP_PTP_TRAP	(LAN9645X_VCAP_PTP_RULE_ID + 15)
 #define LAN9645X_VCAP_IPV6_EV_PRP_PTP_TRAP	(LAN9645X_VCAP_PTP_RULE_ID + 16)
 #define LAN9645X_VCAP_IPV6_GEN_PRP_PTP_TRAP	(LAN9645X_VCAP_PTP_RULE_ID + 17)
+#define LAN9645X_VCAP_IS1_HSR_DIR		(LAN9645X_VCAP_PTP_RULE_ID + 18)
+
+#define LAN9645X_PAG_HSR_DIR			BIT(7)
 
 #define LAN9645X_LED_PROP_CNT		2
 #define LAN9645X_LED_PROP_IDX		0
@@ -518,6 +521,7 @@ struct lan9645x_hsr_prp {
 	struct list_head deferred_proxy_nodes;
 	struct delayed_work proxy_refresh_work;
 	u16 ptp_ports;
+	bool ptp_dir_tx;
 };
 
 struct lan9645x_mirror {
@@ -1556,8 +1560,8 @@ int lan9645x_ptp_hsr_setup(struct lan9645x *lan9645x, int port,
 			   struct netlink_ext_ack *extack);
 void lan9645x_ptp_hsr_pair_deinit(struct lan9645x *lan9645x);
 void lan9645x_ptp_hsr_flush_tx_skbs(struct lan9645x_port *port);
-int lan9645x_port_xmit_redundancy_src(struct dsa_switch *ds, int port,
-				      struct sk_buff *skb);
+u8 lan9645x_port_xmit_redundancy_ports(struct dsa_switch *ds, int port,
+				       struct sk_buff *skb);
 void lan9645x_port_set_rcv_redundancy_info(struct dsa_switch *ds, int port,
 					   struct sk_buff *skb);
 
