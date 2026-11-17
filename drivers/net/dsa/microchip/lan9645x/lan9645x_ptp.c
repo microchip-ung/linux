@@ -509,7 +509,6 @@ static int lan9645x_ptp_txtstamp_request(struct lan9645x *lan9645x, int port,
 {
 	struct sk_buff_head stale;
 	struct lan9645x_port *p;
-	unsigned long flags;
 	struct sk_buff *clone;
 	unsigned int ts_id;
 	u8 pdu_type;
@@ -543,13 +542,13 @@ static int lan9645x_ptp_txtstamp_request(struct lan9645x *lan9645x, int port,
 
 	__skb_queue_head_init(&stale);
 
-	spin_lock_irqsave(&p->tx_skbs.lock, flags);
+	spin_lock(&p->tx_skbs.lock);
 
 	lan9645x_ptp_txtstamp_old_release(p, &stale);
 
 	ts_id = lan9645x_ptp_ts_id_alloc(lan9645x, p->ts_id);
 	if (ts_id >= LAN9645X_MAX_PTP_ID) {
-		spin_unlock_irqrestore(&p->tx_skbs.lock, flags);
+		spin_unlock(&p->tx_skbs.lock);
 		lan9645x_ptp_txtstamp_stale_free(p, &stale);
 		kfree_skb(clone);
 		return -EBUSY;
@@ -566,7 +565,7 @@ static int lan9645x_ptp_txtstamp_request(struct lan9645x *lan9645x, int port,
 
 	p->ts_id = (ts_id + 1) % LAN9645X_MAX_PTP_ID;
 
-	spin_unlock_irqrestore(&p->tx_skbs.lock, flags);
+	spin_unlock(&p->tx_skbs.lock);
 
 	lan9645x_ptp_txtstamp_stale_free(p, &stale);
 
@@ -607,15 +606,14 @@ static struct sk_buff *lan9645x_ptp_tx_irq_skb_match(struct lan9645x_port *port,
 {
 	struct lan9645x *lan9645x = port->lan9645x;
 	struct sk_buff *skb_match = NULL;
-	unsigned long flags;
 
-	spin_lock_irqsave(&port->tx_skbs.lock, flags);
+	spin_lock_bh(&port->tx_skbs.lock);
 	/* The slot may only be read by the port holding the ID */
 	if (id < LAN9645X_MAX_PTP_ID && test_bit(id, port->tx_ts_ids))
 		skb_match = lan9645x->ptp_ts_skbs[id];
 	if (skb_match)
 		lan9645x_ptp_tx_skb_unlink(port, skb_match);
-	spin_unlock_irqrestore(&port->tx_skbs.lock, flags);
+	spin_unlock_bh(&port->tx_skbs.lock);
 
 	/* Next ts */
 	lan_rmw(PTP_TWOSTEP_CTRL_NXT_SET(1), PTP_TWOSTEP_CTRL_NXT, lan9645x,
@@ -1300,7 +1298,6 @@ void lan9645x_ptp_deinit(struct lan9645x *lan9645x)
 {
 	struct lan9645x_port *port;
 	struct sk_buff_head tmp;
-	unsigned long flags;
 	int i;
 
 	if (!lan9645x->ptp)
@@ -1308,9 +1305,9 @@ void lan9645x_ptp_deinit(struct lan9645x *lan9645x)
 
 	lan9645x_for_each_port(lan9645x, i, port) {
 		__skb_queue_head_init(&tmp);
-		spin_lock_irqsave(&port->tx_skbs.lock, flags);
+		spin_lock_bh(&port->tx_skbs.lock);
 		lan9645x_ptp_tx_skbs_splice(port, &tmp);
-		spin_unlock_irqrestore(&port->tx_skbs.lock, flags);
+		spin_unlock_bh(&port->tx_skbs.lock);
 		__skb_queue_purge(&tmp);
 		skb_queue_purge(&port->rx_skbs);
 	}

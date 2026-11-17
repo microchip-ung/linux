@@ -452,13 +452,12 @@ struct sk_buff *lan9645x_ptp_hsr_tx_irq_skb_match(struct lan9645x_port *port)
 	struct lan9645x *lan9645x = port->lan9645x;
 	struct sk_buff *skb_match;
 	struct sk_buff_head tmp;
-	unsigned long flags;
 	u32 tx_queue_sz;
 	int purged;
 
 	__skb_queue_head_init(&tmp);
 
-	spin_lock_irqsave(&port->tx_skbs.lock, flags);
+	spin_lock_bh(&port->tx_skbs.lock);
 	tx_queue_sz = skb_queue_len(&port->tx_skbs);
 	skb_match = skb_peek_tail(&port->tx_skbs);
 	if (skb_match)
@@ -466,7 +465,7 @@ struct sk_buff *lan9645x_ptp_hsr_tx_irq_skb_match(struct lan9645x_port *port)
 
 	/* Purge any remaining stale entries. */
 	purged = lan9645x_ptp_tx_skbs_splice(port, &tmp);
-	spin_unlock_irqrestore(&port->tx_skbs.lock, flags);
+	spin_unlock_bh(&port->tx_skbs.lock);
 
 	__skb_queue_purge_reason(&tmp, SKB_DROP_REASON_QUEUE_PURGE);
 
@@ -553,16 +552,15 @@ void lan9645x_port_set_rcv_redundancy_info(struct dsa_switch *ds, int port,
 void lan9645x_ptp_hsr_flush_tx_skbs(struct lan9645x_port *port)
 {
 	struct sk_buff_head tmp;
-	unsigned long flags;
 
 	if (skb_queue_empty_lockless(&port->tx_skbs))
 		return;
 
 	__skb_queue_head_init(&tmp);
 
-	spin_lock_irqsave(&port->tx_skbs.lock, flags);
+	spin_lock_bh(&port->tx_skbs.lock);
 	lan9645x_ptp_tx_skbs_splice(port, &tmp);
-	spin_unlock_irqrestore(&port->tx_skbs.lock, flags);
+	spin_unlock_bh(&port->tx_skbs.lock);
 
 	__skb_queue_purge_reason(&tmp, SKB_DROP_REASON_QUEUE_PURGE);
 }
