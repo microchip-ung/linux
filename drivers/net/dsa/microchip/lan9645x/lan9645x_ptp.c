@@ -483,7 +483,6 @@ static int lan9645x_ptp_txtstamp_request(struct lan9645x *lan9645x, int port,
 	if (!(*clone))
 		return -ENOMEM;
 
-	skb_shinfo(skb)->tx_flags |= SKBTX_IN_PROGRESS;
 	__skb_queue_head_init(&stale);
 
 	spin_lock_irqsave(&lan9645x->ptp_ts_id_lock, flags);
@@ -1336,6 +1335,7 @@ void lan9645x_txtstamp(struct dsa_switch *ds, int port, struct sk_buff *skb)
 		return;
 
 	if (lan9645x_ptp_txtstamp_request(lan9645x, port, skb, &clone)) {
+		LAN9645X_SKB_CB(skb)->rew_op = IFH_REW_OP_NOOP;
 		dev_err_ratelimited(ds->dev,
 				    "port %d delivering skb without TX timestamp\n",
 				    port);
