@@ -10,7 +10,6 @@
 #include <net/dsa.h>
 
 struct lan9645x_skb_cb {
-	struct sk_buff *clone;
 	unsigned long jiffies;
 	u32 rx_ts_ns;
 	u16 ts_id;

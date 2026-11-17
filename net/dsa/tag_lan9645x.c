@@ -135,14 +135,14 @@ static void lan9645x_offload_fwd_mark(struct sk_buff *skb, u32 rtagd,
 
 static void lan9645x_xmit_ptp(struct sk_buff *skb, void *ifh)
 {
-	struct sk_buff *clone = LAN9645X_SKB_CB(skb)->clone;
+	u8 rew_op = LAN9645X_SKB_CB(skb)->rew_op;
 
-	if (LAN9645X_SKB_CB(skb)->rew_op != IFH_REW_OP_NOOP) {
-		LAN9645X_IFH_SET(ifh, IFH_REW_CMD, LAN9645X_SKB_CB(skb)->rew_op);
+	if (rew_op != IFH_REW_OP_NOOP) {
+		LAN9645X_IFH_SET(ifh, IFH_REW_CMD, rew_op);
 		LAN9645X_IFH_SET(ifh, IFH_PDU_TYPE, LAN9645X_SKB_CB(skb)->pdu_type);
-		if (clone)
+		if (rew_op == IFH_REW_OP_TWO_STEP_PTP)
 			LAN9645X_IFH_SET(ifh, IFH_INJ_TIMESTAMP,
-					 LAN9645X_SKB_CB(clone)->ts_id << 2);
+					 LAN9645X_SKB_CB(skb)->ts_id << 2);
 	}
 }
 

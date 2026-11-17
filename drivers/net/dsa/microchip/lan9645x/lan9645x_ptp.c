@@ -446,13 +446,13 @@ static void lan9645x_ptp_txtstamp_old_release(struct lan9645x_port *p,
 }
 
 static int lan9645x_ptp_txtstamp_request(struct lan9645x *lan9645x, int port,
-					 struct sk_buff *skb,
-					 struct sk_buff **clone)
+					 struct sk_buff *skb)
 {
 	DECLARE_BITMAP(in_flight, LAN9645X_MAX_PTP_ID) = {};
 	struct sk_buff_head stale;
 	struct lan9645x_port *p;
 	unsigned long flags;
+	struct sk_buff *clone;
 	unsigned int ts_id;
 	u8 pdu_type;
 	u8 rew_op;
@@ -479,8 +479,8 @@ static int lan9645x_ptp_txtstamp_request(struct lan9645x *lan9645x, int port,
 	if (rew_op != IFH_REW_OP_TWO_STEP_PTP)
 		return 0;
 
-	*clone = skb_clone_sk(skb);
-	if (!(*clone))
+	clone = skb_clone_sk(skb);
+	if (!clone)
 		return -ENOMEM;
 
 	__skb_queue_head_init(&stale);
@@ -500,15 +500,16 @@ static int lan9645x_ptp_txtstamp_request(struct lan9645x *lan9645x, int port,
 		spin_unlock(&p->tx_skbs.lock);
 		spin_unlock_irqrestore(&lan9645x->ptp_ts_id_lock, flags);
 		__skb_queue_purge(&stale);
-		kfree_skb(*clone);
+		kfree_skb(clone);
 		return -EBUSY;
 	}
 
-	skb_shinfo(*clone)->tx_flags |= SKBTX_IN_PROGRESS;
-	LAN9645X_SKB_CB(*clone)->pdu_type = pdu_type;
-	LAN9645X_SKB_CB(*clone)->ts_id = ts_id;
-	LAN9645X_SKB_CB(*clone)->jiffies = jiffies;
-	__skb_queue_tail(&p->tx_skbs, *clone);
+	skb_shinfo(clone)->tx_flags |= SKBTX_IN_PROGRESS;
+	LAN9645X_SKB_CB(clone)->pdu_type = pdu_type;
+	LAN9645X_SKB_CB(clone)->ts_id = ts_id;
+	LAN9645X_SKB_CB(clone)->jiffies = jiffies;
+	__skb_queue_tail(&p->tx_skbs, clone);
+	LAN9645X_SKB_CB(skb)->ts_id = ts_id;
 
 	lan9645x->ptp_skbs++;
 	p->ts_id = (ts_id + 1) % LAN9645X_MAX_PTP_ID;
@@ -1327,23 +1328,18 @@ bool lan9645x_rxtstamp_all_defer(struct dsa_switch *ds, int port,
 void lan9645x_txtstamp(struct dsa_switch *ds, int port, struct sk_buff *skb)
 {
 	struct lan9645x *lan9645x = ds->priv;
-	struct sk_buff *clone = NULL;
 
 	dev_dbg(lan9645x->dev, "port=%d", port);
 
 	if (!(lan9645x->ptp && skb_shinfo(skb)->tx_flags & SKBTX_HW_TSTAMP))
 		return;
 
-	if (lan9645x_ptp_txtstamp_request(lan9645x, port, skb, &clone)) {
+	if (lan9645x_ptp_txtstamp_request(lan9645x, port, skb)) {
 		LAN9645X_SKB_CB(skb)->rew_op = IFH_REW_OP_NOOP;
 		dev_err_ratelimited(ds->dev,
 				    "port %d delivering skb without TX timestamp\n",
 				    port);
-		return;
 	}
-
-	if (clone)
-		LAN9645X_SKB_CB(skb)->clone = clone;
 }
 
 int lan9645x_get_ts_info(struct dsa_switch *ds, int port,
