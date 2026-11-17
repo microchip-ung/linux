@@ -430,64 +430,6 @@ unlock:
 	return err;
 }
 
-static int lan9645x_shadow_ports_valid(struct lan9645x *lan9645x)
-{
-	struct lan9645x_hsr_prp *hsr;
-
-	hsr = &lan9645x->hsr;
-
-	for (int i = 0; i < ARRAY_SIZE(hsr->shadow_ports); i++)
-		if (!(0 <= hsr->shadow_ports[i] && hsr->shadow_ports[i] < CPU_PORT) ||
-		    lan9645x_port_is_used(lan9645x, hsr->shadow_ports[i]))
-			return false;
-
-	return true;
-}
-
-static int lan9645x_hsr_find_shadows(struct lan9645x *lan9645x)
-{
-	struct lan9645x_hsr_prp *hsr;
-
-	hsr = &lan9645x->hsr;
-
-	hsr->shadow_ports[0] = -1;
-	hsr->shadow_ports[1] = -1;
-
-	if (!fwnode_property_read_u32_array(lan9645x->dev->fwnode,
-					    "microchip,shadow-ports",
-					    hsr->shadow_ports, 2)) {
-		if (!lan9645x_shadow_ports_valid(lan9645x)) {
-			dev_info(lan9645x->dev,
-				 "Device tree shadow ports are invalid : %d, %d",
-				 hsr->shadow_ports[0], hsr->shadow_ports[1]);
-			return -EINVAL;
-		}
-
-		dev_info(lan9645x->dev, "Found shadow ports in device tree: %d, %d",
-			 hsr->shadow_ports[0], hsr->shadow_ports[1]);
-
-		lan_rmw(QSYS_SW_PORT_MODE_PORT_ENA_SET(1),
-			QSYS_SW_PORT_MODE_PORT_ENA, lan9645x,
-			QSYS_SW_PORT_MODE(hsr->shadow_ports[0]));
-
-		lan_rmw(QSYS_SW_PORT_MODE_PORT_ENA_SET(1),
-			QSYS_SW_PORT_MODE_PORT_ENA, lan9645x,
-			QSYS_SW_PORT_MODE(hsr->shadow_ports[1]));
-		return 0;
-	}
-
-	return -ENOSPC;
-}
-
-int lan9645x_ptp_hsr_init(struct lan9645x *lan9645x)
-{
-	if (lan9645x_hsr_find_shadows(lan9645x))
-		dev_warn(lan9645x->dev,
-			 "No port shadow ports found in device tree. PTP over HSR feature not available.");
-
-	return 0;
-}
-
 int lan9645x_ptp_hsr_setup(struct lan9645x *lan9645x, int port,
 			   struct kernel_hwtstamp_config *cfg,
 			   struct netlink_ext_ack *extack)

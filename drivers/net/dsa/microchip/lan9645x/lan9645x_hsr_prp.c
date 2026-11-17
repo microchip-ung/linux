@@ -832,21 +832,6 @@ int lan9645x_hsr_prp_prepare(struct lan9645x *lan9645x, int port,
 	return 0;
 }
 
-static u32 lan9645x_hsr_shadow_mask(struct lan9645x *lan9645x)
-{
-	struct lan9645x_hsr_prp *h = &lan9645x->hsr;
-	u32 mask = 0;
-
-	if (h->type != LAN9645X_HSR)
-		return mask;
-
-	for (int i = 0; i < 2; i++)
-		if (h->shadow_ports[i] >= 0)
-			mask |= BIT(h->shadow_ports[i]);
-
-	return mask;
-}
-
 /* HSR/PRP reprograms the per-port VCAP keyset selection on each ring port:
  *
  * node-table classification: IS1 lookup 2 (S1_DMAC_VID)
@@ -1540,7 +1525,7 @@ int lan9645x_hsr_prp_pair_add(struct lan9645x *lan9645x, struct lan9645x_port *l
 		dev_warn(lan9645x->dev,
 			 "hardware timestamping was enabled before the HSR ring; re-issue SIOCSHWTSTAMP on the ring ports to get PTP over HSR\n");
 
-	entry.input_port_mask = BIT(CPU_PORT) | lan9645x_hsr_shadow_mask(lan9645x);
+	entry.input_port_mask = BIT(CPU_PORT);
 	entry.seq_gen_ena = true;
 
 	err = lan9645x_streamt_write(lan9645x, isdx, &entry);
@@ -1645,8 +1630,7 @@ int lan9645x_hsr_prp_pair_add(struct lan9645x *lan9645x, struct lan9645x_port *l
 				    ~BIT(lrea->chip_port) &
 				    ~BIT(lreb->chip_port));
 	lan9645x_vlan_set_port_mask(lan9645x, VLAN_HSR_PRP,
-				    port_ab_mask | BIT(CPU_PORT) |
-				    lan9645x_hsr_shadow_mask(lan9645x));
+				    port_ab_mask | BIT(CPU_PORT));
 	lrea->hsr = hsr;
 	lreb->hsr = hsr;
 	lan9645x->mc_flood_mask |= port_ab_mask;
@@ -1953,7 +1937,6 @@ DEFINE_SHOW_ATTRIBUTE(lan9645x_hsr_prp_nodestable);
 int lan9645x_hsr_prp_init(struct lan9645x *lan9645x)
 {
 	struct dentry *dir;
-	int err;
 
 	mutex_init(&lan9645x->hsr.lock);
 	INIT_LIST_HEAD(&lan9645x->hsr.nodes);
@@ -1962,10 +1945,6 @@ int lan9645x_hsr_prp_init(struct lan9645x *lan9645x)
 	INIT_DELAYED_WORK(&lan9645x->hsr.proxy_refresh_work,
 			  lan9645x_hsr_prp_proxy_refresh_work);
 	lan9645x->hsr.port_c = -1;
-
-	err = lan9645x_ptp_hsr_init(lan9645x);
-	if (err)
-		return err;
 
 	dir = debugfs_create_dir("hsr", lan9645x->debugfs_root);
 	if (PTR_ERR_OR_ZERO(dir))

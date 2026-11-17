@@ -504,7 +504,6 @@ struct lan9645x_hsr_prp {
 	int port_a;
 	int port_b;
 	int port_c; /* interlink chip port, -1 when none */
-	int shadow_ports[2];
 	bool enabled;
 	bool interlink_enabled;
 	enum lan9645x_hsr_type type; /* HSR or PRP */
@@ -957,23 +956,6 @@ static inline bool lan9645x_port_is_hsr_interlink(struct lan9645x_port *p)
 
 	return lan9645x->hsr.interlink_enabled &&
 	       lan9645x->hsr.port_c == p->chip_port;
-}
-
-static inline struct lan9645x_port *
-lan9645x_port_shadow_of(struct lan9645x_port *p)
-{
-	struct lan9645x_hsr_prp *hsr = &p->lan9645x->hsr;
-
-	if (!hsr->enabled)
-		return NULL;
-
-	if (hsr->shadow_ports[0] == p->chip_port)
-		return lan9645x_to_port(p->lan9645x, hsr->port_a);
-
-	if (hsr->shadow_ports[1] == p->chip_port)
-		return lan9645x_to_port(p->lan9645x, hsr->port_b);
-
-	return NULL;
 }
 
 static inline u32 __lan_rel_addr(int gbase, int ginst, int gcnt,
@@ -1554,7 +1536,6 @@ int lan9645x_afi_init(struct lan9645x *lan9645x);
 void lan9645x_afi_deinit(struct lan9645x *lan9645x);
 
 /* PTP over HSR, lan9645x_ptp_hsr.c */
-int lan9645x_ptp_hsr_init(struct lan9645x *lan9645x);
 int lan9645x_ptp_hsr_setup(struct lan9645x *lan9645x, int port,
 			   struct kernel_hwtstamp_config *cfg,
 			   struct netlink_ext_ack *extack);
