@@ -437,11 +437,21 @@ static void lan9645x_ptp_txtstamp_old_release(struct lan9645x_port *p,
 			__set_bit(LAN9645X_SKB_CB(skb)->ts_id, in_flight);
 			continue;
 		}
+		__skb_unlink(skb, &p->tx_skbs);
+		__skb_queue_tail(stale, skb);
+	}
+}
+
+static void lan9645x_ptp_txtstamp_stale_free(struct lan9645x_port *p,
+					     struct sk_buff_head *stale)
+{
+	struct sk_buff *skb;
+
+	while ((skb = __skb_dequeue(stale))) {
 		dev_warn_ratelimited(p->lan9645x->dev,
 				     "port %d invalidating stale timestamp ID %u which seems lost\n",
 				     p->chip_port, LAN9645X_SKB_CB(skb)->ts_id);
-		__skb_unlink(skb, &p->tx_skbs);
-		__skb_queue_tail(stale, skb);
+		kfree_skb_reason(skb, SKB_DROP_REASON_QUEUE_PURGE);
 	}
 }
 
@@ -499,7 +509,7 @@ static int lan9645x_ptp_txtstamp_request(struct lan9645x *lan9645x, int port,
 	    ts_id >= LAN9645X_MAX_PTP_ID) {
 		spin_unlock(&p->tx_skbs.lock);
 		spin_unlock_irqrestore(&lan9645x->ptp_ts_id_lock, flags);
-		__skb_queue_purge(&stale);
+		lan9645x_ptp_txtstamp_stale_free(p, &stale);
 		kfree_skb(clone);
 		return -EBUSY;
 	}
@@ -517,7 +527,7 @@ static int lan9645x_ptp_txtstamp_request(struct lan9645x *lan9645x, int port,
 	spin_unlock(&p->tx_skbs.lock);
 	spin_unlock_irqrestore(&lan9645x->ptp_ts_id_lock, flags);
 
-	__skb_queue_purge(&stale);
+	lan9645x_ptp_txtstamp_stale_free(p, &stale);
 
 	return 0;
 }
