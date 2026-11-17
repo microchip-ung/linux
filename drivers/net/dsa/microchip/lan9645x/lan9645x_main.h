@@ -663,6 +663,7 @@ struct lan9645x {
 	 */
 	DECLARE_BITMAP(ptp_ts_ids, LAN9645X_MAX_PTP_ID);
 	struct sk_buff *ptp_ts_skbs[LAN9645X_MAX_PTP_ID];
+	struct delayed_work ptp_stale_work;
 	int ptp_ext_irq;
 	int ptp_irq;
 	struct mutex ptp_logs_lock;

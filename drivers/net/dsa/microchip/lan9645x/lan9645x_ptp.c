@@ -481,6 +481,43 @@ static void lan9645x_ptp_txtstamp_stale_free(struct lan9645x_port *p,
 	}
 }
 
+static void lan9645x_ptp_stale_work(struct work_struct *work)
+{
+	struct lan9645x *lan9645x = container_of(to_delayed_work(work),
+						 struct lan9645x,
+						 ptp_stale_work);
+	unsigned long next = jiffies + LAN9645X_PTP_TIMEOUT;
+	struct sk_buff_head stale;
+	struct lan9645x_port *p;
+	bool pending = false;
+	struct dsa_port *dp;
+	struct sk_buff *skb;
+
+	dsa_switch_for_each_user_port(dp, lan9645x->ds) {
+		p = lan9645x_to_port(lan9645x, dp->index);
+		__skb_queue_head_init(&stale);
+
+		spin_lock_bh(&p->tx_skbs.lock);
+		lan9645x_ptp_txtstamp_old_release(p, &stale);
+		skb = skb_peek(&p->tx_skbs);
+		if (skb) {
+			unsigned long expires = LAN9645X_SKB_CB(skb)->jiffies +
+						LAN9645X_PTP_TIMEOUT;
+
+			if (time_before(expires, next))
+				next = expires;
+			pending = true;
+		}
+		spin_unlock_bh(&p->tx_skbs.lock);
+
+		lan9645x_ptp_txtstamp_stale_free(p, &stale);
+	}
+
+	if (pending)
+		mod_delayed_work(system_wq, &lan9645x->ptp_stale_work,
+				 max_t(long, (long)(next - jiffies) + 1, 1));
+}
+
 /* Other ports take and release IDs at the same time under their own
  * tx_skbs.lock, so a free bit is claimed with test_and_set_bit_lock() and
  * the search is retried when another port took it first. Pairs with
@@ -568,6 +605,9 @@ static int lan9645x_ptp_txtstamp_request(struct lan9645x *lan9645x, int port,
 	spin_unlock(&p->tx_skbs.lock);
 
 	lan9645x_ptp_txtstamp_stale_free(p, &stale);
+
+	schedule_delayed_work(&lan9645x->ptp_stale_work,
+			      LAN9645X_PTP_TIMEOUT + 1);
 
 	return 0;
 }
@@ -1256,6 +1296,7 @@ int lan9645x_ptp_init(struct lan9645x *lan9645x)
 	}
 
 	bitmap_zero(lan9645x->ptp_ts_ids, LAN9645X_MAX_PTP_ID);
+	INIT_DELAYED_WORK(&lan9645x->ptp_stale_work, lan9645x_ptp_stale_work);
 
 	/* Disable master counters */
 	lan_wr(PTP_DOM_CFG_ENA_SET(0), lan9645x, PTP_DOM_CFG);
@@ -1302,6 +1343,8 @@ void lan9645x_ptp_deinit(struct lan9645x *lan9645x)
 
 	if (!lan9645x->ptp)
 		return;
+
+	disable_delayed_work_sync(&lan9645x->ptp_stale_work);
 
 	lan9645x_for_each_port(lan9645x, i, port) {
 		__skb_queue_head_init(&tmp);
