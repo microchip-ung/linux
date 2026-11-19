@@ -384,10 +384,10 @@ int lan9645x_frer_init(struct lan9645x_nl_frer *frer)
 	mutex_init(&frer->cnt_lock);
 
 	/* Set FRER TicksPerSecond to 1000 */
-	/* Formular: val = ClockFrequency / (TicsPerSecond * 8 * 512) */
+	/* Formula: val = ClockFrequency / (TicksPerSecond * 8 * NUM_MSI) */
 	val = 1000000000000;
 	do_div(val, lan9645x_ptp_get_period_ps());
-	do_div(val, 1000 * 8 * 512);
+	val = DIV_ROUND_CLOSEST_ULL(val, 1000 * 8 * LAN9645X_FRER_NUM_MSI);
 	lan_wr(QSYS_FRER_CFG_WATCHDOG_PRESCALER_SET(val),
 	       lan9645x, QSYS_FRER_CFG);
 
