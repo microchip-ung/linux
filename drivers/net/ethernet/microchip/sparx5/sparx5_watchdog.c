@@ -2,29 +2,56 @@
 /* Microchip Sparx5 Switch driver
  *
  * Handle Watchdog pretimeout by resetting the switch core as the
- * hardware watchdog does not do this.
+ * hardware watchdog does not do this. On Sparx5 the CPU is reset together
+ * with it, like on a software reboot.
  *
  * Copyright (c) 2026 Microchip Technology Inc. and its subsidiaries.
  */
 
 #include "sparx5_main.h"
 
-static void sparx5_watchdog_reset_switchcore(struct sparx5 *sparx5)
+/* GENERAL_CTRL:IF_SI_OWNER: the SPI interface is owned by the boot master */
+#define SPX5_WDT_IF_SI_OWNER_SIBM	1
+
+static void sparx5_watchdog_reset_chip(struct sparx5 *sparx5)
 {
-	/* SOFT_CHIP_RST resets the whole SoC except for areas selected by
-	 * protection bits in CPU:CPU_REGS:RESET_PROT_STAT
-	 * The VCore CPU is already protected from reset by the sparx5 reset
-	 * driver and this is what the HW watchdog will reset later.
-	 * So here we ensure that the SERDES and PLL settings needed for the
-	 * bootloader to get network up and running are reset.
-	 * The reset bit and protection bits are cleared again at power on.
-	 * The reset runs to completion in hardware, software need not wait
-	 * The switchdev driver can still access registers during this reset,
-	 * but since the system is in a fragile state (a watchdog timeout) we
-	 * cannot expect to handle this from a hard irq context.
+	/* Sparx5: reset the CPU together with the switch core, so that a
+	 * watchdog reset leaves the chip in the same state as a software
+	 * reboot:
+	 *
+	 * 1. Hand the SPI interface back to the boot master, or the boot ROM
+	 *    may not be able to read the bootloader from SPI flash.
+	 * 2. Clear the VCore protection that sparx5-switch-reset set at boot.
+	 * 3. SOFT_CHIP_RST, which then resets the CPU and the switch core
+	 *    together.
+	 *
+	 * If this handler never runs (the CPU is too stuck to take the
+	 * interrupt), the watchdog timeout still resets the CPU.
 	 */
+	if (is_sparx5(sparx5)) {
+		/* Racy with the SPI mux (drivers/mux/sparx5-spi.c), which updates
+		 * GENERAL_CTRL through the CPU syscon regmap from process
+		 * context. Not serialized, since the chip is reset right after.
+		 * If the mux writes in between, the SPI interface may stay with
+		 * the owner the mux selected.
+		 */
+		spx5_rmw(CPU_GENERAL_CTRL_IF_SI_OWNER_SET(SPX5_WDT_IF_SI_OWNER_SIBM),
+			 CPU_GENERAL_CTRL_IF_SI_OWNER,
+			 sparx5, CPU_GENERAL_CTRL);
+
+		spx5_rmw(CPU_RESET_PROT_STAT_SYS_RST_PROT_VCORE_SET(0),
+			 CPU_RESET_PROT_STAT_SYS_RST_PROT_VCORE,
+			 sparx5, CPU_RESET_PROT_STAT);
+
+		/* Emergency level, so that it reaches the console before the
+		 * reset
+		 */
+		dev_emerg(sparx5->dev, "watchdog pretimeout, resetting chip\n");
+	} else {
+		dev_emerg(sparx5->dev, "watchdog pretimeout, resetting switch core\n");
+	}
+
 	spx5_wr(GCB_SOFT_RST_SOFT_CHIP_RST_SET(1), sparx5, GCB_SOFT_RST);
-	dev_info(sparx5->dev, "watchdog pretimeout, switch core reset issued\n");
 }
 
 /* Reset in hard interrupt context, this does not depend on any pretimeout governor */
@@ -36,7 +63,7 @@ static irqreturn_t sparx5_watchdog_handler(int irq, void *args)
 	if (!READ_ONCE(sparx5->wdt_armed))
 		return IRQ_NONE;
 
-	sparx5_watchdog_reset_switchcore(sparx5);
+	sparx5_watchdog_reset_chip(sparx5);
 
 	return IRQ_HANDLED;
 }
