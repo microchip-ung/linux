@@ -1514,9 +1514,9 @@ int sparx5_port_config(struct sparx5 *sparx5,
 	if (err)
 		return err;
 
-	if (!is_sparx5(sparx5) && ops->is_port_10g(port->portno) &&
-	    conf->speed < SPEED_10000)
-		spx5_rmw(DSM_DEV_TX_STOP_WM_CFG_DEV10G_SHADOW_ENA_SET(1),
+	/* The shadow device is used below 10G and must be off at 10G */
+	if (ops->is_port_10g(port->portno))
+		spx5_rmw(DSM_DEV_TX_STOP_WM_CFG_DEV10G_SHADOW_ENA_SET(conf->speed < SPEED_10000),
 			 DSM_DEV_TX_STOP_WM_CFG_DEV10G_SHADOW_ENA,
 			 sparx5,
 			 DSM_DEV_TX_STOP_WM_CFG(port->portno));

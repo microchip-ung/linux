@@ -126,6 +126,11 @@ static int sparx5_pcs_config(struct phylink_pcs *pcs, unsigned int neg_mode,
 	conf.inband = neg_mode == PHYLINK_PCS_NEG_INBAND_DISABLED ||
 		      neg_mode == PHYLINK_PCS_NEG_INBAND_ENABLED;
 	conf.autoneg = neg_mode == PHYLINK_PCS_NEG_INBAND_ENABLED;
+	/* 2500BASE-X and 1000BASE-X have a fixed speed that the SerDes needs for its mode */
+	if (interface == PHY_INTERFACE_MODE_2500BASEX)
+		conf.speed = SPEED_2500;
+	else if (interface == PHY_INTERFACE_MODE_1000BASEX)
+		conf.speed = SPEED_1000;
 	conf.pause_adv = 0;
 	if (phylink_test(advertising, Pause))
 		conf.pause_adv |= ADVERTISE_1000XPAUSE;
