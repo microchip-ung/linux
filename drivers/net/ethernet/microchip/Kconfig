@@ -57,6 +57,15 @@ config LAN743X
 	  To compile this driver as a module, choose M here. The module will be
 	  called lan743x.
 
+config MCHP_QOS_NL
+	bool "Microchip shared QOS netlink dispatcher"
+	help
+	  Builds the shared mchp_qos_nl genl family. Drivers that want to
+	  expose the Microchip QOS netlink API (sparx5, lan966x, lan9645x)
+	  register against this core via mchp_qos_nl_register(). Selected
+	  automatically by those drivers when their QOS netlink support is
+	  enabled.
+
 source "drivers/net/ethernet/microchip/coretse/Kconfig"
 source "drivers/net/ethernet/microchip/coretsn/Kconfig"
 source "drivers/net/ethernet/microchip/lan865x/Kconfig"

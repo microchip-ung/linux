@@ -30,6 +30,7 @@
  */
 #define NUM_PHYS_PORTS		9
 #define CPU_PORT		9
+#define LAN9645X_NUM_CUPHY	5
 
 /* The queue system covers the front ports and the first CPU port. */
 #define NUM_QSYS_PORTS		10
@@ -83,6 +84,8 @@
 
 #define VLAN_N_VID 4096
 #define LAN9645X_MRP_VID_NONE		VLAN_N_VID
+
+#define ETH_P_ELMI	0x88EE		/* MEF 16 E-LMI */
 
 /* 160KiB / 1.25Mbit */
 #define LAN9645X_BUFFER_MEMORY (160 * 1024)
@@ -231,6 +234,11 @@
 #define LAN9645X_VCAP_IPV6_PTP_SYNC_REW_CMD	(LAN9645X_VCAP_PTP_RULE_ID + 10)
 #define LAN9645X_VCAP_IS2_HSR_FWD1		(LAN9645X_VCAP_PTP_RULE_ID + 11)
 #define LAN9645X_VCAP_IS2_HSR_FWD2		(LAN9645X_VCAP_PTP_RULE_ID + 12)
+#define LAN9645X_VCAP_L2_PRP_PTP_TRAP		(LAN9645X_VCAP_PTP_RULE_ID + 13)
+#define LAN9645X_VCAP_IPV4_EV_PRP_PTP_TRAP	(LAN9645X_VCAP_PTP_RULE_ID + 14)
+#define LAN9645X_VCAP_IPV4_GEN_PRP_PTP_TRAP	(LAN9645X_VCAP_PTP_RULE_ID + 15)
+#define LAN9645X_VCAP_IPV6_EV_PRP_PTP_TRAP	(LAN9645X_VCAP_PTP_RULE_ID + 16)
+#define LAN9645X_VCAP_IPV6_GEN_PRP_PTP_TRAP	(LAN9645X_VCAP_PTP_RULE_ID + 17)
 
 #define LAN9645X_LED_PROP_CNT		2
 #define LAN9645X_LED_PROP_IDX		0
@@ -536,6 +544,8 @@ struct lan9645x_ig_dscp {
 	bool trust;
 };
 
+struct lan9645x_nl_frer;
+
 struct lan9645x {
 	struct device *dev;
 	struct dsa_switch *ds;
@@ -605,6 +615,9 @@ struct lan9645x {
 
 	/* Port mirroring */
 	struct lan9645x_mirror *mirror;
+
+	/* FRER netlink state, per chip. Allocated in lan9645x_frer_chip_init(). */
+	struct lan9645x_nl_frer *frer;
 
 	/* TC / QOS Policer resource management */
 	DECLARE_BITMAP(pol_idx_mask, LAN9645X_NUM_POL_POOL);
@@ -834,30 +847,29 @@ static inline u32 lan9645x_wm_enc(u32 value)
 	return value;
 }
 
-static inline struct lan9645x_port *
-lan9645x_port_from_netdev(struct net_device *dev)
-{
-	struct lan9645x *lan9645x;
-	struct dsa_port *dp;
-
-	dp = dsa_port_from_netdev(dev);
-
-	if (IS_ERR_OR_NULL(dp))
-		return NULL;
-
-	lan9645x = dp->ds->priv;
-
-	return lan9645x->ports[dp->index];
-}
+extern const struct dsa_switch_ops lan9645x_switch_ops;
 
 static inline struct lan9645x *lan9645x_from_netdev(struct net_device *dev)
 {
-	struct lan9645x_port *p = lan9645x_port_from_netdev(dev);
+	struct dsa_port *dp = dsa_port_from_netdev(dev);
 
-	if (IS_ERR_OR_NULL(p))
+	if (IS_ERR_OR_NULL(dp))
 		return NULL;
+	if (dp->ds->ops != &lan9645x_switch_ops)
+		return NULL;
+	return dp->ds->priv;
+}
 
-	return p->lan9645x;
+static inline struct lan9645x_port *
+lan9645x_port_from_netdev(struct net_device *dev)
+{
+	struct lan9645x *lan9645x = lan9645x_from_netdev(dev);
+	struct dsa_port *dp;
+
+	if (!lan9645x)
+		return NULL;
+	dp = dsa_port_from_netdev(dev);
+	return lan9645x->ports[dp->index];
 }
 
 static inline struct lan9645x_port *lan9645x_to_port(struct lan9645x *lan9645x,
@@ -911,6 +923,15 @@ static inline bool lan9645x_port_is_hsr(struct lan9645x_port *p)
 	struct lan9645x *lan9645x = p->lan9645x;
 
 	return lan9645x->hsr.enabled && lan9645x->hsr.type == LAN9645X_HSR &&
+		(lan9645x->hsr.port_a == p->chip_port ||
+		 lan9645x->hsr.port_b == p->chip_port);
+}
+
+static inline bool lan9645x_port_is_prp(struct lan9645x_port *p)
+{
+	struct lan9645x *lan9645x = p->lan9645x;
+
+	return lan9645x->hsr.enabled && lan9645x->hsr.type == LAN9645X_PRP &&
 		(lan9645x->hsr.port_a == p->chip_port ||
 		 lan9645x->hsr.port_b == p->chip_port);
 }
@@ -1232,8 +1253,6 @@ int lan9645x_vcap_keyset_claim(struct lan9645x_port *port, enum vcap_type vtype,
 void lan9645x_vcap_keyset_release(struct lan9645x_port *port,
 				  enum vcap_type vtype, int lookup,
 				  enum lan9645x_keyset_owner owner);
-bool lan9645x_vcap_keyset_claimed(struct lan9645x_port *port,
-				  enum vcap_type vtype, int lookup);
 const char *lan9645x_vcap_keyset_name(struct lan9645x *lan9645x,
 				      enum vcap_keyfield_set keyset);
 const char *lan9645x_vcap_keyset_name_short(struct lan9645x *lan9645x,
@@ -1415,6 +1434,7 @@ bool lan9645x_rxtstamp_all_defer(struct dsa_switch *ds, int port,
 int lan9645x_get_ts_info(struct dsa_switch *ds, int port,
 			 struct kernel_ethtool_ts_info *info);
 int lan9645x_ptp_init(struct lan9645x *lan9645x);
+int lan9645x_ptp_traps_update(struct lan9645x_port *port);
 void lan9645x_ptp_deinit(struct lan9645x *lan9645x);
 irqreturn_t lan9645x_ptp_irq_handler(int irq, void *args);
 irqreturn_t lan9645x_ptp_ext_irq_handler(int irq, void *args);

@@ -1318,8 +1318,7 @@ static void lan969x_rb_vlan_del(struct lan969x_redbox *redbox)
 }
 
 /* The {vid, bcast} -> PGID_BCAST row is what lets a SAN broadcast reach the
- * ring: PGID_BCAST carries lrea and lrec, and is the only flood pgid with CPU
- * copy enabled.
+ * ring: PGID_BCAST carries lrea and lrec, and has CPU copy enabled.
  */
 static int lan969x_rb_vlan_add(struct lan969x_redbox *redbox)
 {

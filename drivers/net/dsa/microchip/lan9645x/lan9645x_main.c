@@ -11,7 +11,6 @@
 #include "lan9645x_stats.h"
 #include "lan9645x_netlink_qos.h"
 #include "lan9645x_netlink_frer.h"
-#include "lan9645x_netlink_fp.h"
 #include "lan9645x_mrp.h"
 #include "lan9645x_vcap_utils.h"
 
@@ -138,21 +137,31 @@ static void lan9645x_free_irqs(struct lan9645x *lan9645x)
 static int lan9645x_request_irqs(struct lan9645x *lan9645x)
 {
 	struct device *dev = lan9645x->dev;
+	const char *name;
 	int err;
 
 	if (lan9645x->ptp) {
+		name = devm_kasprintf(dev, GFP_KERNEL, "lan9645x-%s-ptp",
+				      dev_name(dev->parent));
+		if (!name)
+			return -ENOMEM;
 		err = request_threaded_irq(lan9645x->ptp_irq, NULL,
 					   lan9645x_ptp_irq_handler,
-					   IRQF_ONESHOT, "lan9645x ptp irq",
-					   lan9645x);
+					   IRQF_ONESHOT, name, lan9645x);
 		if (err)
 			return dev_err_probe(dev, err, "Unable to use ptp irq");
 
 		if (lan9645x->ptp_ext_irq > 0) {
+			name = devm_kasprintf(dev, GFP_KERNEL,
+					      "lan9645x-%s-ptp-ext",
+					      dev_name(dev->parent));
+			if (!name) {
+				err = -ENOMEM;
+				goto err_free_ptp;
+			}
 			err = request_threaded_irq(lan9645x->ptp_ext_irq, NULL,
 						   lan9645x_ptp_ext_irq_handler,
-						   IRQF_ONESHOT,
-						   "lan9645x ptp-ext irq",
+						   IRQF_ONESHOT, name,
 						   lan9645x);
 			if (err) {
 				dev_err_probe(dev, err,
@@ -163,10 +172,15 @@ static int lan9645x_request_irqs(struct lan9645x *lan9645x)
 	}
 
 	if (lan9645x->ana_irq > 0) {
+		name = devm_kasprintf(dev, GFP_KERNEL, "lan9645x-%s-ana",
+				      dev_name(dev->parent));
+		if (!name) {
+			err = -ENOMEM;
+			goto err_free_ptp_ext;
+		}
 		err = request_threaded_irq(lan9645x->ana_irq, NULL,
 					   lan9645x_ana_irq_handler,
-					   IRQF_ONESHOT, "lan9645x ana irq",
-					   lan9645x);
+					   IRQF_ONESHOT, name, lan9645x);
 		if (err) {
 			dev_err_probe(dev, err, "Unable to use ana irq");
 			goto err_free_ptp_ext;
@@ -197,9 +211,8 @@ static void lan9645x_teardown(struct dsa_switch *ds)
 
 	debugfs_remove_recursive(lan9645x->debugfs_root);
 	lan9645x_devlink_sb_unregister(lan9645x);
-	lan9645x_netlink_fp_uninit();
-	lan9645x_netlink_frer_uninit();
-	lan9645x_netlink_qos_uninit();
+	lan9645x_qos_chip_uninit(lan9645x);
+	lan9645x_frer_chip_uninit(lan9645x);
 	lan9645x_taprio_deinit(lan9645x);
 	lan9645x_mrp_uninit(lan9645x);
 	lan9645x_afi_deinit(lan9645x);
@@ -557,6 +570,7 @@ static int lan9645x_setup(struct dsa_switch *ds)
 	struct lan9645x *lan9645x = ds->priv;
 	struct device *dev = lan9645x->dev;
 	u32 all_phys_ports, all_ports;
+	const char *dbg_name;
 	struct dsa_port *dp;
 	int err = 0;
 
@@ -566,7 +580,11 @@ static int lan9645x_setup(struct dsa_switch *ds)
 
 	lan9645x_reset_switch(lan9645x);
 
-	lan9645x->debugfs_root = debugfs_create_dir("lan9645x_sw", NULL);
+	dbg_name = devm_kasprintf(dev, GFP_KERNEL, "lan9645x_sw-%s",
+				  dev_name(dev->parent));
+	if (!dbg_name)
+		return -ENOMEM;
+	lan9645x->debugfs_root = debugfs_create_dir(dbg_name, NULL);
 
 	lan9645x->ports = devm_kcalloc(lan9645x->dev, lan9645x->num_phys_ports,
 				       sizeof(struct lan9645x_port *),
@@ -867,28 +885,22 @@ static int lan9645x_setup(struct dsa_switch *ds)
 
 	lan9645x_taprio_init(lan9645x);
 
-	err = lan9645x_netlink_qos_init(lan9645x);
+	err = lan9645x_frer_chip_init(lan9645x);
 	if (err) {
-		dev_err(dev, "Failed to init QOS netlink api. err=%d", err);
+		dev_err(dev, "Failed to init FRER chip state. err=%d", err);
 		goto err_taprio;
 	}
 
-	err = lan9645x_netlink_frer_init(lan9645x);
+	err = lan9645x_qos_chip_init(lan9645x);
 	if (err) {
-		dev_err(dev, "Failed to init FRER netlink api. err=%d", err);
-		goto err_netlink_qos;
-	}
-
-	err = lan9645x_netlink_fp_init(lan9645x);
-	if (err) {
-		dev_err(dev, "Failed to init Frame Preemption netlink api. err=%d", err);
-		goto err_netlink_frer;
+		dev_err(dev, "Failed to init QOS chip state. err=%d", err);
+		goto err_frer_chip;
 	}
 
 	err = lan9645x_devlink_sb_register(lan9645x);
 	if (err) {
 		dev_err(dev, "Failed to register devlink shared buffers. err=%d\n", err);
-		goto err_netlink_fp;
+		goto err_qos_chip;
 	}
 
 	err = lan9645x_request_irqs(lan9645x);
@@ -906,12 +918,10 @@ static int lan9645x_setup(struct dsa_switch *ds)
 
 err_devlink_sb:
 	lan9645x_devlink_sb_unregister(lan9645x);
-err_netlink_fp:
-	lan9645x_netlink_fp_uninit();
-err_netlink_frer:
-	lan9645x_netlink_frer_uninit();
-err_netlink_qos:
-	lan9645x_netlink_qos_uninit();
+err_qos_chip:
+	lan9645x_qos_chip_uninit(lan9645x);
+err_frer_chip:
+	lan9645x_frer_chip_uninit(lan9645x);
 err_taprio:
 	lan9645x_taprio_deinit(lan9645x);
 	lan9645x_mrp_uninit(lan9645x);
@@ -941,6 +951,25 @@ err_vcap:
 err_debugfs:
 	debugfs_remove_recursive(lan9645x->debugfs_root);
 	return err;
+}
+
+static int lan9645x_port_setup(struct dsa_switch *ds, int port)
+{
+	struct dsa_port *dp = dsa_to_port(ds, port);
+	struct lan9645x *lan9645x = ds->priv;
+	bool coma;
+
+	if (port >= LAN9645X_NUM_CUPHY)
+		return 0;
+
+	coma = !dsa_port_is_user(dp) ||
+	       lan9645x->ports[port]->phy_mode != PHY_INTERFACE_MODE_GMII;
+
+	lan_rmw(CHIP_TOP_CUPHY_PORT_CFG_COMA_MODE_SET(coma),
+		CHIP_TOP_CUPHY_PORT_CFG_COMA_MODE, lan9645x,
+		CHIP_TOP_CUPHY_PORT_CFG(port));
+
+	return 0;
 }
 
 static int lan9645x_port_set_mac_address(struct dsa_switch *ds, int port,
@@ -2571,7 +2600,7 @@ lan9645x_port_mrp_del_in_ring_role(struct dsa_switch *ds, int port,
 	return lan9645x_handle_mrp_in_role_del(ds->priv, port, mrp);
 }
 
-static const struct dsa_switch_ops lan9645x_switch_ops = {
+const struct dsa_switch_ops lan9645x_switch_ops = {
 	.get_tag_protocol		= lan9645x_get_tag_protocol,
 	.connect_tag_protocol		= lan9645x_connect_tag_protocol,
 
@@ -2580,6 +2609,7 @@ static const struct dsa_switch_ops lan9645x_switch_ops = {
 
 	.setup				= lan9645x_setup,
 	.teardown			= lan9645x_teardown,
+	.port_setup			= lan9645x_port_setup,
 
 	/* Phylink integration */
 	.phylink_get_caps		= lan9645x_port_phylink_get_caps,

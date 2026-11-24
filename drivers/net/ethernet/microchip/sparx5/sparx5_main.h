@@ -616,6 +616,9 @@ struct sparx5 {
 	DECLARE_BITMAP(bridge_fwd_mask, SPX5_PORTS);
 	DECLARE_BITMAP(bridge_lrn_mask, SPX5_PORTS);
 	DECLARE_BITMAP(bridge_learn_flag_mask, SPX5_PORTS);
+	DECLARE_BITMAP(bridge_uc_flood_mask, SPX5_PORTS);
+	DECLARE_BITMAP(bridge_mc_flood_mask, SPX5_PORTS);
+	DECLARE_BITMAP(bridge_bc_flood_mask, SPX5_PORTS);
 	DECLARE_BITMAP(bridge_psec_mask, SPX5_PORTS);
 	DECLARE_BITMAP(vlan_mask[VLAN_N_VID], SPX5_PORTS);
 	/* SW MAC table */
@@ -757,6 +760,8 @@ struct sparx5_mact_entry {
 
 int sparx5_mact_learn(struct sparx5 *sparx5, int port,
 		      const unsigned char mac[ETH_ALEN], u16 vid);
+int sparx5_mact_learn_dynamic(struct sparx5 *sparx5, int port,
+			      const unsigned char mac[ETH_ALEN], u16 vid);
 bool sparx5_mact_getnext(struct sparx5 *sparx5,
 			 unsigned char mac[ETH_ALEN], u16 *vid, u32 *pcfg2);
 int sparx5_mact_find(struct sparx5 *sparx5,
@@ -789,6 +794,7 @@ void sparx5_vlan_port_setup(struct sparx5 *sparx5, int portno);
 int sparx5_vlan_vid_add(struct sparx5_port *port, u16 vid, bool pvid,
 			bool untagged);
 int sparx5_vlan_vid_del(struct sparx5_port *port, u16 vid);
+void sparx5_vlan_port_flush(struct sparx5_port *port);
 void sparx5_vlan_port_apply(struct sparx5 *sparx5, struct sparx5_port *port);
 
 /* sparx5_calendar.c */
@@ -881,9 +887,8 @@ const char *sparx5_ptp_msg_type_str(struct sk_buff *skb);
 
 /* sparx5_netlink *.c */
 int sparx5_netlink_qos_init(struct sparx5 *sparx5);
-void sparx5_netlink_qos_uninit(void);
-int sparx5_netlink_fp_init(void);
-void sparx5_netlink_fp_uninit(void);
+void sparx5_netlink_qos_uninit(struct sparx5 *sparx5);
+void sparx5_netlink_frer_update_stats(struct sparx5 *sparx5);
 
 /* sparx5_vcap_impl.c */
 int sparx5_vcap_init(struct sparx5 *sparx5);
@@ -1113,11 +1118,6 @@ int sparx5_frer_vlan_cfg_set(struct sparx5 *sparx5, u16 vid,
 int sparx5_frer_vlan_cfg_get(struct sparx5 *sparx5, u16 vid,
 			     struct mchp_frer_vlan_cfg *cfg);
 
-/* sparx5_netlink_frer.c */
-int sparx5_netlink_frer_init(struct sparx5 *sparx5);
-void sparx5_netlink_frer_uninit(struct sparx5 *sparx5);
-void sparx5_netlink_frer_update_stats(struct sparx5 *sparx5);
-
 /* Needed for qos_debugfs */
 extern struct sparx5_pool_entry sparx5_psfp_sf_pool[SPX5_PSFP_SF_CNT];
 
@@ -1181,6 +1181,8 @@ int sparx5_handle_mdb_del(struct net_device *dev,
 			  const struct switchdev_obj_port_mdb *v);
 int sparx5_mdb_entries_clear(struct sparx5 *sparx5);
 int sparx5_mdb_entries_restore(struct sparx5 *sparx5);
+void sparx5_mdb_port_flush(struct sparx5_port *port);
+void sparx5_mdb_flush(struct sparx5 *sparx5);
 
 /* sparx5_watchdog.c */
 void sparx5_watchdog_init(struct sparx5 *sparx5);

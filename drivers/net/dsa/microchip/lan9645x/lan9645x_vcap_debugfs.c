@@ -6,6 +6,7 @@
 #include "lan9645x_vcap_ag_api.h"
 #include "vcap_api.h"
 #include "vcap_api_client.h"
+#include "lan9645x_vcap_utils.h"
 
 static void lan9645x_vcap_is1_port_keys(struct lan9645x_port *port,
 					struct vcap_admin *admin,
@@ -156,7 +157,7 @@ static void lan9645x_vcap_is2_port_keys(struct lan9645x_port *port,
 			out->prf(out->dst, "ipv4_tcp_udp");
 
 		out->prf(out->dst, "\n      ipv6: ");
-		switch (ANA_VCAP_S2_CFG_IP6_CFG_GET(val) & (0x3 << l)) {
+		switch (lan9645x_vcap_s2_ip6_cfg_get(val, l)) {
 		case VCAP_IS2_PS_IPV6_TCPUDP_OTHER:
 			out->prf(out->dst, "ipv6_tcp_udp");
 			break;
@@ -172,7 +173,7 @@ static void lan9645x_vcap_is2_port_keys(struct lan9645x_port *port,
 		}
 
 		out->prf(out->dst, "\n      ipv6_other: ");
-		switch (ANA_VCAP_S2_CFG_IP6_CFG_GET(val) & (0x3 << l)) {
+		switch (lan9645x_vcap_s2_ip6_cfg_get(val, l)) {
 		case VCAP_IS2_PS_IPV6_TCPUDP_OTHER:
 			out->prf(out->dst, "ipv6_other");
 			break;

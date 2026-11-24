@@ -52,8 +52,9 @@
  *   generation.
  * - LAN9645X_VCAP_CID_IS1_L2 (lookup 2), DMAC_VID keyset: pair/local-ring rules.
  * - Per-port S1 keyset selection is done in apply_*_port_cfg() via
- *   ANA_VCAP_CFG.S1_SMAC_ENA and ANA_VCAP_S1_CFG. The user can not currently
- *   reconfigure these (no tc template support yet), so the driver owns them.
+ *   ANA_VCAP_CFG.S1_SMAC_ENA and ANA_VCAP_S1_CFG. The driver claims the
+ *   lookups it reprograms on the ring and interlink ports, so tc chain
+ *   templates and filters on them are refused while HSR/PRP uses them.
  *
  * IS2 (ingress stage 2):
  * - VCAP_CID_INGRESS_STAGE2_L1 (lookup 1), MAC_ETYPE keyset: the SMAC-kill rule
@@ -918,6 +919,64 @@ void lan9645x_hsr_keyset_release(struct lan9645x_port *port,
 					     LAN9645X_KEYSET_OWNER_HSR);
 }
 
+static int lan9645x_hsr_tc_rule_check(void *arg, struct vcap_rule *vrule)
+{
+	int min_cid = *(int *)arg;
+
+	if ((vrule->user == VCAP_USER_TC || vrule->user == VCAP_USER_TC_EXTRA) &&
+	    vrule->vcap_chain_id >= min_cid &&
+	    vrule->vcap_chain_id < min_cid + VCAP_CID_LOOKUP_SIZE)
+		return -EBUSY;
+
+	return 0;
+}
+
+static int lan9645x_hsr_interlink_claim(struct lan9645x_port *port,
+					enum vcap_type vtype, int lookup,
+					int cid, struct netlink_ext_ack *extack)
+{
+	struct lan9645x *lan9645x = port->lan9645x;
+
+	if (vcap_rule_iter(lan9645x->vcap_ctrl, lan9645x_hsr_tc_rule_check,
+			   &cid)) {
+		NL_SET_ERR_MSG_FMT_MOD(extack,
+				       "VCAP %s lookup %d has tc filters, remove them first",
+				       vcap_type_name(lan9645x->vcap_ctrl, vtype),
+				       lookup);
+		return -EBUSY;
+	}
+
+	return lan9645x_vcap_keyset_claim(port, vtype, lookup,
+					  LAN9645X_KEYSET_OWNER_HSR, extack);
+}
+
+static int lan9645x_hsr_interlink_keyset_claim(struct lan9645x_port *port,
+					       struct netlink_ext_ack *extack)
+{
+	int err;
+
+	err = lan9645x_hsr_interlink_claim(port, VCAP_TYPE_IS1, 1,
+					   LAN9645X_VCAP_CID_IS1_L1, extack);
+	if (err)
+		return err;
+
+	err = lan9645x_hsr_interlink_claim(port, VCAP_TYPE_IS2, 1,
+					   LAN9645X_VCAP_CID_IS2_L1, extack);
+	if (err)
+		lan9645x_vcap_keyset_release(port, VCAP_TYPE_IS1, 1,
+					     LAN9645X_KEYSET_OWNER_HSR);
+
+	return err;
+}
+
+static void lan9645x_hsr_interlink_keyset_release(struct lan9645x_port *port)
+{
+	lan9645x_vcap_keyset_release(port, VCAP_TYPE_IS1, 1,
+				     LAN9645X_KEYSET_OWNER_HSR);
+	lan9645x_vcap_keyset_release(port, VCAP_TYPE_IS2, 1,
+				     LAN9645X_KEYSET_OWNER_HSR);
+}
+
 static void apply_ring_port_cfg(struct lan9645x *lan9645x, int port, int lan_id,
 				int lrea_port, u32 port_ab_mask, int net_id,
 				enum lan9645x_hsr_type type)
@@ -956,7 +1015,7 @@ static void apply_ring_port_cfg(struct lan9645x *lan9645x, int port, int lan_id,
 	/* Ingress redundancy-tag awareness: PRP or HSR, plus LAN-id / NET-id. */
 	lan_rmw(ANA_RED_CFG_PRP_AWARE_ENA_SET(type == LAN9645X_PRP) |
 		ANA_RED_CFG_HSR_AWARE_ENA_SET(type == LAN9645X_HSR) |
-		ANA_RED_CFG_LANID_SET(!lan_id) |
+		ANA_RED_CFG_LANID_SET(type == LAN9645X_HSR ? !lan_id : lan_id) |
 		ANA_RED_CFG_NETID_SET(net_id),
 		ANA_RED_CFG_PRP_AWARE_ENA |
 		ANA_RED_CFG_HSR_AWARE_ENA |
@@ -1129,7 +1188,6 @@ static void revert_interlink_port_cfg(struct lan9645x *lan9645x, int port)
 
 	/* Restore the default IS2 keyset on this port. */
 	lan9645x_is2_default_conf(lan9645x, S2_LOOKUP2, port);
-	lan9645x_hsr_keyset_release(lan9645x->ports[port], LAN9645X_HSR);
 
 	/* Clear all redundancy-tag awareness. */
 	lan_wr(0, lan9645x, ANA_RED_CFG(port));
@@ -1255,6 +1313,10 @@ int lan9645x_hsr_prp_interlink_add(struct lan9645x *lan9645x,
 		goto unlock;
 	}
 
+	err = lan9645x_hsr_interlink_keyset_claim(interlink, extack);
+	if (err)
+		goto unlock;
+
 	port_c = interlink->chip_port;
 	dev = lan9645x_chipport_to_ndev(lan9645x, port_c);
 
@@ -1352,6 +1414,7 @@ free_isdx:
 	lan9645x_stream_isdx_free(lan9645x, catch_all_isdx);
 fail:
 	h->port_c = -1;
+	lan9645x_hsr_interlink_keyset_release(interlink);
 unlock:
 	mutex_unlock(&h->lock);
 	return err;
@@ -1401,6 +1464,7 @@ int lan9645x_hsr_prp_interlink_del(struct lan9645x *lan9645x, int port,
 	vcap_del_rule(lan9645x->vcap_ctrl, dev, h->catch_all_vrule_id);
 
 	revert_interlink_port_cfg(lan9645x, port);
+	lan9645x_hsr_interlink_keyset_release(p);
 
 	lan9645x_npi_red_tag_ena(lan9645x, true);
 
@@ -1414,6 +1478,18 @@ int lan9645x_hsr_prp_interlink_del(struct lan9645x *lan9645x, int port,
 unlock:
 	mutex_unlock(&h->lock);
 	return err;
+}
+
+static void lan9645x_prp_ptp_update(struct lan9645x *lan9645x,
+				    struct lan9645x_port *p)
+{
+	int err;
+
+	err = lan9645x_ptp_traps_update(p);
+	if (err)
+		dev_warn(lan9645x->dev,
+			 "port %d: failed to update the PTP trap: %d, re-issue SIOCSHWTSTAMP\n",
+			 p->chip_port, err);
 }
 
 int lan9645x_hsr_prp_pair_add(struct lan9645x *lan9645x, struct lan9645x_port *lrea,
@@ -1460,7 +1536,7 @@ int lan9645x_hsr_prp_pair_add(struct lan9645x *lan9645x, struct lan9645x_port *l
 	h->ptp_ports = 0;
 	h->enabled = true;
 
-	if (lrea->ptp_rx_cmd || lreb->ptp_rx_cmd)
+	if (type == LAN9645X_HSR && (lrea->ptp_rx_cmd || lreb->ptp_rx_cmd))
 		dev_warn(lan9645x->dev,
 			 "hardware timestamping was enabled before the HSR ring; re-issue SIOCSHWTSTAMP on the ring ports to get PTP over HSR\n");
 
@@ -1581,6 +1657,11 @@ int lan9645x_hsr_prp_pair_add(struct lan9645x *lan9645x, struct lan9645x_port *l
 
 	mutex_unlock(&h->lock);
 
+	if (type == LAN9645X_PRP) {
+		lan9645x_prp_ptp_update(lan9645x, lrea);
+		lan9645x_prp_ptp_update(lan9645x, lreb);
+	}
+
 	return 0;
 
 mac_forget:
@@ -1589,6 +1670,7 @@ s1_normal_del:
 	vcap_del_rule(lan9645x->vcap_ctrl, lrea_dev, h->isdx_vrule_id);
 free_isdx:
 	lan9645x_stream_isdx_free(lan9645x, isdx);
+	h->enabled = false;
 mutex_unlock:
 	mutex_unlock(&h->lock);
 	return err;
@@ -1759,6 +1841,14 @@ int lan9645x_hsr_prp_pair_del(struct lan9645x *lan9645x, int port,
 	mutex_unlock(&lan9645x->mdb_lock);
 
 	h->enabled = false;
+	mutex_unlock(&h->lock);
+
+	if (type == LAN9645X_PRP) {
+		lan9645x_prp_ptp_update(lan9645x, lrea);
+		lan9645x_prp_ptp_update(lan9645x, lreb);
+	}
+
+	return err;
 unlock:
 	mutex_unlock(&h->lock);
 	return err;

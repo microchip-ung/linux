@@ -1135,8 +1135,8 @@ int lan9645x_stats_alloc(struct lan9645x *lan9645x)
 			return err;
 	}
 
-	stats->queue = alloc_ordered_workqueue("%s-stats", 0,
-					       dev_name(lan9645x->dev));
+	stats->queue = alloc_ordered_workqueue("lan9645x-%s-stats", 0,
+					       dev_name(lan9645x->dev->parent));
 	if (!stats->queue)
 		return -ENOMEM;
 

@@ -46,7 +46,8 @@ static int lan9645x_ptp_add_trap(struct lan9645x_port *port,
 				 int (*add_ptp_key)(struct vcap_rule *vrule,
 						    struct lan9645x_port*),
 				 u32 rule_id,
-				 u16 proto)
+				 u16 proto,
+				 bool dupl_disc_dis)
 {
 	struct lan9645x *lan9645x = port->lan9645x;
 	struct vcap_rule *vrule;
@@ -86,6 +87,9 @@ static int lan9645x_ptp_add_trap(struct lan9645x_port *port,
 
 	err = vcap_rule_add_action_bit(vrule, VCAP_AF_CPU_COPY_ENA, VCAP_BIT_1);
 	err |= vcap_rule_add_action_u32(vrule, VCAP_AF_MASK_MODE, PERMIT_MASK);
+	if (dupl_disc_dis)
+		err |= vcap_rule_add_action_bit(vrule, VCAP_AF_DUPL_DISC_DIS,
+						VCAP_BIT_1);
 	err |= vcap_val_rule(vrule, proto);
 	if (err)
 		goto free_rule;
@@ -156,112 +160,97 @@ static int lan9645x_ptp_add_ip_general_key(struct vcap_rule *vrule,
 		vcap_rule_add_key_bit(vrule, VCAP_KF_TCP_IS, VCAP_BIT_0);
 }
 
-static int lan9645x_ptp_add_l2_rule(struct lan9645x_port *port)
+struct lan9645x_ptp_trap {
+	int (*add_key)(struct vcap_rule *vrule, struct lan9645x_port *port);
+	u32 rule_id;
+	u32 prp_rule_id;
+	u16 proto;
+};
+
+static const struct lan9645x_ptp_trap lan9645x_ptp_traps[] = {
+	{ lan9645x_ptp_add_l2_key, LAN9645X_VCAP_L2_PTP_TRAP,
+	  LAN9645X_VCAP_L2_PRP_PTP_TRAP, ETH_P_ALL },
+	{ lan9645x_ptp_add_ip_event_key, LAN9645X_VCAP_IPV4_EV_PTP_TRAP,
+	  LAN9645X_VCAP_IPV4_EV_PRP_PTP_TRAP, ETH_P_IP },
+	{ lan9645x_ptp_add_ip_general_key, LAN9645X_VCAP_IPV4_GEN_PTP_TRAP,
+	  LAN9645X_VCAP_IPV4_GEN_PRP_PTP_TRAP, ETH_P_IP },
+	{ lan9645x_ptp_add_ip_event_key, LAN9645X_VCAP_IPV6_EV_PTP_TRAP,
+	  LAN9645X_VCAP_IPV6_EV_PRP_PTP_TRAP, ETH_P_IPV6 },
+	{ lan9645x_ptp_add_ip_general_key, LAN9645X_VCAP_IPV6_GEN_PTP_TRAP,
+	  LAN9645X_VCAP_IPV6_GEN_PRP_PTP_TRAP, ETH_P_IPV6 },
+};
+
+static int lan9645x_ptp_del_trap_quiet(struct lan9645x_port *port, u32 rule_id)
 {
-	return lan9645x_ptp_add_trap(port, lan9645x_ptp_add_l2_key,
-				     LAN9645X_VCAP_L2_PTP_TRAP, ETH_P_ALL);
+	int err = lan9645x_ptp_del_trap(port, rule_id);
+
+	return err == -EEXIST ? 0 : err;
 }
 
-static int lan9645x_ptp_add_ipv4_rules(struct lan9645x_port *port)
+static int lan9645x_ptp_set_trap(struct lan9645x_port *port,
+				 const struct lan9645x_ptp_trap *t)
 {
+	bool prp = lan9645x_port_is_prp(port);
 	int err;
 
-	err = lan9645x_ptp_add_trap(port, lan9645x_ptp_add_ip_event_key,
-				    LAN9645X_VCAP_IPV4_EV_PTP_TRAP, ETH_P_IP);
+	err = lan9645x_ptp_add_trap(port, t->add_key,
+				    prp ? t->prp_rule_id : t->rule_id,
+				    t->proto, prp);
 	if (err)
 		return err;
 
-	err = lan9645x_ptp_add_trap(port, lan9645x_ptp_add_ip_general_key,
-				    LAN9645X_VCAP_IPV4_GEN_PTP_TRAP, ETH_P_IP);
-	if (err)
-		lan9645x_ptp_del_trap(port, LAN9645X_VCAP_IPV4_EV_PTP_TRAP);
-
-	return err;
+	return lan9645x_ptp_del_trap_quiet(port, prp ? t->rule_id :
+						       t->prp_rule_id);
 }
 
-static int lan9645x_ptp_add_ipv6_rules(struct lan9645x_port *port)
+static int lan9645x_ptp_del_trap_pair(struct lan9645x_port *port,
+				      const struct lan9645x_ptp_trap *t)
 {
-	int err;
+	int err, err_prp;
 
-	err = lan9645x_ptp_add_trap(port, lan9645x_ptp_add_ip_event_key,
-				    LAN9645X_VCAP_IPV6_EV_PTP_TRAP, ETH_P_IPV6);
-	if (err)
-		return err;
+	err = lan9645x_ptp_del_trap_quiet(port, t->rule_id);
+	err_prp = lan9645x_ptp_del_trap_quiet(port, t->prp_rule_id);
 
-	err = lan9645x_ptp_add_trap(port, lan9645x_ptp_add_ip_general_key,
-				    LAN9645X_VCAP_IPV6_GEN_PTP_TRAP, ETH_P_IPV6);
-	if (err)
-		lan9645x_ptp_del_trap(port, LAN9645X_VCAP_IPV6_EV_PTP_TRAP);
-
-	return err;
+	return err ?: err_prp;
 }
 
-static int lan9645x_ptp_del_l2_rule(struct lan9645x_port *port)
+static int lan9645x_ptp_add_traps(struct lan9645x_port *port, bool unwind)
 {
-	return lan9645x_ptp_del_trap(port, LAN9645X_VCAP_L2_PTP_TRAP);
-}
+	int i, err;
 
-static int lan9645x_ptp_del_ipv4_rules(struct lan9645x_port *port)
-{
-	int err;
+	for (i = 0; i < ARRAY_SIZE(lan9645x_ptp_traps); i++) {
+		err = lan9645x_ptp_set_trap(port, &lan9645x_ptp_traps[i]);
+		if (err)
+			goto err_del;
+	}
 
-	err = lan9645x_ptp_del_trap(port, LAN9645X_VCAP_IPV4_EV_PTP_TRAP);
-	if (err)
-		return err;
+	return 0;
 
-	return lan9645x_ptp_del_trap(port, LAN9645X_VCAP_IPV4_GEN_PTP_TRAP);
-}
-
-static int lan9645x_ptp_del_ipv6_rules(struct lan9645x_port *port)
-{
-	int err;
-
-	err = lan9645x_ptp_del_trap(port, LAN9645X_VCAP_IPV6_EV_PTP_TRAP);
-	if (err)
-		return err;
-
-	return lan9645x_ptp_del_trap(port, LAN9645X_VCAP_IPV6_GEN_PTP_TRAP);
-}
-
-static int lan9645x_ptp_add_traps(struct lan9645x_port *port)
-{
-	int err;
-
-	err = lan9645x_ptp_add_l2_rule(port);
-	if (err)
-		goto err_l2;
-
-	err = lan9645x_ptp_add_ipv4_rules(port);
-	if (err)
-		goto err_ipv4;
-
-	err = lan9645x_ptp_add_ipv6_rules(port);
-	if (err)
-		goto err_ipv6;
-
-	return err;
-
-err_ipv6:
-	lan9645x_ptp_del_ipv4_rules(port);
-err_ipv4:
-	lan9645x_ptp_del_l2_rule(port);
-err_l2:
+err_del:
+	for (; unwind && i >= 0; i--)
+		lan9645x_ptp_del_trap_pair(port, &lan9645x_ptp_traps[i]);
 	return err;
 }
 
 static int lan9645x_ptp_del_traps(struct lan9645x_port *port)
 {
-	int err;
+	int i, err, ret = 0;
 
-	err = lan9645x_ptp_del_l2_rule(port);
-	if (err)
-		return err;
+	for (i = 0; i < ARRAY_SIZE(lan9645x_ptp_traps); i++) {
+		err = lan9645x_ptp_del_trap_pair(port, &lan9645x_ptp_traps[i]);
+		if (err && !ret)
+			ret = err;
+	}
 
-	err = lan9645x_ptp_del_ipv4_rules(port);
-	if (err)
-		return err;
+	return ret;
+}
 
-	return lan9645x_ptp_del_ipv6_rules(port);
+int lan9645x_ptp_traps_update(struct lan9645x_port *port)
+{
+	if (!port->ptp_rx_cmd)
+		return 0;
+
+	return lan9645x_ptp_add_traps(port, false);
 }
 
 static int lan9645x_ptp_setup_traps(struct lan9645x_port *port,
@@ -270,7 +259,7 @@ static int lan9645x_ptp_setup_traps(struct lan9645x_port *port,
 	if (cfg->rx_filter == HWTSTAMP_FILTER_NONE)
 		return lan9645x_ptp_del_traps(port);
 	else
-		return lan9645x_ptp_add_traps(port);
+		return lan9645x_ptp_add_traps(port, true);
 }
 
 static int lan9645x_ptp_apply_cfg(struct lan9645x *lan9645x, int port,

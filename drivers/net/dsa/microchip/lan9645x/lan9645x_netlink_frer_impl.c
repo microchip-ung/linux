@@ -251,6 +251,9 @@ int lan9645x_frer_isdx_free(struct lan9645x_nl_frer *frer, u32 isdx)
 {
 	struct lan9645x *lan9645x = frer->lan9645x;
 
+	if (isdx >= LAN9645X_ISDX_MAX)
+		return -EINVAL;
+
 	lan9645x_stream_isdx_free(lan9645x, isdx);
 
 	return 0;
@@ -384,10 +387,10 @@ int lan9645x_frer_init(struct lan9645x_nl_frer *frer)
 	mutex_init(&frer->cnt_lock);
 
 	/* Set FRER TicksPerSecond to 1000 */
-	/* Formular: val = ClockFrequency / (TicsPerSecond * 8 * 512) */
+	/* Formula: val = ClockFrequency / (TicksPerSecond * 8 * NUM_MSI) */
 	val = 1000000000000;
 	do_div(val, lan9645x_ptp_get_period_ps());
-	do_div(val, 1000 * 8 * 512);
+	val = DIV_ROUND_CLOSEST_ULL(val, 1000 * 8 * LAN9645X_FRER_NUM_MSI);
 	lan_wr(QSYS_FRER_CFG_WATCHDOG_PRESCALER_SET(val),
 	       lan9645x, QSYS_FRER_CFG);
 
@@ -851,4 +854,32 @@ int lan9645x_frer_vlan_cfg_set(struct lan9645x_nl_frer *frer,
 	lan9645x->vlans[vid].lrn_dis = cfg->learn_disable;
 
 	return lan9645x_vlan_hw_wr(lan9645x, vid);
+}
+
+int lan9645x_frer_chip_init(struct lan9645x *lan9645x)
+{
+	struct lan9645x_nl_frer *frer;
+	int err;
+
+	frer = devm_kzalloc(lan9645x->dev, sizeof(*frer), GFP_KERNEL);
+	if (!frer)
+		return -ENOMEM;
+
+	frer->lan9645x = lan9645x;
+	lan9645x->frer = frer;
+
+	err = lan9645x_frer_init(frer);
+	if (err) {
+		lan9645x->frer = NULL;
+		return err;
+	}
+	return 0;
+}
+
+void lan9645x_frer_chip_uninit(struct lan9645x *lan9645x)
+{
+	if (!lan9645x->frer)
+		return;
+	lan9645x_frer_deinit(lan9645x->frer);
+	lan9645x->frer = NULL;
 }

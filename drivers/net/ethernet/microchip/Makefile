@@ -14,6 +14,7 @@ obj-$(CONFIG_MICROCHIP_CORETSE) += coretse/
 obj-$(CONFIG_MICROCHIP_CORETSN) += coretsn/
 obj-$(CONFIG_LAN966X_SWITCH_APPL) += lan966x/
 obj-$(CONFIG_SPARX5_SWITCH) += sparx5/
+obj-$(CONFIG_MCHP_QOS_NL) += mchp_qos_nl.o
 obj-$(CONFIG_VCAP) += vcap/
 obj-$(CONFIG_FDMA) += fdma/
 obj-$(CONFIG_AFI) += afi/

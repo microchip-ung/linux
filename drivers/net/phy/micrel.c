@@ -508,6 +508,7 @@ struct kszphy_priv {
 	struct kszphy_phy_stats phy_stats;
 
 	int rev;
+	bool lp;
 	struct delayed_work phy_aneg_work;
 	struct delayed_work phy_force_work;
 	uint8_t check_link;
@@ -3071,9 +3072,16 @@ static int ksz886x_cable_test_get_status(struct phy_device *phydev,
 #define LAN8814_ANALOG_CONTROL_1			0x01
 #define LAN8814_ANALOG_CONTROL_1_PLL_TRIM		0x2
 
+#define LAN8814_ANALOG_CONTROL_4			0x04
+#define LAN8814_ANALOG_CONTROL_4_VAL			0x81e0
+#define LAN8814_ANALOG_CONTROL_4_LP_VAL			0x00fd
+
 #define LAN8814_ANALOG_CONTROL_10			0x0d
 #define LAN8814_ANALOG_CONTROL_10_PLL_DIV		0x1
 #define LAN8814_ANALOG_CONTROL_10_PLL_DIV_MASK		GENMASK(1, 0)
+
+#define LAN8814_STRAP_STATUS_2				0x01
+#define LAN8814_STRAP_STATUS_2_BOND_MASK		GENMASK(3, 0)
 
 #define LAN8814_OPERATION_MODE_STRAP_LOW		0x02
 #define LAN8814_OPERATION_MODE_STRAP_LOW_GMII_MODE_	BIT(1)
@@ -3199,6 +3207,42 @@ static int lan8814_rev_workaround(struct phy_device *phydev)
 	val &= ~LAN8814_ANALOG_CONTROL_10_PLL_DIV_MASK;
 	val |= LAN8814_ANALOG_CONTROL_10_PLL_DIV;
 	lanphy_write_page_reg(phydev, 29, LAN8814_ANALOG_CONTROL_10, val);
+
+	/* Clause 14 UNH fix. The low power variant of the PHY requires a
+	 * different analog configuration
+	 */
+	lanphy_write_page_reg(phydev, LAN8814_PAGE_POWER_REGS,
+			      LAN8814_ANALOG_CONTROL_4,
+			      priv->lp ? LAN8814_ANALOG_CONTROL_4_LP_VAL :
+					 LAN8814_ANALOG_CONTROL_4_VAL);
+
+	return 0;
+}
+
+static int lan8814_detect_lp(struct phy_device *phydev)
+{
+	struct kszphy_priv *priv = phydev->priv;
+	int ret;
+
+	ret = lanphy_read_page_reg(phydev, LAN8814_PAGE_COMMON_REGS,
+				   LAN8814_STRAP_STATUS_2);
+	if (ret < 0)
+		return ret;
+
+	/* The register description marks these bond values as reserved, but
+	 * according to the datasheet they identify the LAN8814LP devices
+	 */
+	switch (FIELD_GET(LAN8814_STRAP_STATUS_2_BOND_MASK, ret)) {
+	case 0x4:
+	case 0x5:
+	case 0xc:
+	case 0xd:
+		priv->lp = true;
+		break;
+	default:
+		priv->lp = false;
+		break;
+	}
 
 	return 0;
 }
@@ -5112,6 +5156,10 @@ static int lan8814_probe(struct phy_device *phydev)
 	priv->phydev = phydev;
 
 	kszphy_parse_led_mode(phydev);
+
+	err = lan8814_detect_lp(phydev);
+	if (err)
+		return err;
 
 	/* Strap-in value for PHY address, below register read gives starting
 	 * phy address value
