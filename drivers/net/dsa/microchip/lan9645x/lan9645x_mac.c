@@ -113,6 +113,8 @@ static int __lan9645x_mact_learn_cpu_copy(struct lan9645x *lan9645x, int port,
 					  enum macaccess_entry_type type,
 					  bool cpu_copy)
 {
+	int err;
+
 	lockdep_assert_held(&lan9645x->mact_lock);
 
 	lan9645x_mac_select(lan9645x, addr, vid);
@@ -124,7 +126,16 @@ static int __lan9645x_mact_learn_cpu_copy(struct lan9645x *lan9645x, int port,
 	       ANA_MACACCESS_MAC_TABLE_CMD_SET(CMD_LEARN),
 	       lan9645x, ANA_MACACCESS);
 
-	return lan9645x_mac_wait_for_completion(lan9645x, NULL);
+	err = lan9645x_mac_wait_for_completion(lan9645x, NULL);
+	if (err)
+		return err;
+
+	if (ANA_ANEVENTS_CPU_LEARN_FAILED_GET(lan_rd(lan9645x, ANA_ANEVENTS))) {
+		lan_wr(ANA_ANEVENTS_CPU_LEARN_FAILED, lan9645x, ANA_ANEVENTS);
+		return -ENOSPC;
+	}
+
+	return 0;
 }
 
 int lan9645x_mact_learn_cpu_copy(struct lan9645x *lan9645x, int port,
@@ -207,6 +218,8 @@ void lan9645x_mac_init(struct lan9645x *lan9645x)
 	if (lan9645x_rd_poll_timeout(lan9645x, ANA_MACACCESS, val,
 				     ANA_MACACCESS_MAC_TABLE_CMD_GET(val) == CMD_IDLE))
 		dev_err(lan9645x->dev, "Failed to clear mac table\n");
+
+	lan_wr(ANA_ANEVENTS_CPU_LEARN_FAILED, lan9645x, ANA_ANEVENTS);
 
 	mutex_init(&lan9645x->mact_lock);
 	mutex_init(&lan9645x->fwd_domain_lock);
