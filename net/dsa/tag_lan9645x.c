@@ -199,8 +199,10 @@ static struct sk_buff *lan9645x_xmit(struct sk_buff *skb, struct net_device *nde
 	int src_port;
 	void *ifh;
 
-	lan9645x_xmit_get_vlan_info(skb, dsa_port_bridge_dev_get(dp), &vlan_tci,
-				    &tag_type);
+	skb = lan9645x_xmit_get_vlan_info(skb, dsa_port_bridge_dev_get(dp),
+					  &vlan_tci, &tag_type);
+	if (!skb)
+		return NULL;
 
 	if (__skb_put_padto(skb, ETH_ZLEN, false))
 		return NULL;
