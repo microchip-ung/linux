@@ -568,6 +568,25 @@ void sparx5_ptp_txtstamp_release(struct sparx5_port *port,
 	spin_unlock_irqrestore(&sparx5->ptp_ts_id_lock, flags);
 }
 
+static void sparx5_ptp_tod_save(struct sparx5 *sparx5, int dom)
+{
+	const struct sparx5_consts *consts = sparx5->data->consts;
+
+	lockdep_assert_held(&sparx5->ptp_clock_lock);
+
+	spx5_rmw(PTP_PTP_PIN_CFG_PTP_PIN_ACTION_SET(PTP_PIN_ACTION_IDLE) |
+		 PTP_PTP_PIN_CFG_PTP_PIN_DOM_SET(dom) |
+		 PTP_PTP_PIN_CFG_PTP_PIN_SYNC_SET(0),
+		 PTP_PTP_PIN_CFG_PTP_PIN_ACTION |
+		 PTP_PTP_PIN_CFG_PTP_PIN_DOM |
+		 PTP_PTP_PIN_CFG_PTP_PIN_SYNC,
+		 sparx5, PTP_PTP_PIN_CFG(consts->tod_pin));
+
+	spx5_rmw(PTP_PTP_PIN_CFG_PTP_PIN_ACTION_SET(PTP_PIN_ACTION_SAVE),
+		 PTP_PTP_PIN_CFG_PTP_PIN_ACTION,
+		 sparx5, PTP_PTP_PIN_CFG(consts->tod_pin));
+}
+
 void sparx5_ptp_get_hwtimestamp(struct sparx5 *sparx5,
 			    struct timespec64 *ts,
 			    u32 nsec)
@@ -579,13 +598,7 @@ void sparx5_ptp_get_hwtimestamp(struct sparx5 *sparx5,
 
 	spin_lock_irqsave(&sparx5->ptp_clock_lock, flags);
 
-	spx5_rmw(PTP_PTP_PIN_CFG_PTP_PIN_ACTION_SET(PTP_PIN_ACTION_SAVE) |
-		 PTP_PTP_PIN_CFG_PTP_PIN_DOM_SET(SPARX5_PHC_PORT) |
-		 PTP_PTP_PIN_CFG_PTP_PIN_SYNC_SET(0),
-		 PTP_PTP_PIN_CFG_PTP_PIN_ACTION |
-		 PTP_PTP_PIN_CFG_PTP_PIN_DOM |
-		 PTP_PTP_PIN_CFG_PTP_PIN_SYNC,
-		 sparx5, PTP_PTP_PIN_CFG(consts->tod_pin));
+	sparx5_ptp_tod_save(sparx5, SPARX5_PHC_PORT);
 
 	ts->tv_sec = spx5_rd(sparx5, PTP_PTP_TOD_SEC_LSB(consts->tod_pin));
 	curr_nsec = spx5_rd(sparx5, PTP_PTP_TOD_NSEC(consts->tod_pin));
@@ -792,13 +805,7 @@ int sparx5_ptp_gettime64(struct ptp_clock_info *ptp, struct timespec64 *ts)
 
 	spin_lock_irqsave(&sparx5->ptp_clock_lock, flags);
 
-	spx5_rmw(PTP_PTP_PIN_CFG_PTP_PIN_ACTION_SET(PTP_PIN_ACTION_SAVE) |
-		 PTP_PTP_PIN_CFG_PTP_PIN_DOM_SET(phc->index) |
-		 PTP_PTP_PIN_CFG_PTP_PIN_SYNC_SET(0),
-		 PTP_PTP_PIN_CFG_PTP_PIN_ACTION |
-		 PTP_PTP_PIN_CFG_PTP_PIN_DOM |
-		 PTP_PTP_PIN_CFG_PTP_PIN_SYNC,
-		 sparx5, PTP_PTP_PIN_CFG(consts->tod_pin));
+	sparx5_ptp_tod_save(sparx5, phc->index);
 
 	s = spx5_rd(sparx5, PTP_PTP_TOD_SEC_MSB(consts->tod_pin));
 	s <<= 32;
