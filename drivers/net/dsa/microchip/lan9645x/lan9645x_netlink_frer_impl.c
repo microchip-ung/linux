@@ -203,6 +203,67 @@ static int get_port_mask(struct net_device *dev1, struct net_device *dev2,
 	return  0;
 }
 
+static bool lan9645x_frer_offloads_bridge(struct lan9645x *lan9645x,
+					  const struct net_device *br)
+{
+	struct dsa_port *dp;
+
+	dsa_switch_for_each_user_port(dp, lan9645x->ds)
+		if (dsa_port_offloads_bridge_dev(dp, br))
+			return true;
+
+	return false;
+}
+
+static int lan9645x_frer_ms_chip_port(struct lan9645x *lan9645x,
+				      struct net_device *dev,
+				      bool require_offload)
+{
+	struct lan9645x_port *p;
+
+	if (netif_is_bridge_master(dev)) {
+		if (require_offload &&
+		    !lan9645x_frer_offloads_bridge(lan9645x, dev))
+			return -EOPNOTSUPP;
+		return lan9645x->npi;
+	}
+
+	p = lan9645x_port_from_netdev(dev);
+	if (!p)
+		return -EOPNOTSUPP;
+
+	return p->chip_port;
+}
+
+static int lan9645x_frer_ms_port_mask(struct lan9645x *lan9645x,
+				      struct net_device *dev1,
+				      struct net_device *dev2, u16 *port_mask)
+{
+	struct net_device *devs[] = { dev1, dev2 };
+	int i, chip_port;
+
+	*port_mask = 0;
+
+	for (i = 0; i < ARRAY_SIZE(devs); i++) {
+		if (!devs[i])
+			continue;
+
+		chip_port = lan9645x_frer_ms_chip_port(lan9645x, devs[i], true);
+		if (chip_port < 0)
+			return chip_port;
+
+		if (*port_mask & BIT(chip_port)) {
+			dev_err(lan9645x->dev,
+				"Both devices map to chip port %d\n", chip_port);
+			return -EINVAL;
+		}
+
+		*port_mask |= BIT(chip_port);
+	}
+
+	return 0;
+}
+
 int lan9645x_frer_ms_alloc(struct lan9645x_nl_frer *frer,
 			   struct net_device *dev1,
 			   struct net_device *dev2,
@@ -214,7 +275,7 @@ int lan9645x_frer_ms_alloc(struct lan9645x_nl_frer *frer,
 
 	ASSERT_RTNL();
 
-	err = get_port_mask(dev1, dev2, &port_mask);
+	err = lan9645x_frer_ms_port_mask(lan9645x, dev1, dev2, &port_mask);
 	if (err)
 		return err;
 
@@ -466,8 +527,7 @@ void lan9645x_frer_deinit(struct lan9645x_nl_frer *frer)
 /* Check if ms_id is within limits and if port is part of member stream */
 /* Returns port index or negative error code */
 static int lan9645x_frer_ms_check(struct lan9645x_nl_frer *frer,
-				  struct lan9645x_port *port,
-				  const u16 ms_id)
+				  int port, const u16 ms_id)
 {
 	u16 alloc_ix = ms_id / MCHP_FRER_MAX_PORTS;
 	struct lan9645x *lan9645x = frer->lan9645x;
@@ -488,14 +548,14 @@ static int lan9645x_frer_ms_check(struct lan9645x_nl_frer *frer,
 	port_mask = frer->ms_adm[alloc_ix].port_mask;
 
 	/* Check if port is part of member stream */
-	if (!(port_mask & BIT(port->chip_port))) {
+	if (!(port_mask & BIT(port))) {
 		dev_err(lan9645x->dev, "Port is not member of ms_id %d\n",
 			ms_id);
 		return -EINVAL;
 	}
 
 	for_each_set_bit(chip_port, &port_mask, NUM_PHYS_PORTS) {
-		if (chip_port == port->chip_port)
+		if (chip_port == port)
 			break;
 		ix++;
 	}
@@ -513,17 +573,16 @@ int lan9645x_frer_ms_cfg_get(struct lan9645x_nl_frer *frer,
 			     struct mchp_frer_stream_cfg *const cfg)
 {
 	struct lan9645x *lan9645x = frer->lan9645x;
-	struct lan9645x_port *p;
-	int i;
+	int chip_port, i;
 
 	ASSERT_RTNL();
 	dev_dbg(lan9645x->dev, "dev %s ms_id %u\n", dev->name, ms_id);
 
-	p = lan9645x_port_from_netdev(dev);
-	if (!p)
-		return -EOPNOTSUPP;
+	chip_port = lan9645x_frer_ms_chip_port(lan9645x, dev, false);
+	if (chip_port < 0)
+		return chip_port;
 
-	i = lan9645x_frer_ms_check(frer, p, ms_id);
+	i = lan9645x_frer_ms_check(frer, chip_port, ms_id);
 	if (i < 0)
 		return i;
 
@@ -536,8 +595,7 @@ int lan9645x_frer_ms_cfg_set(struct lan9645x_nl_frer *frer,
 			     struct mchp_frer_stream_cfg *const cfg)
 {
 	struct lan9645x *lan9645x = frer->lan9645x;
-	struct lan9645x_port *p;
-	int i;
+	int chip_port, i;
 
 	ASSERT_RTNL();
 	dev_dbg(lan9645x->dev,
@@ -546,9 +604,9 @@ int lan9645x_frer_ms_cfg_set(struct lan9645x_nl_frer *frer,
 		(cfg->alg == MCHP_FRER_REC_ALG_VECTOR) ? "V" : "M", cfg->hlen,
 		cfg->reset_time, cfg->take_no_seq, cfg->cs_id);
 
-	p = lan9645x_port_from_netdev(dev);
-	if (!p)
-		return -EOPNOTSUPP;
+	chip_port = lan9645x_frer_ms_chip_port(lan9645x, dev, false);
+	if (chip_port < 0)
+		return chip_port;
 
 	if (cfg->alg != MCHP_FRER_REC_ALG_VECTOR &&
 	    cfg->alg != MCHP_FRER_REC_ALG_MATCH) {
@@ -579,7 +637,7 @@ int lan9645x_frer_ms_cfg_set(struct lan9645x_nl_frer *frer,
 		return -EINVAL;
 	}
 
-	i = lan9645x_frer_ms_check(frer, p, ms_id);
+	i = lan9645x_frer_ms_check(frer, chip_port, ms_id);
 	if (i < 0)
 		return i;
 
@@ -642,17 +700,16 @@ int lan9645x_frer_ms_cnt_get(struct lan9645x_nl_frer *frer,
 			     struct mchp_frer_cnt *const cnt)
 {
 	struct lan9645x *lan9645x = frer->lan9645x;
-	struct lan9645x_port *p;
+	int chip_port, i;
 	u16 id;
-	int i;
 
 	dev_dbg(lan9645x->dev, "dev %s ms_id %u\n", dev->name, ms_id);
 
-	p = lan9645x_port_from_netdev(dev);
-	if (!p)
-		return -EOPNOTSUPP;
+	chip_port = lan9645x_frer_ms_chip_port(lan9645x, dev, false);
+	if (chip_port < 0)
+		return chip_port;
 
-	i = lan9645x_frer_ms_check(frer, p, ms_id);
+	i = lan9645x_frer_ms_check(frer, chip_port, ms_id);
 	if (i < 0)
 		return i;
 
@@ -669,17 +726,16 @@ int lan9645x_frer_ms_cnt_clear(struct lan9645x_nl_frer *frer,
 {
 	struct lan9645x *lan9645x = frer->lan9645x;
 	struct mchp_frer_cnt *cnt;
-	struct lan9645x_port *p;
+	int chip_port, i;
 	u16 id;
-	int i;
 
 	dev_dbg(lan9645x->dev, "dev %s ms_id %u\n", dev->name, ms_id);
 
-	p = lan9645x_port_from_netdev(dev);
-	if (!p)
-		return -EOPNOTSUPP;
+	chip_port = lan9645x_frer_ms_chip_port(lan9645x, dev, false);
+	if (chip_port < 0)
+		return chip_port;
 
-	i = lan9645x_frer_ms_check(frer, p, ms_id);
+	i = lan9645x_frer_ms_check(frer, chip_port, ms_id);
 	if (i < 0)
 		return i;
 
