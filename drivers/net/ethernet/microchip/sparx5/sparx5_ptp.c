@@ -777,6 +777,7 @@ static int sparx5_ptp_settime64(struct ptp_clock_info *ptp,
 	spx5_wr(lower_32_bits(ts->tv_sec),
 		sparx5, PTP_PTP_TOD_SEC_LSB(consts->tod_pin));
 	spx5_wr(ts->tv_nsec, sparx5, PTP_PTP_TOD_NSEC(consts->tod_pin));
+	spx5_wr(0, sparx5, PTP_PTP_TOD_NSEC_FRAC(consts->tod_pin));
 
 	/* Apply new values */
 	spx5_rmw(PTP_PTP_PIN_CFG_PTP_PIN_ACTION_SET(PTP_PIN_ACTION_LOAD) |
@@ -850,6 +851,7 @@ static int sparx5_ptp_adjtime(struct ptp_clock_info *ptp, s64 delta)
 
 		spx5_wr(PTP_PTP_TOD_NSEC_PTP_TOD_NSEC_SET(delta),
 			sparx5, PTP_PTP_TOD_NSEC(consts->tod_pin));
+		spx5_wr(0, sparx5, PTP_PTP_TOD_NSEC_FRAC(consts->tod_pin));
 
 		/* Adjust time with the value of PTP_TOD_NSEC */
 		spx5_rmw(PTP_PTP_PIN_CFG_PTP_PIN_ACTION_SET(PTP_PIN_ACTION_DELTA) |
