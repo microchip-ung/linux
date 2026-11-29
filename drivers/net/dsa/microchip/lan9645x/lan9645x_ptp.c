@@ -886,6 +886,7 @@ static int lan9645x_ptp_settime64(struct ptp_clock_info *ptp,
 	lan_wr(lower_32_bits(ts->tv_sec),
 	       lan9645x, PTP_TOD_SEC_LSB(TOD_ACC_PIN));
 	lan_wr(ts->tv_nsec, lan9645x, PTP_TOD_NSEC(TOD_ACC_PIN));
+	lan_wr(0, lan9645x, PTP_TOD_NSEC_FRAC(TOD_ACC_PIN));
 
 	/* Apply new values */
 	lan_rmw(PTP_PIN_CFG_PIN_ACTION_SET(PTP_PIN_ACTION_LOAD) |
@@ -955,6 +956,7 @@ static int lan9645x_ptp_adjtime(struct ptp_clock_info *ptp, s64 delta)
 
 		lan_wr(PTP_TOD_NSEC_TOD_NSEC_SET(delta),
 		       lan9645x, PTP_TOD_NSEC(TOD_ACC_PIN));
+		lan_wr(0, lan9645x, PTP_TOD_NSEC_FRAC(TOD_ACC_PIN));
 
 		/* Adjust time with the value of PTP_TOD_NSEC */
 		lan_rmw(PTP_PIN_CFG_PIN_ACTION_SET(PTP_PIN_ACTION_DELTA) |
