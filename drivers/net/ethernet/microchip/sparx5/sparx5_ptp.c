@@ -710,9 +710,6 @@ static int sparx5_ptp_adjfine(struct ptp_clock_info *ptp, long scaled_ppm)
 	u64 tod_inc;
 	u64 ref;
 
-	if (!scaled_ppm)
-		return 0;
-
 	if (scaled_ppm < 0) {
 		neg_adj = 1;
 		scaled_ppm = -scaled_ppm;
