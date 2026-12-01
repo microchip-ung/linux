@@ -208,6 +208,8 @@
 #define LAN9645X_PHC_PORT		0
 #define LAN9645X_PHC_PINS_NUM		4
 
+#define LAN9645X_MAX_PTP_ID		512
+
 #define IFH_PDU_TYPE_NONE		0
 #define IFH_PDU_TYPE_IPV4		7
 #define IFH_PDU_TYPE_IPV6		8
@@ -653,8 +655,15 @@ struct lan9645x {
 	bool ptp;
 	struct lan9645x_phc phc[LAN9645X_PHC_COUNT];
 	struct mutex ptp_clock_lock; /* lock for phc */
-	spinlock_t ptp_ts_id_lock; /* lock for ts_id */
-	u16 ptp_skbs;
+	/* Two-step TX timestamp IDs in use, shared by all ports and changed
+	 * with atomic bit operations only. A set bit is held by one port,
+	 * which also has it set in its tx_ts_ids. ptp_ts_skbs[id] is the
+	 * queued request holding id, and is only written or read under the
+	 * tx_skbs.lock of that port.
+	 */
+	DECLARE_BITMAP(ptp_ts_ids, LAN9645X_MAX_PTP_ID);
+	struct sk_buff *ptp_ts_skbs[LAN9645X_MAX_PTP_ID];
+	struct delayed_work ptp_stale_work;
 	int ptp_ext_irq;
 	int ptp_irq;
 	struct mutex ptp_logs_lock;
@@ -775,6 +784,8 @@ struct lan9645x_port {
 	/* PTP */
 	struct sk_buff_head tx_skbs;
 	struct sk_buff_head rx_skbs;
+	/* IDs in ptp_ts_ids held by this port, under tx_skbs.lock */
+	DECLARE_BITMAP(tx_ts_ids, LAN9645X_MAX_PTP_ID);
 	u16 ts_id;
 	u8 ptp_tx_cmd;
 	bool ptp_rx_cmd;
@@ -1436,6 +1447,9 @@ int lan9645x_get_ts_info(struct dsa_switch *ds, int port,
 int lan9645x_ptp_init(struct lan9645x *lan9645x);
 int lan9645x_ptp_traps_update(struct lan9645x_port *port);
 void lan9645x_ptp_deinit(struct lan9645x *lan9645x);
+void lan9645x_ptp_tx_skb_unlink(struct lan9645x_port *p, struct sk_buff *skb);
+int lan9645x_ptp_tx_skbs_splice(struct lan9645x_port *p,
+				struct sk_buff_head *list);
 irqreturn_t lan9645x_ptp_irq_handler(int irq, void *args);
 irqreturn_t lan9645x_ptp_ext_irq_handler(int irq, void *args);
 int lan9645x_ptp_gettime64(struct ptp_clock_info *ptp, struct timespec64 *ts);

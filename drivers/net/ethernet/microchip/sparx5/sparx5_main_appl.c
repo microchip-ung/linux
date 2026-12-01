@@ -446,6 +446,7 @@ static int mchp_sparx5_appl_probe(struct platform_device *pdev)
 
 	sparx5->xtr_irq = platform_get_irq_byname(sparx5->pdev, "xtr");
 	sparx5->fdma_irq = platform_get_irq_byname(sparx5->pdev, "fdma");
+	sparx5->wdt_irq = platform_get_irq_byname_optional(sparx5->pdev, "wdt");
 
 	err = sparx5_appl_fdma(sparx5);
 	if (err) {
@@ -457,11 +458,19 @@ static int mchp_sparx5_appl_probe(struct platform_device *pdev)
 		}
 	}
 
+	/* The hardware watchdog only resets the CPU. Reset the switch core on the
+	 * pretimeout, or the network doesn't come back after a watchdog reset.
+	 */
+	sparx5_watchdog_init(sparx5);
+
 	return 0;
 }
 
 static void mchp_sparx5_appl_remove(struct platform_device *pdev)
 {
+	struct sparx5 *sparx5 = platform_get_drvdata(pdev);
+
+	sparx5_watchdog_deinit(sparx5);
 }
 
 static struct platform_driver mchp_sparx5_appl_driver = {

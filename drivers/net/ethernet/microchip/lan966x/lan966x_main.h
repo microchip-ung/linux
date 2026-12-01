@@ -845,6 +845,12 @@ int lan966x_port_changeupper(struct net_device *dev,
 int lan966x_port_prechangeupper(struct net_device *dev,
 				struct net_device *brport_dev,
 				struct netdev_notifier_changeupper_info *info);
+int lan966x_port_bridge_join(struct lan966x_port *port,
+			     struct net_device *brport_dev,
+			     struct net_device *bridge,
+			     struct netlink_ext_ack *extack);
+void lan966x_port_bridge_leave(struct lan966x_port *port,
+			       struct net_device *bridge);
 void lan966x_port_stp_state_set(struct lan966x_port *port, u8 state);
 void lan966x_port_ageing_set(struct lan966x_port *port,
 			     unsigned long ageing_clock_t);

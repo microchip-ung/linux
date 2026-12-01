@@ -249,14 +249,24 @@ static int lan966x_port_attr_set(struct net_device *dev, const void *ctx,
 	return err;
 }
 
-static int lan966x_port_bridge_join(struct lan966x_port *port,
-				    struct net_device *brport_dev,
-				    struct net_device *bridge,
-				    struct netlink_ext_ack *extack)
+static void lan966x_port_vlans_flush(struct lan966x_port *port)
+{
+	struct lan966x *lan966x = port->lan966x;
+
+	for (u16 vid = 1; vid < HOST_PVID; vid++)
+		if (lan966x->vlan_mask[vid] & BIT(port->chip_port))
+			lan966x_vlan_port_del_vlan(port, vid);
+}
+
+int lan966x_port_bridge_join(struct lan966x_port *port,
+			     struct net_device *brport_dev,
+			     struct net_device *bridge,
+			     struct netlink_ext_ack *extack)
 {
 	struct switchdev_brport_flags flags = {0};
 	struct lan966x *lan966x = port->lan966x;
 	struct net_device *dev = port->dev;
+	int bit;
 	int err;
 
 	if (!lan966x->bridge_mask) {
@@ -272,22 +282,28 @@ static int lan966x_port_bridge_join(struct lan966x_port *port,
 					    &lan966x_switchdev_nb,
 					    &lan966x_switchdev_blocking_nb,
 					    false, extack);
-	if (err)
+	if (err) {
+		lan966x_port_vlans_flush(port);
+		lan966x_vlan_port_rew_host(port);
 		return err;
+	}
 
 	lan966x->bridge_mask |= BIT(port->chip_port);
 
 	lan966x_vlan_port_del_host_vlan(port);
 
 	flags.mask = BR_LEARNING | BR_FLOOD | BR_MCAST_FLOOD | BR_BCAST_FLOOD;
-	flags.val = flags.mask;
+	for_each_set_bit(bit, &flags.mask, BITS_PER_LONG)
+		if (br_port_flag_is_set(brport_dev, BIT(bit)))
+			flags.val |= BIT(bit);
 	lan966x_port_bridge_flags(port, flags);
+	lan966x_port_mc_set(port, br_multicast_enabled(bridge));
 
 	return 0;
 }
 
-static void lan966x_port_bridge_leave(struct lan966x_port *port,
-				      struct net_device *bridge)
+void lan966x_port_bridge_leave(struct lan966x_port *port,
+			       struct net_device *bridge)
 {
 	struct switchdev_brport_flags flags = {0};
 	struct lan966x *lan966x = port->lan966x;
@@ -348,7 +364,7 @@ int lan966x_port_prechangeupper(struct net_device *dev,
 	int err = NOTIFY_DONE;
 
 	if (netif_is_bridge_master(info->upper_dev) && !info->linking) {
-		switchdev_bridge_port_unoffload(port->dev, port, NULL, NULL);
+		switchdev_bridge_port_unoffload(brport_dev, port, NULL, NULL);
 		lan966x_fdb_flush_workqueue(port->lan966x);
 	}
 
@@ -357,7 +373,10 @@ int lan966x_port_prechangeupper(struct net_device *dev,
 		if (err || info->linking)
 			return err;
 
-		switchdev_bridge_port_unoffload(brport_dev, port, NULL, NULL);
+		if (netif_is_bridge_port(info->upper_dev))
+			switchdev_bridge_port_unoffload(info->upper_dev, port,
+							NULL,
+							&lan966x_switchdev_blocking_nb);
 		lan966x_fdb_flush_workqueue(port->lan966x);
 	}
 
@@ -683,6 +702,7 @@ static int lan966x_handle_port_obj_add(struct net_device *dev, const void *ctx,
 }
 
 static int lan966x_handle_port_vlan_del(struct lan966x_port *port,
+					const void *ctx,
 					const struct switchdev_obj *obj)
 {
 	const struct switchdev_obj_port_vlan *v = SWITCHDEV_OBJ_PORT_VLAN(obj);
@@ -690,7 +710,7 @@ static int lan966x_handle_port_vlan_del(struct lan966x_port *port,
 
 	if (!netif_is_bridge_master(obj->orig_dev))
 		lan966x_vlan_port_del_vlan(port, v->vid);
-	else
+	else if (!ctx)
 		lan966x_vlan_cpu_del_vlan(lan966x, v->vid);
 
 	return 0;
@@ -705,9 +725,15 @@ static int lan966x_handle_port_obj_del(struct net_device *dev, const void *ctx,
 	if (ctx && ctx != port)
 		return 0;
 
+	/* The bridge replays host MDB entries only while snooping is
+	 * enabled, so the leaving port may hold no reference to drop.
+	 */
+	if (ctx && obj->id == SWITCHDEV_OBJ_ID_HOST_MDB)
+		return 0;
+
 	switch (obj->id) {
 	case SWITCHDEV_OBJ_ID_PORT_VLAN:
-		err = lan966x_handle_port_vlan_del(port, obj);
+		err = lan966x_handle_port_vlan_del(port, ctx, obj);
 		break;
 	case SWITCHDEV_OBJ_ID_PORT_MDB:
 	case SWITCHDEV_OBJ_ID_HOST_MDB:

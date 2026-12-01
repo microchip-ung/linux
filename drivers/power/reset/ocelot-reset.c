@@ -17,6 +17,7 @@
 struct reset_props {
 	u32 protect_reg;
 	u32 vcore_protect;
+	u32 general_ctrl;
 	u32 if_si_owner_bit;
 };
 
@@ -210,7 +211,7 @@ static int ocelot_restart_handle(struct notifier_block *this,
 
 	/* Change SI owner for boot mode to work */
 	if (if_si_owner_bit != BIT_OFF_INVALID)
-		update_bits(ctx->icpu_base + ICPU_CFG_CPU_SYSTEM_CTRL_GENERAL_CTRL,
+		update_bits(ctx->icpu_base + ctx->props->general_ctrl,
 			    IF_SI_OWNER_MASK << if_si_owner_bit,
 			    IF_SI_OWNER_SIBM << if_si_owner_bit);
 
@@ -285,24 +286,28 @@ static int ocelot_reset_probe(struct platform_device *pdev)
 static const struct reset_props reset_props_jaguar2 = {
 	.protect_reg     = 0x20,
 	.vcore_protect   = BIT(2),
+	.general_ctrl    = ICPU_CFG_CPU_SYSTEM_CTRL_GENERAL_CTRL,
 	.if_si_owner_bit = 6,
 };
 
 static const struct reset_props reset_props_luton = {
 	.protect_reg     = 0x20,
 	.vcore_protect   = BIT(2),
+	.general_ctrl    = ICPU_CFG_CPU_SYSTEM_CTRL_GENERAL_CTRL,
 	.if_si_owner_bit = BIT_OFF_INVALID, /* n/a */
 };
 
 static const struct reset_props reset_props_ocelot = {
 	.protect_reg     = 0x20,
 	.vcore_protect   = BIT(2),
+	.general_ctrl    = ICPU_CFG_CPU_SYSTEM_CTRL_GENERAL_CTRL,
 	.if_si_owner_bit = 4,
 };
 
 static const struct reset_props reset_props_sparx5 = {
 	.protect_reg     = 0x84,
 	.vcore_protect   = BIT(10),
+	.general_ctrl    = 0x88,
 	.if_si_owner_bit = 6,
 };
 
