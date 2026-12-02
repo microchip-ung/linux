@@ -320,6 +320,13 @@ static int lan9645x_qos_nl_frer_cs_cnt_clear(void *priv, u16 cs_id)
 	return lan9645x_frer_cs_cnt_clear(frer, cs_id);
 }
 
+static bool lan9645x_qos_nl_frer_ms_dev_ok(struct lan9645x *lan9645x,
+					   struct net_device *dev)
+{
+	return netif_is_bridge_master(dev) ||
+	       lan9645x_from_netdev(dev) == lan9645x;
+}
+
 static int lan9645x_qos_nl_frer_ms_alloc(void *priv, struct net_device *dev1,
 					 struct net_device *dev2, u16 *ms_id_out)
 {
@@ -328,9 +335,9 @@ static int lan9645x_qos_nl_frer_ms_alloc(void *priv, struct net_device *dev1,
 
 	if (!frer)
 		return -ENODEV;
-	if (dev1 && lan9645x_from_netdev(dev1) != lan9645x)
+	if (dev1 && !lan9645x_qos_nl_frer_ms_dev_ok(lan9645x, dev1))
 		return -EOPNOTSUPP;
-	if (dev2 && lan9645x_from_netdev(dev2) != lan9645x)
+	if (dev2 && !lan9645x_qos_nl_frer_ms_dev_ok(lan9645x, dev2))
 		return -EOPNOTSUPP;
 
 	return lan9645x_frer_ms_alloc(frer, dev1, dev2, ms_id_out);
@@ -354,7 +361,7 @@ static int lan9645x_qos_nl_frer_ms_cfg_set(void *priv, struct net_device *dev,
 
 	if (!frer)
 		return -ENODEV;
-	if (lan9645x_from_netdev(dev) != lan9645x)
+	if (!lan9645x_qos_nl_frer_ms_dev_ok(lan9645x, dev))
 		return -EOPNOTSUPP;
 	return lan9645x_frer_ms_cfg_set(frer, dev, ms_id, cfg);
 }
@@ -368,7 +375,7 @@ static int lan9645x_qos_nl_frer_ms_cfg_get(void *priv, struct net_device *dev,
 
 	if (!frer)
 		return -ENODEV;
-	if (lan9645x_from_netdev(dev) != lan9645x)
+	if (!lan9645x_qos_nl_frer_ms_dev_ok(lan9645x, dev))
 		return -EOPNOTSUPP;
 	return lan9645x_frer_ms_cfg_get(frer, dev, ms_id, cfg);
 }
@@ -381,7 +388,7 @@ static int lan9645x_qos_nl_frer_ms_cnt_get(void *priv, struct net_device *dev,
 
 	if (!frer)
 		return -ENODEV;
-	if (lan9645x_from_netdev(dev) != lan9645x)
+	if (!lan9645x_qos_nl_frer_ms_dev_ok(lan9645x, dev))
 		return -EOPNOTSUPP;
 	return lan9645x_frer_ms_cnt_get(frer, dev, ms_id, cnt);
 }
@@ -394,7 +401,7 @@ static int lan9645x_qos_nl_frer_ms_cnt_clear(void *priv, struct net_device *dev,
 
 	if (!frer)
 		return -ENODEV;
-	if (lan9645x_from_netdev(dev) != lan9645x)
+	if (!lan9645x_qos_nl_frer_ms_dev_ok(lan9645x, dev))
 		return -EOPNOTSUPP;
 	return lan9645x_frer_ms_cnt_clear(frer, dev, ms_id);
 }

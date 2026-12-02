@@ -205,17 +205,23 @@ static inline void lan9645x_ifh_set(u8 *ifh, size_t ifh_sz, u64 val, size_t pos,
 	*v = merge_mask(*v, val << pos_rem, top_msk[pos_rem]);
 }
 
-static inline void lan9645x_xmit_get_vlan_info(struct sk_buff *skb,
-					       struct net_device *br,
-					       u64 *vlan_tci, u64 *tag_type)
+static inline struct sk_buff *
+lan9645x_xmit_get_vlan_info(struct sk_buff *skb, struct net_device *br,
+			    u64 *vlan_tci, u64 *tag_type)
 {
 	struct vlan_ethhdr *hdr;
 	u16 proto, tci;
 
+	if (unlikely(skb_vlan_tag_present(skb))) {
+		skb = __vlan_hwaccel_push_inside(skb);
+		if (!skb)
+			return NULL;
+	}
+
 	if (!br || !br_vlan_enabled(br)) {
 		*vlan_tci = 0;
 		*tag_type = LAN9645X_IFH_TAG_TYPE_C;
-		return;
+		return skb;
 	}
 
 	hdr = (struct vlan_ethhdr *)skb_mac_header(skb);
@@ -233,6 +239,8 @@ static inline void lan9645x_xmit_get_vlan_info(struct sk_buff *skb,
 
 	*tag_type = (proto != ETH_P_8021Q) ? LAN9645X_IFH_TAG_TYPE_S :
 					     LAN9645X_IFH_TAG_TYPE_C;
+
+	return skb;
 }
 
 #endif /* _NET_DSA_TAG_LAN9645X_H_ */

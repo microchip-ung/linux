@@ -612,6 +612,23 @@ static int lan9645x_ptp_txtstamp_request(struct lan9645x *lan9645x, int port,
 	return 0;
 }
 
+static void lan9645x_ptp_tod_save(struct lan9645x *lan9645x, int dom)
+{
+	lockdep_assert_held(&lan9645x->ptp_clock_lock);
+
+	lan_rmw(PTP_PIN_CFG_PIN_ACTION_SET(PTP_PIN_ACTION_IDLE) |
+		PTP_PIN_CFG_PIN_DOM_SET(dom) |
+		PTP_PIN_CFG_PIN_SYNC_SET(0),
+		PTP_PIN_CFG_PIN_ACTION |
+		PTP_PIN_CFG_PIN_DOM |
+		PTP_PIN_CFG_PIN_SYNC,
+		lan9645x, PTP_PIN_CFG(TOD_ACC_PIN));
+
+	lan_rmw(PTP_PIN_CFG_PIN_ACTION_SET(PTP_PIN_ACTION_SAVE),
+		PTP_PIN_CFG_PIN_ACTION,
+		lan9645x, PTP_PIN_CFG(TOD_ACC_PIN));
+}
+
 static void lan9645x_get_hwtimestamp(struct lan9645x *lan9645x,
 				     struct timespec64 *ts,
 				     u32 nsec)
@@ -621,13 +638,7 @@ static void lan9645x_get_hwtimestamp(struct lan9645x *lan9645x,
 
 	mutex_lock(&lan9645x->ptp_clock_lock);
 
-	lan_rmw(PTP_PIN_CFG_PIN_ACTION_SET(PTP_PIN_ACTION_SAVE) |
-		PTP_PIN_CFG_PIN_DOM_SET(LAN9645X_PHC_PORT) |
-		PTP_PIN_CFG_PIN_SYNC_SET(0),
-		PTP_PIN_CFG_PIN_ACTION |
-		PTP_PIN_CFG_PIN_DOM |
-		PTP_PIN_CFG_PIN_SYNC,
-		lan9645x, PTP_PIN_CFG(TOD_ACC_PIN));
+	lan9645x_ptp_tod_save(lan9645x, LAN9645X_PHC_PORT);
 
 	ts->tv_sec = lan_rd(lan9645x, PTP_TOD_SEC_LSB(TOD_ACC_PIN));
 	curr_nsec = lan_rd(lan9645x, PTP_TOD_NSEC(TOD_ACC_PIN));
@@ -904,13 +915,7 @@ int lan9645x_ptp_gettime64(struct ptp_clock_info *ptp, struct timespec64 *ts)
 
 	mutex_lock(&lan9645x->ptp_clock_lock);
 
-	lan_rmw(PTP_PIN_CFG_PIN_ACTION_SET(PTP_PIN_ACTION_SAVE) |
-		PTP_PIN_CFG_PIN_DOM_SET(phc->index) |
-		PTP_PIN_CFG_PIN_SYNC_SET(0),
-		PTP_PIN_CFG_PIN_ACTION |
-		PTP_PIN_CFG_PIN_DOM |
-		PTP_PIN_CFG_PIN_SYNC,
-		lan9645x, PTP_PIN_CFG(TOD_ACC_PIN));
+	lan9645x_ptp_tod_save(lan9645x, phc->index);
 
 	s = lan_rd(lan9645x, PTP_TOD_SEC_MSB(TOD_ACC_PIN));
 	s <<= 32;
