@@ -247,11 +247,11 @@ void lan9645x_is2_default_conf(struct lan9645x *lan9645x, u32 lookup,
 	switch (lookup) {
 	case S2_LOOKUP1:
 		val |= ANA_VCAP_S2_CFG_IP6_CFG_LOOKUP1_SET(IP6_TCP_UDP_OR_OTHER);
-		mask |= ANA_VCAP_S2_CFG_IP6_CFG_LOOKUP1_SET(IP6_TCP_UDP_OR_OTHER);
+		mask |= ANA_VCAP_S2_CFG_IP6_CFG_LOOKUP1;
 		break;
 	case S2_LOOKUP2:
 		val |= ANA_VCAP_S2_CFG_IP6_CFG_LOOKUP2_SET(IP6_TCP_UDP_OR_OTHER);
-		mask |= ANA_VCAP_S2_CFG_IP6_CFG_LOOKUP2_SET(IP6_TCP_UDP_OR_OTHER);
+		mask |= ANA_VCAP_S2_CFG_IP6_CFG_LOOKUP2;
 		break;
 	default:
 		WARN(true, "invalid lookup value");

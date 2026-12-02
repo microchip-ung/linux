@@ -1269,10 +1269,7 @@ void lan9645x_update_fwd_mask(struct lan9645x *lan9645x, bool joining)
 	 * are only forwarded to ports q != p, where q is relevant to forward
 	 */
 	lan9645x_for_each_port(lan9645x, port, p) {
-		struct lan9645x_port *shadow_of;
 		u32 mask = 0;
-
-		shadow_of = lan9645x_port_shadow_of(p);
 
 		if (lan9645x_port_is_bridged(p)) {
 			mask = lan9645x_port_get_bridge_fwd_mask(lan9645x, p) &
@@ -1285,10 +1282,6 @@ void lan9645x_update_fwd_mask(struct lan9645x *lan9645x, bool joining)
 			   lan9645x_port_is_hsr_interlink(p)) {
 			mask = lan9645x_hsr_prp_dev_get_mask(lan9645x, p->hsr) &
 			       ~BIT(p->chip_port);
-		} else if (shadow_of) {
-			mask = lan9645x_hsr_prp_dev_get_mask(lan9645x,
-							     shadow_of->hsr) &
-				~BIT(p->chip_port);
 		}
 
 		lan_wr(mask, lan9645x, ANA_PGID(PGID_SRC + port));
@@ -2673,7 +2666,7 @@ const struct dsa_switch_ops lan9645x_switch_ops = {
 	.port_hsr_dan_node_del		= lan9645x_port_hsr_node_del,
 
 	/* Tag-driver glue for HSR PTP redundancy offload */
-	.port_xmit_redundancy_src	= lan9645x_port_xmit_redundancy_src,
+	.port_xmit_redundancy_ports	= lan9645x_port_xmit_redundancy_ports,
 	.port_set_rcv_redundancy_info	= lan9645x_port_set_rcv_redundancy_info,
 
 	/* TC integration */

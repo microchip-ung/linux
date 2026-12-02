@@ -234,13 +234,16 @@
 #define LAN9645X_VCAP_L2_PTP_SYNC_REW_CMD	(LAN9645X_VCAP_PTP_RULE_ID + 8)
 #define LAN9645X_VCAP_IPV4_PTP_SYNC_REW_CMD	(LAN9645X_VCAP_PTP_RULE_ID + 9)
 #define LAN9645X_VCAP_IPV6_PTP_SYNC_REW_CMD	(LAN9645X_VCAP_PTP_RULE_ID + 10)
-#define LAN9645X_VCAP_IS2_HSR_FWD1		(LAN9645X_VCAP_PTP_RULE_ID + 11)
-#define LAN9645X_VCAP_IS2_HSR_FWD2		(LAN9645X_VCAP_PTP_RULE_ID + 12)
+#define LAN9645X_VCAP_IS2_HSR_FWD_A		(LAN9645X_VCAP_PTP_RULE_ID + 11)
+#define LAN9645X_VCAP_IS2_HSR_FWD_B		(LAN9645X_VCAP_PTP_RULE_ID + 12)
 #define LAN9645X_VCAP_L2_PRP_PTP_TRAP		(LAN9645X_VCAP_PTP_RULE_ID + 13)
 #define LAN9645X_VCAP_IPV4_EV_PRP_PTP_TRAP	(LAN9645X_VCAP_PTP_RULE_ID + 14)
 #define LAN9645X_VCAP_IPV4_GEN_PRP_PTP_TRAP	(LAN9645X_VCAP_PTP_RULE_ID + 15)
 #define LAN9645X_VCAP_IPV6_EV_PRP_PTP_TRAP	(LAN9645X_VCAP_PTP_RULE_ID + 16)
 #define LAN9645X_VCAP_IPV6_GEN_PRP_PTP_TRAP	(LAN9645X_VCAP_PTP_RULE_ID + 17)
+#define LAN9645X_VCAP_IS1_HSR_DIR		(LAN9645X_VCAP_PTP_RULE_ID + 18)
+
+#define LAN9645X_PAG_HSR_DIR			BIT(7)
 
 #define LAN9645X_LED_PROP_CNT		2
 #define LAN9645X_LED_PROP_IDX		0
@@ -501,7 +504,6 @@ struct lan9645x_hsr_prp {
 	int port_a;
 	int port_b;
 	int port_c; /* interlink chip port, -1 when none */
-	int shadow_ports[2];
 	bool enabled;
 	bool interlink_enabled;
 	enum lan9645x_hsr_type type; /* HSR or PRP */
@@ -518,6 +520,7 @@ struct lan9645x_hsr_prp {
 	struct list_head deferred_proxy_nodes;
 	struct delayed_work proxy_refresh_work;
 	u16 ptp_ports;
+	bool ptp_dir_tx;
 };
 
 struct lan9645x_mirror {
@@ -953,23 +956,6 @@ static inline bool lan9645x_port_is_hsr_interlink(struct lan9645x_port *p)
 
 	return lan9645x->hsr.interlink_enabled &&
 	       lan9645x->hsr.port_c == p->chip_port;
-}
-
-static inline struct lan9645x_port *
-lan9645x_port_shadow_of(struct lan9645x_port *p)
-{
-	struct lan9645x_hsr_prp *hsr = &p->lan9645x->hsr;
-
-	if (!hsr->enabled)
-		return NULL;
-
-	if (hsr->shadow_ports[0] == p->chip_port)
-		return lan9645x_to_port(p->lan9645x, hsr->port_a);
-
-	if (hsr->shadow_ports[1] == p->chip_port)
-		return lan9645x_to_port(p->lan9645x, hsr->port_b);
-
-	return NULL;
 }
 
 static inline u32 __lan_rel_addr(int gbase, int ginst, int gcnt,
@@ -1550,15 +1536,13 @@ int lan9645x_afi_init(struct lan9645x *lan9645x);
 void lan9645x_afi_deinit(struct lan9645x *lan9645x);
 
 /* PTP over HSR, lan9645x_ptp_hsr.c */
-int lan9645x_ptp_hsr_init(struct lan9645x *lan9645x);
 int lan9645x_ptp_hsr_setup(struct lan9645x *lan9645x, int port,
 			   struct kernel_hwtstamp_config *cfg,
 			   struct netlink_ext_ack *extack);
 void lan9645x_ptp_hsr_pair_deinit(struct lan9645x *lan9645x);
-struct sk_buff *lan9645x_ptp_hsr_tx_irq_skb_match(struct lan9645x_port *port);
 void lan9645x_ptp_hsr_flush_tx_skbs(struct lan9645x_port *port);
-int lan9645x_port_xmit_redundancy_src(struct dsa_switch *ds, int port,
-				      struct sk_buff *skb);
+u8 lan9645x_port_xmit_redundancy_ports(struct dsa_switch *ds, int port,
+				       struct sk_buff *skb);
 void lan9645x_port_set_rcv_redundancy_info(struct dsa_switch *ds, int port,
 					   struct sk_buff *skb);
 

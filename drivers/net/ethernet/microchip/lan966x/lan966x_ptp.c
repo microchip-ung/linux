@@ -644,9 +644,6 @@ static int lan966x_ptp_adjfine(struct ptp_clock_info *ptp, long scaled_ppm)
 	u64 tod_inc;
 	u64 ref;
 
-	if (!scaled_ppm)
-		return 0;
-
 	if (scaled_ppm < 0) {
 		neg_adj = 1;
 		scaled_ppm = -scaled_ppm;
@@ -706,6 +703,7 @@ static int lan966x_ptp_settime64(struct ptp_clock_info *ptp,
 	lan_wr(lower_32_bits(ts->tv_sec),
 	       lan966x, PTP_TOD_SEC_LSB(TOD_ACC_PIN));
 	lan_wr(ts->tv_nsec, lan966x, PTP_TOD_NSEC(TOD_ACC_PIN));
+	lan_wr(0, lan966x, PTP_TOD_NSEC_FRAC(TOD_ACC_PIN));
 
 	/* Apply new values */
 	lan_rmw(PTP_PIN_CFG_PIN_ACTION_SET(PTP_PIN_ACTION_LOAD) |
@@ -779,6 +777,7 @@ static int lan966x_ptp_adjtime(struct ptp_clock_info *ptp, s64 delta)
 
 		lan_wr(PTP_TOD_NSEC_TOD_NSEC_SET(delta),
 		       lan966x, PTP_TOD_NSEC(TOD_ACC_PIN));
+		lan_wr(0, lan966x, PTP_TOD_NSEC_FRAC(TOD_ACC_PIN));
 
 		/* Adjust time with the value of PTP_TOD_NSEC */
 		lan_rmw(PTP_PIN_CFG_PIN_ACTION_SET(PTP_PIN_ACTION_DELTA) |
