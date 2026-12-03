@@ -19,6 +19,31 @@
 #define CONFIG_TEST		0
 #define CONFIG_IN_TEST		1
 
+#define MEP_LOC_INTERVAL_MULT		2
+#define MEP_MAX_MISS_CNT_MAX		15
+
+static u32 lan966x_mrp_loc_period(struct lan966x *lan966x, u32 interval_us)
+{
+	/* A LOC miss count scan is initiated at half the configured LOC period,
+	 * so program twice the test interval to make the LOC event land after
+	 * max_miss intervals.
+	 */
+	u32 cnt = MEP_LOC_CTRL_BASE_TICK_CNT_GET(lan_rd(lan966x, MEP_LOC_CTRL));
+	u64 ticks = (u64)interval_us * NSEC_PER_USEC * PSEC_PER_NSEC *
+		    MEP_LOC_INTERVAL_MULT;
+
+	ticks = DIV_ROUND_CLOSEST_ULL(ticks, cnt * lan966x_ptp_get_period_ps());
+
+	/* LOC_PERIOD_VAL is 32 bits wide. */
+	return min_t(u64, ticks, U32_MAX);
+}
+
+/* max_miss is a u8 in the switchdev MRP objects. */
+static u32 lan966x_mrp_max_miss(u32 max_miss)
+{
+	return min_t(u32, max_miss, MEP_MAX_MISS_CNT_MAX);
+}
+
 static const u8 mrp_test_dmac[ETH_ALEN] = { 0x1, 0x15, 0x4e, 0x0, 0x0, 0x1 };
 static const u8 mrp_in_test_dmac[ETH_ALEN] = { 0x1, 0x15, 0x4e, 0x0, 0x0, 0x3 };
 static const u8 mrp_dmac_mask[ETH_ALEN] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xf8 };
@@ -525,11 +550,10 @@ static int lan966x_mrp_port_process_ring_test(struct mrp_port *mrp_port,
 		MEP_MRP_CTRL_MRP_TST_ENA,
 		lan966x, MEP_MRP_CTRL(port->chip_port));
 
-	/* 51 represents 10 usec */
 	/* MRP loc index 0 represents that there is no LOC used, while index 1
 	 * in MRP represents index 0 in MEP, therefor subtract 1
 	 */
-	lan_wr(mrp_port->ring_interval / 10 * 51,
+	lan_wr(lan966x_mrp_loc_period(lan966x, mrp_port->ring_interval),
 	       lan966x, MEP_LOC_PERIOD_CFG(mrp_port->mrp_inst->ring_loc_idx - 1));
 
 	/* Set LOC */
@@ -577,7 +601,7 @@ static enum mrp_interrupt_status lan966x_mrp_port_get_ring_intr_status(struct mr
 	val = lan_rd(lan966x, MEP_TST_CFG(port->chip_port));
 	val = MEP_TST_CFG_MISS_CNT_GET(val);
 
-	if (val == mrp_port->ring_max_miss) {
+	if (val == lan966x_mrp_max_miss(mrp_port->ring_max_miss)) {
 		lan966x_port_stp_state_set(port, BR_STATE_FORWARDING);
 		return MRP_INTERRUPT_STATUS_OPEN;
 	}
@@ -604,7 +628,7 @@ static int lan966x_mrp_port_enable_ring_intr(struct mrp_port *mrp_port,
 	struct lan966x_port *port = mrp_port->priv;
 	struct lan966x *lan966x = port->lan966x;
 
-	lan_rmw(MEP_TST_CFG_MAX_MISS_CNT_SET(max),
+	lan_rmw(MEP_TST_CFG_MAX_MISS_CNT_SET(lan966x_mrp_max_miss(max)),
 		MEP_TST_CFG_MAX_MISS_CNT,
 		lan966x, MEP_TST_CFG(port->chip_port));
 
@@ -718,11 +742,10 @@ static int lan966x_mrp_port_process_in_test(struct mrp_port *mrp_port,
 		MEP_MRP_CTRL_MRP_ITST_ENA,
 		lan966x, MEP_MRP_CTRL(port->chip_port));
 
-	/* 51 represents 10 usec */
 	/* MRP loc index 0 represents that there is no LOC used, while index 1
 	 * in MRP represets index 0 in MEP, therefor subtract 1
 	 */
-	lan_wr(mrp_port->in_interval / 10 * 51, lan966x,
+	lan_wr(lan966x_mrp_loc_period(lan966x, mrp_port->in_interval), lan966x,
 	       MEP_LOC_PERIOD_CFG(mrp_port->mrp_inst->in_loc_idx - 1));
 
 	/* Set LOC */
@@ -770,7 +793,7 @@ static enum mrp_interrupt_status lan966x_mrp_port_get_in_intr_status(struct mrp_
 	val = lan_rd(lan966x, MEP_ITST_CFG(port->chip_port));
 	val = MEP_ITST_CFG_ITST_MISS_CNT_GET(val);
 
-	if (val == mrp_port->in_max_miss) {
+	if (val == lan966x_mrp_max_miss(mrp_port->in_max_miss)) {
 		lan966x_port_stp_state_set(port, BR_STATE_FORWARDING);
 		return MRP_INTERRUPT_STATUS_OPEN;
 	}
@@ -796,7 +819,7 @@ static int lan966x_mrp_port_enable_in_intr(struct mrp_port *mrp_port, u32 max)
 	struct lan966x_port *port = mrp_port->priv;
 	struct lan966x *lan966x = port->lan966x;
 
-	lan_rmw(MEP_ITST_CFG_ITST_MAX_MISS_CNT_SET(max),
+	lan_rmw(MEP_ITST_CFG_ITST_MAX_MISS_CNT_SET(lan966x_mrp_max_miss(max)),
 		MEP_ITST_CFG_ITST_MAX_MISS_CNT,
 		lan966x, MEP_ITST_CFG(port->chip_port));
 
