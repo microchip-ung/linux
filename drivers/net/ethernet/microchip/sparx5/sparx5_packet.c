@@ -371,7 +371,8 @@ netdev_tx_t sparx5_port_xmit_impl(struct sk_buff *skb, struct net_device *dev)
 		 * CPU injected, the destination port must always be
 		 * LREA.
 		 */
-		sparx5_set_port_ifh_dst(sparx5, ifh, 0);
+		sparx5_set_port_ifh_dst(sparx5, ifh,
+					lan969x_rb_lrea_portno(port));
 		sparx5_set_port_ifh_rb_leg(sparx5, ifh, leg);
 
 		pr_debug("%s: msg_type: %s io_port=0x%02x (leg=%s, hw=%u)\n",

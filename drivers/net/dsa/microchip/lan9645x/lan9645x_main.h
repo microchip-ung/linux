@@ -383,23 +383,11 @@ enum macaccess_entry_type {
 	ENTRYTYPE_MACV6,
 };
 
-struct lan9645x_mact_common {
-	struct lan9645x_mact_key {
-		u16 vid;
-		u8 mac[ETH_ALEN] __aligned(2);
-	} key;
-	u32 row: 11, /* 2048 rows, 4 buckets each */
-	    pgid: 6, /* 0-63 general purpose pgids. */
-	    type: 2,
-	    valid: 1,
-	    processed: 1,
-	    dyn_learned: 1;
-};
-
-struct lan9645x_mact_entry {
-	struct lan9645x_mact_common common;
+struct lan9645x_lag_fdb {
 	struct list_head list;
 	struct net_device *bond;
+	u16 vid;
+	u8 addr[ETH_ALEN] __aligned(2);
 };
 
 enum vcap_is2_port_sel_ipv6 {
@@ -580,9 +568,8 @@ struct lan9645x {
 	struct dentry *debugfs_root;
 
 	/* Forwarding Database */
-	struct list_head mac_entries;
+	struct list_head lag_fdbs;
 	struct mutex mact_lock; /* lock access to mact_table */
-	struct mutex mac_entry_lock; /* lock for mac_entries list */
 	struct mutex fwd_domain_lock; /* lock forwarding configuration */
 
 	/* VLAN entries */
@@ -1128,21 +1115,10 @@ int lan9645x_mact_learn(struct lan9645x *lan9645x, int port,
 int lan9645x_mact_forget(struct lan9645x *lan9645x,
 			 const unsigned char mac[ETH_ALEN], unsigned int vid,
 			 enum macaccess_entry_type type);
-int lan9645x_mact_read(struct lan9645x *lan9645x, int port, int row, int bucket,
-		       struct lan9645x_mact_entry *entry);
 void lan9645x_mac_init(struct lan9645x *lan9645x);
 void lan9645x_mac_deinit(struct lan9645x *lan9645x);
 int lan9645x_mact_dsa_dump(struct lan9645x *lan9645x, int port,
 			   dsa_fdb_dump_cb_t *cb, void *data);
-int lan9645x_mact_entry_del(struct lan9645x *lan9645x, int pgid,
-			    const unsigned char *mac, u16 vid);
-int lan9645x_mact_entry_add(struct lan9645x *lan9645x, int pgid,
-			    const unsigned char *mac, u16 vid);
-void lan9645x_migrate_lag_fdb(struct lan9645x *lan9645x,
-			      struct net_device *bond, int old_lag_id,
-			      int new_lag_id);
-int lan9645x_mac_bc_flood_add(struct lan9645x *lan9645x, u16 vid);
-int lan9645x_mac_bc_flood_del(struct lan9645x *lan9645x, u16 vid);
 int lan9645x_mact_learn_cpu_copy(struct lan9645x *lan9645x, int port,
 				 const unsigned char *addr, u16 vid,
 				 enum macaccess_entry_type type, bool cpu_copy);
@@ -1178,6 +1154,14 @@ int lan9645x_lag_join_prepare(struct lan9645x *lan9645x,
 			      struct netlink_ext_ack *extack);
 int lan9645x_lag_reconfigure(struct lan9645x *lan9645x, struct net_device *bond,
 			     int port, bool leaving);
+int lan9645x_lag_fdb_learn(struct lan9645x *lan9645x, struct net_device *bond,
+			   const unsigned char *addr, u16 vid);
+int lan9645x_lag_fdb_forget(struct lan9645x *lan9645x,
+			    struct net_device *bond,
+			    const unsigned char *addr, u16 vid);
+void lan9645x_lag_fdb_migrate(struct lan9645x *lan9645x,
+			      struct net_device *bond, int lag_id);
+void lan9645x_lag_fdb_flush(struct lan9645x *lan9645x);
 
 /* Multicast Database lan9645x_mdb.c */
 int lan9645x_mdb_port_add(struct lan9645x *lan9645x, int port,

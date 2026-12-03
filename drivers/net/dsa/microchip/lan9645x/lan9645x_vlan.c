@@ -91,32 +91,11 @@ int lan9645x_vlan_hw_wr(struct lan9645x *lan9645x, u16 vid)
 	return err;
 }
 
-static int lan9645x_vlan_commit_port_mask(struct lan9645x *lan9645x, u16 vid,
-					  u16 old_mask)
-{
-	bool had = !!(old_mask & ~BIT(CPU_PORT));
-	bool has = !!(lan9645x->vlans[vid].portmask & ~BIT(CPU_PORT));
-	int err;
-
-	err = lan9645x_vlan_hw_wr(lan9645x, vid);
-	if (err)
-		return err;
-
-	if (!had && has)
-		lan9645x_mac_bc_flood_add(lan9645x, vid);
-	else if (had && !has)
-		lan9645x_mac_bc_flood_del(lan9645x, vid);
-
-	return 0;
-}
-
 int lan9645x_vlan_set_port_mask(struct lan9645x *lan9645x, u16 vid,
 				u16 new_mask)
 {
-	u16 old_mask = lan9645x->vlans[vid].portmask;
-
 	lan9645x->vlans[vid].portmask = new_mask;
-	return lan9645x_vlan_commit_port_mask(lan9645x, vid, old_mask);
+	return lan9645x_vlan_hw_wr(lan9645x, vid);
 }
 
 u16 lan9645x_vlan_unaware_pvid(int bridge_num)
@@ -313,7 +292,7 @@ int lan9645x_vlan_port_add_vlan(struct lan9645x_port *p, u16 vid, bool pvid,
 		return -EBUSY;
 	}
 
-	lan9645x_vlan_commit_port_mask(lan9645x, vid, old_vlan.portmask);
+	lan9645x_vlan_hw_wr(lan9645x, vid);
 	lan9645x_vlan_port_apply_ingress(p);
 	lan9645x_vlan_port_apply_egress(p, &info);
 	lan9645x_mrp_port_vlan_changed(p);
