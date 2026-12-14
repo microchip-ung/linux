@@ -23,6 +23,7 @@ struct vcap_nl {
 	struct vcap_control *vctrl;
 	struct net_device *(*to_ndev)(void * priv);
 	void *priv;
+	const char *name;
 };
 
 static LIST_HEAD(vcap_nl_list);
@@ -155,9 +156,9 @@ struct nla_policy vcap_genl_policy[VCAP_NL_ATTR_END] = {
 	[VCAP_NL_ATTR_PLATFORM_ITEM] = { .type = NLA_NESTED },
 };
 
-static char *vcap_genl_name(struct vcap_nl *vnl)
+static const char *vcap_genl_name(struct vcap_nl *vnl)
 {
-	return vnl->vctrl->stats->name;
+	return vnl->name;
 }
 
 static bool vcap_genl_has_platforms(void)
@@ -2109,7 +2110,7 @@ static int vcap_genl_get_platform_info(struct sk_buff *skb,
 		goto err_msg_free;
 	}
 
-	if (nla_put_string(msg, VCAP_NL_ATTR_PLATFORM_NAME, vctrl->stats->name))
+	if (nla_put_string(msg, VCAP_NL_ATTR_PLATFORM_NAME, vcap_genl_name(vnl)))
 		goto nla_put_failure;
 	start_vcaps = nla_nest_start(msg, VCAP_NL_ATTR_VCAPS);
 	if (!start_vcaps)
@@ -2256,11 +2257,15 @@ static struct genl_family vcap_genl_family = {
 
 int vcap_netlink_init_from_priv(void *priv,
 				struct net_device *(*to_ndev)(void * priv),
-				struct vcap_control *ctrl)
+				struct vcap_control *ctrl,
+				const char *name)
 {
 	struct vcap_nl *vnl;
 	bool first_platform;
 	int err = 0;
+
+	if (!name || strlen(name) >= VCAP_NETLINK_PLATFORM_NAME_SZ)
+		return -EINVAL;
 
 	vnl = kzalloc(sizeof(*vnl), GFP_KERNEL);
 	if (!vnl) {
@@ -2275,6 +2280,7 @@ int vcap_netlink_init_from_priv(void *priv,
 	vnl->priv = priv;
 	vnl->to_ndev = to_ndev;
 	vnl->vctrl = ctrl;
+	vnl->name = name;
 	list_add(&vnl->list, &vcap_nl_list);
 	if (first_platform)
 		err = genl_register_family(&vcap_genl_family);
@@ -2296,21 +2302,26 @@ EXPORT_SYMBOL_GPL(vcap_netlink_init_from_priv);
 int vcap_netlink_init(struct vcap_control *ctrl, struct net_device *ndev)
 {
 	return vcap_netlink_init_from_priv(ndev, vcap_genl_to_ndev_default,
-					   ctrl);
+					   ctrl, ctrl->stats->name);
 }
 EXPORT_SYMBOL_GPL(vcap_netlink_init);
 
 void vcap_netlink_uninit(struct vcap_control *vctrl)
 {
-	struct vcap_nl *vnl;
+	struct vcap_nl *vnl, *found = NULL;
 
 	mutex_lock(&vcap_nl_lock);
-	vnl = vcap_genl_by_name(vctrl->stats->name);
-	if (!vnl)
+	list_for_each_entry(vnl, &vcap_nl_list, list) {
+		if (vnl->vctrl == vctrl) {
+			found = vnl;
+			break;
+		}
+	}
+	if (!found)
 		goto out;
 
-	list_del(&vnl->list);
-	kfree(vnl);
+	list_del(&found->list);
+	kfree(found);
 
 	if (!vcap_genl_has_platforms()) {
 		genl_unregister_family(&vcap_genl_family);

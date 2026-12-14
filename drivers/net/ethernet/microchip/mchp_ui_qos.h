@@ -8,24 +8,74 @@
 
 #define MCHP_QOS_NETLINK "mchp_qos_nl"
 
-enum mchp_qos_attr {
-	MCHP_QOS_ATTR_NONE,
-	MCHP_QOS_ATTR_DEV,
-	MCHP_QOS_ATTR_PORT_CFG,
-	MCHP_QOS_ATTR_DSCP,
-	MCHP_QOS_ATTR_DSCP_PRIO_DPL,
+#define MCHP_GENL_PLATFORM_NAME_SZ 48
+
+enum mchp_genl_attr {
+	MCHP_GENL_ATTR_NONE,
+	/* Common to every command */
+	MCHP_GENL_ATTR_PLATFORM_NAME,	/* NLA_STRING, target chip selector */
+	MCHP_GENL_ATTR_PLATFORMS,	/* NLA_NESTED, reply to GET_PLATFORMS */
+	MCHP_GENL_ATTR_PLATFORM_ITEM,	/* NLA_NESTED, one entry of PLATFORMS */
+
+	/* QOS-shaped */
+	MCHP_QOS_ATTR_DEV,		/* NLA_U32, ifindex */
+	MCHP_QOS_ATTR_PORT_CFG,		/* struct mchp_qos_port_conf */
+	MCHP_QOS_ATTR_DSCP,		/* NLA_U32, 0..63 */
+	MCHP_QOS_ATTR_DSCP_PRIO_DPL,	/* struct mchp_qos_dscp_prio_dpl */
+
+	/* FP-shaped */
+	MCHP_QOS_FP_PORT_ATTR_IDX,	/* NLA_U32, ifindex */
+	MCHP_QOS_FP_PORT_ATTR_CONF,	/* struct mchp_qos_fp_port_conf */
+	MCHP_QOS_FP_PORT_ATTR_STATUS,	/* struct mchp_qos_fp_port_status */
+
+	/* FRER-shaped */
+	MCHP_FRER_ATTR_ID,		/* NLA_U32, cs_id/ms_id/isdx/vid */
+	MCHP_FRER_ATTR_DEV1,		/* NLA_U32, ifindex (primary port) */
+	MCHP_FRER_ATTR_DEV2,		/* NLA_U32, ifindex (secondary port) */
+	MCHP_FRER_ATTR_STREAM_CFG,	/* struct mchp_frer_stream_cfg */
+	MCHP_FRER_ATTR_STREAM_CNT,	/* struct mchp_frer_cnt */
+	MCHP_FRER_ATTR_IFLOW_CFG,	/* struct mchp_iflow_cfg */
+	MCHP_FRER_ATTR_VLAN_CFG,	/* struct mchp_frer_vlan_cfg */
 
 	/* This must be the last entry */
-	MCHP_QOS_ATTR_END,
+	MCHP_GENL_ATTR_END,
 };
 
-#define MCHP_QOS_ATTR_MAX (MCHP_QOS_ATTR_END - 1)
+#define MCHP_GENL_ATTR_MAX (MCHP_GENL_ATTR_END - 1)
 
-enum mchp_qos_genl {
+enum mchp_genl_cmd {
+	/* QOS */
 	MCHP_QOS_GENL_PORT_CFG_SET,
 	MCHP_QOS_GENL_PORT_CFG_GET,
 	MCHP_QOS_GENL_DSCP_PRIO_DPL_SET,
 	MCHP_QOS_GENL_DSCP_PRIO_DPL_GET,
+
+	/* FP */
+	MCHP_QOS_FP_PORT_GENL_CONF_SET,
+	MCHP_QOS_FP_PORT_GENL_CONF_GET,
+	MCHP_QOS_FP_PORT_GENL_STATUS_GET,
+
+	/* FRER */
+	MCHP_FRER_GENL_CS_CFG_SET,
+	MCHP_FRER_GENL_CS_CFG_GET,
+	MCHP_FRER_GENL_CS_CNT_GET,
+	MCHP_FRER_GENL_CS_CNT_CLR,
+	MCHP_FRER_GENL_MS_ALLOC,
+	MCHP_FRER_GENL_MS_FREE,
+	MCHP_FRER_GENL_MS_CFG_SET,
+	MCHP_FRER_GENL_MS_CFG_GET,
+	MCHP_FRER_GENL_MS_CNT_GET,
+	MCHP_FRER_GENL_MS_CNT_CLR,
+	MCHP_FRER_GENL_IFLOW_CFG_SET,
+	MCHP_FRER_GENL_IFLOW_CFG_GET,
+	MCHP_FRER_GENL_VLAN_CFG_SET,
+	MCHP_FRER_GENL_VLAN_CFG_GET,
+	MCHP_FRER_GENL_ISDX_ALLOC,
+	MCHP_FRER_GENL_ISDX_FREE,
+
+	/* Common */
+	MCHP_GENL_GET_PLATFORMS,
+	MCHP_GENL_SET_DEFAULT_PLATFORM,
 };
 
 /* QOS port configuration */
@@ -82,44 +132,6 @@ struct mchp_qos_dscp_prio_dpl {
 	u8 dpl;
 };
 
-
-
-#define MCHP_FRER_NETLINK "mchp_frer_nl"
-
-enum mchp_frer_attr {
-	MCHP_FRER_ATTR_NONE,
-	MCHP_FRER_ATTR_ID,
-	MCHP_FRER_ATTR_DEV1,
-	MCHP_FRER_ATTR_DEV2,
-	MCHP_FRER_ATTR_STREAM_CFG,
-	MCHP_FRER_ATTR_STREAM_CNT,
-	MCHP_FRER_ATTR_IFLOW_CFG,
-	MCHP_FRER_ATTR_VLAN_CFG,
-
-	/* This must be the last entry */
-	MCHP_FRER_ATTR_END,
-};
-
-#define MCHP_FRER_ATTR_MAX (MCHP_FRER_ATTR_END - 1)
-
-enum mchp_frer_genl {
-	MCHP_FRER_GENL_CS_CFG_SET,
-	MCHP_FRER_GENL_CS_CFG_GET,
-	MCHP_FRER_GENL_CS_CNT_GET,
-	MCHP_FRER_GENL_CS_CNT_CLR,
-	MCHP_FRER_GENL_MS_ALLOC,
-	MCHP_FRER_GENL_MS_FREE,
-	MCHP_FRER_GENL_MS_CFG_SET,
-	MCHP_FRER_GENL_MS_CFG_GET,
-	MCHP_FRER_GENL_MS_CNT_GET,
-	MCHP_FRER_GENL_MS_CNT_CLR,
-	MCHP_FRER_GENL_IFLOW_CFG_SET,
-	MCHP_FRER_GENL_IFLOW_CFG_GET,
-	MCHP_FRER_GENL_VLAN_CFG_SET,
-	MCHP_FRER_GENL_VLAN_CFG_GET,
-	MCHP_FRER_GENL_ISDX_ALLOC,
-	MCHP_FRER_GENL_ISDX_FREE,
-};
 
 #define MCHP_FRER_MAX_PORTS     2 /* Max # of ports for split and mstreams */
 
@@ -282,26 +294,6 @@ struct mchp_psfp_fm_conf {
 	bool mark_red;
 };
 
-
-#define MCHP_FP_NETLINK "mchp_fp_nl"
-
-enum mchp_qos_fp_port_attr {
-	MCHP_QOS_FP_PORT_ATTR_NONE,
-	MCHP_QOS_FP_PORT_ATTR_CONF,
-	MCHP_QOS_FP_PORT_ATTR_STATUS,
-	MCHP_QOS_FP_PORT_ATTR_IDX,
-
-	/* This must be the last entry */
-	MCHP_QOS_FP_PORT_ATTR_END,
-};
-
-#define MCHP_QOS_FP_PORT_ATTR_MAX		MCHP_QOS_FP_PORT_ATTR_END - 1
-
-enum mchp_qos_fp_port_genl {
-	MCHP_QOS_FP_PORT_GENL_CONF_SET,
-	MCHP_QOS_FP_PORT_GENL_CONF_GET,
-	MCHP_QOS_FP_PORT_GENL_STATUS_GET,
-};
 
 struct mchp_qos_fp_port_conf {
 	uint8_t  admin_status;      // IEEE802.1Qbu: framePreemptionStatusTable

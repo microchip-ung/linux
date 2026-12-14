@@ -508,6 +508,7 @@ struct kszphy_priv {
 	struct kszphy_phy_stats phy_stats;
 
 	int rev;
+	bool lp;
 	struct delayed_work phy_aneg_work;
 	struct delayed_work phy_force_work;
 	uint8_t check_link;
@@ -589,6 +590,11 @@ static const struct kszphy_type lan8841_type = {
 	.disable_dll_tx_bit	= BIT(14),
 	.disable_dll_rx_bit	= BIT(14),
 	.disable_dll_mask	= BIT_MASK(14),
+	.cable_diag_reg		= LAN8814_CABLE_DIAG,
+	.pair_mask		= LAN8814_WIRE_PAIR_MASK,
+};
+
+static const struct kszphy_type lan9645x_type = {
 	.cable_diag_reg		= LAN8814_CABLE_DIAG,
 	.pair_mask		= LAN8814_WIRE_PAIR_MASK,
 };
@@ -2716,11 +2722,12 @@ static __always_inline int ksz886x_cable_test_fault_length(struct phy_device *ph
 
 	/* According to the data sheet the distance to the fault is
 	 * DELTA_TIME * 0.4 meters for ksz phys.
-	 * (DELTA_TIME - 22) * 0.8 for lan8814 phy.
+	 * (DELTA_TIME - 22) * 0.8 for lan8814 and lan9645x phys.
 	 */
 	dt = FIELD_GET(data_mask, status);
 
-	if (phydev_id_compare(phydev, PHY_ID_LAN8814))
+	if (phydev_id_compare(phydev, PHY_ID_LAN8814) ||
+	    phydev_id_compare(phydev, PHY_ID_LAN9645X))
 		return ((dt - 22) * 800) / 10;
 	else
 		return (dt * 400) / 10;
@@ -3065,9 +3072,16 @@ static int ksz886x_cable_test_get_status(struct phy_device *phydev,
 #define LAN8814_ANALOG_CONTROL_1			0x01
 #define LAN8814_ANALOG_CONTROL_1_PLL_TRIM		0x2
 
+#define LAN8814_ANALOG_CONTROL_4			0x04
+#define LAN8814_ANALOG_CONTROL_4_VAL			0x81e0
+#define LAN8814_ANALOG_CONTROL_4_LP_VAL			0x00fd
+
 #define LAN8814_ANALOG_CONTROL_10			0x0d
 #define LAN8814_ANALOG_CONTROL_10_PLL_DIV		0x1
 #define LAN8814_ANALOG_CONTROL_10_PLL_DIV_MASK		GENMASK(1, 0)
+
+#define LAN8814_STRAP_STATUS_2				0x01
+#define LAN8814_STRAP_STATUS_2_BOND_MASK		GENMASK(3, 0)
 
 #define LAN8814_OPERATION_MODE_STRAP_LOW		0x02
 #define LAN8814_OPERATION_MODE_STRAP_LOW_GMII_MODE_	BIT(1)
@@ -3193,6 +3207,42 @@ static int lan8814_rev_workaround(struct phy_device *phydev)
 	val &= ~LAN8814_ANALOG_CONTROL_10_PLL_DIV_MASK;
 	val |= LAN8814_ANALOG_CONTROL_10_PLL_DIV;
 	lanphy_write_page_reg(phydev, 29, LAN8814_ANALOG_CONTROL_10, val);
+
+	/* Clause 14 UNH fix. The low power variant of the PHY requires a
+	 * different analog configuration
+	 */
+	lanphy_write_page_reg(phydev, LAN8814_PAGE_POWER_REGS,
+			      LAN8814_ANALOG_CONTROL_4,
+			      priv->lp ? LAN8814_ANALOG_CONTROL_4_LP_VAL :
+					 LAN8814_ANALOG_CONTROL_4_VAL);
+
+	return 0;
+}
+
+static int lan8814_detect_lp(struct phy_device *phydev)
+{
+	struct kszphy_priv *priv = phydev->priv;
+	int ret;
+
+	ret = lanphy_read_page_reg(phydev, LAN8814_PAGE_COMMON_REGS,
+				   LAN8814_STRAP_STATUS_2);
+	if (ret < 0)
+		return ret;
+
+	/* The register description marks these bond values as reserved, but
+	 * according to the datasheet they identify the LAN8814LP devices
+	 */
+	switch (FIELD_GET(LAN8814_STRAP_STATUS_2_BOND_MASK, ret)) {
+	case 0x4:
+	case 0x5:
+	case 0xc:
+	case 0xd:
+		priv->lp = true;
+		break;
+	default:
+		priv->lp = false;
+		break;
+	}
 
 	return 0;
 }
@@ -5107,6 +5157,10 @@ static int lan8814_probe(struct phy_device *phydev)
 
 	kszphy_parse_led_mode(phydev);
 
+	err = lan8814_detect_lp(phydev);
+	if (err)
+		return err;
+
 	/* Strap-in value for PHY address, below register read gives starting
 	 * phy address value
 	 */
@@ -6718,6 +6772,7 @@ static int lanphy_write_reg_data(struct phy_device *phydev,
 					    data->val);
 		if (ret)
 			break;
+		data++;
 	}
 
 	return ret;
@@ -7023,6 +7078,8 @@ static void lan8842_get_phy_stats(struct phy_device *phydev,
 
 #define LAN9645X_STRAP_LOW_OVERRIDE_CR_DEBUG	0x8
 
+#define LAN9645X_LOOPBACK_SETTLE_MS		1000
+
 static const struct lanphy_reg_data force_dac_tx_errata[] = {
 	/* Force channel A/B/C/D TX on */
 	{ LAN8814_PAGE_POWER_REGS,
@@ -7046,6 +7103,29 @@ static const struct lanphy_reg_data force_dac_tx_errata[] = {
 	  0xbd3f },
 };
 
+static void lan9645x_get_phy_stats(struct phy_device *phydev,
+				   struct ethtool_eth_phy_stats *eth_stats,
+				   struct ethtool_phy_stats *stats)
+{
+	int rx_packets_regs[] = {88, 61, 60};
+	int tx_packets_regs[] = {89, 85, 84};
+	int rx_errors_regs[] = {63, 62};
+	int tx_errors_regs[] = {87, 86};
+
+	stats->rx_packets = lan8842_get_stat(phydev,
+					     ARRAY_SIZE(rx_packets_regs),
+					     rx_packets_regs);
+	stats->rx_errors = lan8842_get_stat(phydev,
+					    ARRAY_SIZE(rx_errors_regs),
+					    rx_errors_regs);
+	stats->tx_packets = lan8842_get_stat(phydev,
+					     ARRAY_SIZE(tx_packets_regs),
+					     tx_packets_regs);
+	stats->tx_errors = lan8842_get_stat(phydev,
+					    ARRAY_SIZE(tx_errors_regs),
+					    tx_errors_regs);
+}
+
 static int lan9645x_config_init(struct phy_device *phydev)
 {
 	int ret;
@@ -7062,6 +7142,13 @@ static int lan9645x_config_init(struct phy_device *phydev)
 
 	/* Apply erratas from previous generations.  */
 	ret = lan8842_erratas(phydev);
+	if (ret < 0)
+		return ret;
+
+	ret = lanphy_write_page_reg(phydev, LAN8814_PAGE_PCS_DIGITAL,
+				    LAN8842_SELF_TEST,
+				    LAN8842_SELF_TEST_RX_CNT_ENA |
+				    LAN8842_SELF_TEST_TX_CNT_ENA);
 	if (ret < 0)
 		return ret;
 
@@ -7097,6 +7184,20 @@ static int lan9645x_suspend(struct phy_device *phydev)
 		return ret;
 
 	return genphy_suspend(phydev);
+}
+
+static int lan9645x_set_loopback(struct phy_device *phydev, bool enable,
+				 int speed)
+{
+	int ret;
+
+	ret = ksz9031_set_loopback(phydev, enable, speed);
+	if (ret || !enable)
+		return ret;
+
+	msleep(LAN9645X_LOOPBACK_SETTLE_MS);
+
+	return 0;
 }
 
 static int lan9645x_config_intr(struct phy_device *phydev)
@@ -7370,8 +7471,9 @@ static struct phy_driver ksphy_driver[] = {
 }, {
 	PHY_ID_MATCH_MODEL(PHY_ID_LAN9645X),
 	.name		= "Microchip LAN9645X Gigabit PHY",
+	.flags		= PHY_POLL_CABLE_TEST,
 	.config_init	= lan9645x_config_init,
-	.driver_data	= &ksz9021_type,
+	.driver_data	= &lan9645x_type,
 	.probe		= kszphy_probe,
 	.soft_reset	= genphy_soft_reset,
 	.suspend	= lan9645x_suspend,
@@ -7380,8 +7482,10 @@ static struct phy_driver ksphy_driver[] = {
 	.handle_interrupt = lan9645x_handle_interrupt,
 	.get_tunable	= lan8842_get_tunable,
 	.set_tunable	= lan8842_set_tunable,
-	.get_phy_stats	= lan8842_get_phy_stats,
-	.update_stats	= lan8842_update_stats,
+	.get_phy_stats	= lan9645x_get_phy_stats,
+	.set_loopback	= lan9645x_set_loopback,
+	.cable_test_start	= lan8814_cable_test_start,
+	.cable_test_get_status	= ksz886x_cable_test_get_status,
 }, {
 	PHY_ID_MATCH_MODEL(PHY_ID_LAN8841),
 	.name		= "Microchip LAN8841 Gigabit PHY",

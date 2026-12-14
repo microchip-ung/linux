@@ -116,6 +116,7 @@ int lan969x_fdma_pci_napi_poll(struct napi_struct *napi, int weight);
 int lan969x_hsr_join(struct net_device *master, struct net_device *slave);
 int lan969x_hsr_leave(struct net_device *master, struct net_device *slave);
 void lan969x_rb_fwd_mask_get(unsigned long *mask, u8 rb);
+u16 lan969x_rb_lrea_portno(struct sparx5_port *port);
 void lan969x_rb_debugfs(struct sparx5 *sparx5);
 
 

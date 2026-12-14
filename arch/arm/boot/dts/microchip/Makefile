@@ -112,8 +112,10 @@ dtb-$(CONFIG_SOC_LAN966) += \
 	lan966x-mesa-pcb8309.dtb \
 	lan966x-mesa-pcb8290.dtb \
 	lan966x-mesa-pcb8281.dtb \
+	lan966x-mesa-pcb8385.dtb \
 	lan966x-appl-pcb8290.dtb \
 	lan966x-appl-pcb8291.dtb \
 	lan966x-appl-pcb8385.dtb \
 	lan966x-pcb8385-lan9645x-evb-rev-b.dtb \
-	lan966x-pcb8385-lan9645x-evb-rev-c.dtb
+	lan966x-pcb8385-lan9645x-evb-rev-c.dtb \
+	lan966x-pcb8385-lan9645x-evb-rev-c-dual.dtb

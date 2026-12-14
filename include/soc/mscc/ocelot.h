@@ -999,7 +999,7 @@ struct regmap *ocelot_regmap_init(struct ocelot *ocelot, struct resource *res);
 int ocelot_reset(struct ocelot *ocelot);
 int ocelot_init(struct ocelot *ocelot);
 void ocelot_deinit(struct ocelot *ocelot);
-void ocelot_init_port(struct ocelot *ocelot, int port);
+int ocelot_init_port(struct ocelot *ocelot, int port);
 void ocelot_deinit_port(struct ocelot *ocelot, int port);
 
 void ocelot_port_setup_dsa_8021q_cpu(struct ocelot *ocelot, int cpu);

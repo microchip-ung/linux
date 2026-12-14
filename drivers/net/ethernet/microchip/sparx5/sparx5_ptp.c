@@ -493,9 +493,10 @@ static void sparx5_ptp_classify(struct sparx5_port *port, struct sk_buff *skb,
 	*rew_op = IFH_REW_OP_TWO_STEP_PTP;
 }
 
-static void sparx5_ptp_txtstamp_old_release(struct sparx5_port *port)
+static unsigned int sparx5_ptp_txtstamp_old_release(struct sparx5_port *port)
 {
 	struct sk_buff *skb, *skb_tmp;
+	unsigned int purged = 0;
 	unsigned long flags;
 
 	spin_lock_irqsave(&port->tx_skbs.lock, flags);
@@ -506,8 +507,11 @@ static void sparx5_ptp_txtstamp_old_release(struct sparx5_port *port)
 
 		__skb_unlink(skb, &port->tx_skbs);
 		dev_kfree_skb_any(skb);
+		purged++;
 	}
 	spin_unlock_irqrestore(&port->tx_skbs.lock, flags);
+
+	return purged;
 }
 
 int sparx5_ptp_txtstamp_request(struct sparx5_port *port,
@@ -515,6 +519,7 @@ int sparx5_ptp_txtstamp_request(struct sparx5_port *port,
 {
 	struct sparx5 *sparx5 = port->sparx5;
 	u8 rew_op, pdu_type, pdu_w16_offset;
+	unsigned int purged;
 	unsigned long flags;
 
 	sparx5_ptp_classify(port, skb, &rew_op, &pdu_type, &pdu_w16_offset);
@@ -525,9 +530,10 @@ int sparx5_ptp_txtstamp_request(struct sparx5_port *port,
 	if (rew_op != IFH_REW_OP_TWO_STEP_PTP)
 		return 0;
 
-	sparx5_ptp_txtstamp_old_release(port);
+	purged = sparx5_ptp_txtstamp_old_release(port);
 
 	spin_lock_irqsave(&sparx5->ptp_ts_id_lock, flags);
+	sparx5->ptp_skbs -= purged;
 	if (sparx5->ptp_skbs == SPARX5_MAX_PTP_ID) {
 		spin_unlock_irqrestore(&sparx5->ptp_ts_id_lock, flags);
 		return -EBUSY;
@@ -562,6 +568,25 @@ void sparx5_ptp_txtstamp_release(struct sparx5_port *port,
 	spin_unlock_irqrestore(&sparx5->ptp_ts_id_lock, flags);
 }
 
+static void sparx5_ptp_tod_save(struct sparx5 *sparx5, int dom)
+{
+	const struct sparx5_consts *consts = sparx5->data->consts;
+
+	lockdep_assert_held(&sparx5->ptp_clock_lock);
+
+	spx5_rmw(PTP_PTP_PIN_CFG_PTP_PIN_ACTION_SET(PTP_PIN_ACTION_IDLE) |
+		 PTP_PTP_PIN_CFG_PTP_PIN_DOM_SET(dom) |
+		 PTP_PTP_PIN_CFG_PTP_PIN_SYNC_SET(0),
+		 PTP_PTP_PIN_CFG_PTP_PIN_ACTION |
+		 PTP_PTP_PIN_CFG_PTP_PIN_DOM |
+		 PTP_PTP_PIN_CFG_PTP_PIN_SYNC,
+		 sparx5, PTP_PTP_PIN_CFG(consts->tod_pin));
+
+	spx5_rmw(PTP_PTP_PIN_CFG_PTP_PIN_ACTION_SET(PTP_PIN_ACTION_SAVE),
+		 PTP_PTP_PIN_CFG_PTP_PIN_ACTION,
+		 sparx5, PTP_PTP_PIN_CFG(consts->tod_pin));
+}
+
 void sparx5_ptp_get_hwtimestamp(struct sparx5 *sparx5,
 			    struct timespec64 *ts,
 			    u32 nsec)
@@ -573,13 +598,7 @@ void sparx5_ptp_get_hwtimestamp(struct sparx5 *sparx5,
 
 	spin_lock_irqsave(&sparx5->ptp_clock_lock, flags);
 
-	spx5_rmw(PTP_PTP_PIN_CFG_PTP_PIN_ACTION_SET(PTP_PIN_ACTION_SAVE) |
-		 PTP_PTP_PIN_CFG_PTP_PIN_DOM_SET(SPARX5_PHC_PORT) |
-		 PTP_PTP_PIN_CFG_PTP_PIN_SYNC_SET(0),
-		 PTP_PTP_PIN_CFG_PTP_PIN_ACTION |
-		 PTP_PTP_PIN_CFG_PTP_PIN_DOM |
-		 PTP_PTP_PIN_CFG_PTP_PIN_SYNC,
-		 sparx5, PTP_PTP_PIN_CFG(consts->tod_pin));
+	sparx5_ptp_tod_save(sparx5, SPARX5_PHC_PORT);
 
 	ts->tv_sec = spx5_rd(sparx5, PTP_PTP_TOD_SEC_LSB(consts->tod_pin));
 	curr_nsec = spx5_rd(sparx5, PTP_PTP_TOD_NSEC(consts->tod_pin));
@@ -691,9 +710,6 @@ static int sparx5_ptp_adjfine(struct ptp_clock_info *ptp, long scaled_ppm)
 	u64 tod_inc;
 	u64 ref;
 
-	if (!scaled_ppm)
-		return 0;
-
 	if (scaled_ppm < 0) {
 		neg_adj = 1;
 		scaled_ppm = -scaled_ppm;
@@ -713,7 +729,7 @@ static int sparx5_ptp_adjfine(struct ptp_clock_info *ptp, long scaled_ppm)
 
 	spin_lock_irqsave(&sparx5->ptp_clock_lock, flags);
 
-	spx5_rmw(PTP_PTP_DOM_CFG_PTP_CLKCFG_DIS_SET(1 << BIT(phc->index)),
+	spx5_rmw(PTP_PTP_DOM_CFG_PTP_CLKCFG_DIS_SET(BIT(phc->index)),
 		 PTP_PTP_DOM_CFG_PTP_CLKCFG_DIS,
 		 sparx5, PTP_PTP_DOM_CFG);
 
@@ -758,6 +774,7 @@ static int sparx5_ptp_settime64(struct ptp_clock_info *ptp,
 	spx5_wr(lower_32_bits(ts->tv_sec),
 		sparx5, PTP_PTP_TOD_SEC_LSB(consts->tod_pin));
 	spx5_wr(ts->tv_nsec, sparx5, PTP_PTP_TOD_NSEC(consts->tod_pin));
+	spx5_wr(0, sparx5, PTP_PTP_TOD_NSEC_FRAC(consts->tod_pin));
 
 	/* Apply new values */
 	spx5_rmw(PTP_PTP_PIN_CFG_PTP_PIN_ACTION_SET(PTP_PIN_ACTION_LOAD) |
@@ -786,13 +803,7 @@ int sparx5_ptp_gettime64(struct ptp_clock_info *ptp, struct timespec64 *ts)
 
 	spin_lock_irqsave(&sparx5->ptp_clock_lock, flags);
 
-	spx5_rmw(PTP_PTP_PIN_CFG_PTP_PIN_ACTION_SET(PTP_PIN_ACTION_SAVE) |
-		 PTP_PTP_PIN_CFG_PTP_PIN_DOM_SET(phc->index) |
-		 PTP_PTP_PIN_CFG_PTP_PIN_SYNC_SET(0),
-		 PTP_PTP_PIN_CFG_PTP_PIN_ACTION |
-		 PTP_PTP_PIN_CFG_PTP_PIN_DOM |
-		 PTP_PTP_PIN_CFG_PTP_PIN_SYNC,
-		 sparx5, PTP_PTP_PIN_CFG(consts->tod_pin));
+	sparx5_ptp_tod_save(sparx5, phc->index);
 
 	s = spx5_rd(sparx5, PTP_PTP_TOD_SEC_MSB(consts->tod_pin));
 	s <<= 32;
@@ -837,6 +848,7 @@ static int sparx5_ptp_adjtime(struct ptp_clock_info *ptp, s64 delta)
 
 		spx5_wr(PTP_PTP_TOD_NSEC_PTP_TOD_NSEC_SET(delta),
 			sparx5, PTP_PTP_TOD_NSEC(consts->tod_pin));
+		spx5_wr(0, sparx5, PTP_PTP_TOD_NSEC_FRAC(consts->tod_pin));
 
 		/* Adjust time with the value of PTP_TOD_NSEC */
 		spx5_rmw(PTP_PTP_PIN_CFG_PTP_PIN_ACTION_SET(PTP_PIN_ACTION_DELTA) |

@@ -43,6 +43,8 @@ int sparx5_fp_get(struct sparx5_port *port,
 int sparx5_fp_status(struct sparx5_port *port,
 		      struct mchp_qos_fp_port_status *status);
 
+void sparx5_fp_deinit(struct sparx5 *sparx5);
+
 /*******************************************************************************
  * QoS port notification
  ******************************************************************************/
@@ -53,6 +55,13 @@ int sparx5_qos_port_event(struct net_device *dev, unsigned long event);
  ******************************************************************************/
 #define SPX5_TAS_ENTRIES_PER_PORT 2
 
+/* sparx5 TAS profiles of a TAS list that holds the MAC */
+enum sparx5_tas_prof {
+	SPX5_TAS_PROF_NORMAL,
+	SPX5_TAS_PROF_HOLD,
+	SPX5_TAS_PROF_NUM,
+};
+
 int sparx5_tas_list_index(struct sparx5_port *port, u8 tas_entry);
 
 int sparx5_tas_enable(struct sparx5_port *port,
@@ -62,6 +71,8 @@ int sparx5_tas_disable(struct sparx5_port *port);
 
 /* The current speed is needed in order to calculate the guard band */
 void sparx5_tas_speed(struct sparx5_port *port, int speed);
+
+void sparx5_tas_mtu_update(struct sparx5_port *port);
 
 /* Provide state info */
 char *sparx5_tas_state_to_str(int state);

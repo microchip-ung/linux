@@ -85,6 +85,7 @@ enum sparx5_feature {
 	SPX5_FEATURE_PSFP = BIT(0),
 	SPX5_FEATURE_PTP  = BIT(1),
 	SPX5_FEATURE_REDBOX = BIT(2),
+	SPX5_FEATURE_FRER = BIT(3),
 };
 
 #ifdef CONFIG_SPARX5_SWITCH_APPL
@@ -319,6 +320,8 @@ struct sparx5_port {
 	struct device_node *of_node;
 	struct phy *serdes;
 	struct sparx5_port_config conf;
+	struct mutex wm_lock; /* Protects the QSYS watermarks and wm_pause */
+	u8 wm_pause;
 	struct phylink_config phylink_config;
 	struct phylink *phylink;
 	struct phylink_pcs phylink_pcs;
@@ -350,6 +353,21 @@ struct sparx5_port {
 	struct mchp_qos_port_conf qos_port_conf;
 	/* Frame preemption configuration */
 	struct sparx5_fp_port_conf fp;
+	/* Preemptible TCs committed to HSCH_L0_CFG.P_QUEUES */
+	u8 fp_active_tcs;
+	/* Preemption active when P_QUEUES was last committed */
+	bool fp_active;
+	/* Verification restarts since the last reconfiguration */
+	u8 fp_verify_restarts;
+	unsigned long fp_verify_restart_time;
+	/* sparx5 only: TAS profiles of the port's TAS lists, indexed by list
+	 * slot: the normal and the hold profile, or -1 when not allocated.
+	 */
+	int tas_prof[SPX5_TAS_ENTRIES_PER_PORT][SPX5_TAS_PROF_NUM];
+	/* A taprio schedule is installed on the port */
+	bool tas_active;
+	/* taprio queueMaxSDU per traffic class, 0 when not limited */
+	u32 tas_max_sdu[SPX5_PRIOS];
 	struct sparx5_port_tc tc;
 
 	struct mrp_port *mrp_port;
@@ -501,6 +519,7 @@ struct sparx5_consts {
 	u32 n_gates;             /* Number of PSFP gates */
 	u32 n_sdlbs;             /* Number of service dual leaky buckets */
 	u32 n_dsm_cal_taxis;     /* Number of DSM calendar taxis */
+	u32 n_tas_gcl;           /* Number of TAS gate control list entries */
 	u32 buf_size;            /* Amount of QLIM watermark memory */
 	u32 qres_max_prio_idx;   /* Maximum QRES prio index */
 	u32 qres_max_colour_idx; /* Maximum QRES colour index */
@@ -597,6 +616,9 @@ struct sparx5 {
 	DECLARE_BITMAP(bridge_fwd_mask, SPX5_PORTS);
 	DECLARE_BITMAP(bridge_lrn_mask, SPX5_PORTS);
 	DECLARE_BITMAP(bridge_learn_flag_mask, SPX5_PORTS);
+	DECLARE_BITMAP(bridge_uc_flood_mask, SPX5_PORTS);
+	DECLARE_BITMAP(bridge_mc_flood_mask, SPX5_PORTS);
+	DECLARE_BITMAP(bridge_bc_flood_mask, SPX5_PORTS);
 	DECLARE_BITMAP(bridge_psec_mask, SPX5_PORTS);
 	DECLARE_BITMAP(vlan_mask[VLAN_N_VID], SPX5_PORTS);
 	/* SW MAC table */
@@ -608,6 +630,8 @@ struct sparx5 {
 	/* mdb list mutex */
 	struct mutex mdb_lock;
 	struct delayed_work mact_work;
+	/* Frame preemption active-state poll */
+	struct delayed_work fp_work;
 	struct workqueue_struct *mact_queue;
 	/* Board specifics */
 	bool sd_sgpio_remapping;
@@ -628,6 +652,7 @@ struct sparx5 {
 	int ptp_irq;
 	/* VCAP */
 	struct vcap_control *vcap_ctrl;
+	struct sparx5_vcap_pool vcap_pool;
 	/* PGID allocation map */
 	u8 pgid_map[PGID_TABLE_SIZE];
 	struct list_head mall_entries;
@@ -637,8 +662,15 @@ struct sparx5 {
 	const struct sparx5_match_data *data;
 	enum sparx5_core_clockref coreclockref;
 	int ptp_ext_irq;
-	/* Time Aware Shaper */
+	/* Time Aware Shaper and frame preemption state of all ports */
 	struct mutex tas_lock;
+	/* Number of GCL entries owned by each TAS list, indexed by the
+	 * absolute list index. Used in place of HSCH_TAS_LIST_CFG_LIST_LENGTH
+	 * on lan969x, where that field does not exist.
+	 */
+	int *tas_gcl_count;
+	/* sparx5 only: TAS profiles allocated to TAS lists */
+	unsigned long *tas_profiles;
 	bool is_pcie_device;
 	/* L3 Forwarding */
 	struct sparx5_router *router;
@@ -728,6 +760,8 @@ struct sparx5_mact_entry {
 
 int sparx5_mact_learn(struct sparx5 *sparx5, int port,
 		      const unsigned char mac[ETH_ALEN], u16 vid);
+int sparx5_mact_learn_dynamic(struct sparx5 *sparx5, int port,
+			      const unsigned char mac[ETH_ALEN], u16 vid);
 bool sparx5_mact_getnext(struct sparx5 *sparx5,
 			 unsigned char mac[ETH_ALEN], u16 *vid, u32 *pcfg2);
 int sparx5_mact_find(struct sparx5 *sparx5,
@@ -760,6 +794,7 @@ void sparx5_vlan_port_setup(struct sparx5 *sparx5, int portno);
 int sparx5_vlan_vid_add(struct sparx5_port *port, u16 vid, bool pvid,
 			bool untagged);
 int sparx5_vlan_vid_del(struct sparx5_port *port, u16 vid);
+void sparx5_vlan_port_flush(struct sparx5_port *port);
 void sparx5_vlan_port_apply(struct sparx5 *sparx5, struct sparx5_port *port);
 
 /* sparx5_calendar.c */
@@ -852,9 +887,8 @@ const char *sparx5_ptp_msg_type_str(struct sk_buff *skb);
 
 /* sparx5_netlink *.c */
 int sparx5_netlink_qos_init(struct sparx5 *sparx5);
-void sparx5_netlink_qos_uninit(void);
-int sparx5_netlink_fp_init(void);
-void sparx5_netlink_fp_uninit(void);
+void sparx5_netlink_qos_uninit(struct sparx5 *sparx5);
+void sparx5_netlink_frer_update_stats(struct sparx5 *sparx5);
 
 /* sparx5_vcap_impl.c */
 int sparx5_vcap_init(struct sparx5 *sparx5);
@@ -904,6 +938,7 @@ int sparx5_get_internal_port(struct sparx5 *sparx5, int port);
 int sparx5_port_get_10g_qxgmii_idx(struct sparx5 *sparx5,
 				   struct sparx5_port *port,
 				   size_t idx);
+void sparx5_port_mtu_wm_set(struct sparx5 *sparx5, struct sparx5_port *port);
 
 /* sparx5_sdlb.c */
 #define SPX5_SDLB_PUP_TOKEN_DISABLE 0x1FFF
@@ -1047,6 +1082,42 @@ void sparx5_isdx_conf_set(struct sparx5 *sparx5, u32 isdx, u32 sfid, u32 fmid);
 
 void sparx5_psfp_init(struct sparx5 *sparx5);
 
+/* sparx5_frer.c */
+int sparx5_frer_init(struct sparx5 *sparx5);
+int sparx5_frer_cs_cfg_get(struct sparx5 *sparx5, u16 cs_id,
+			   struct mchp_frer_stream_cfg *cfg);
+int sparx5_frer_cs_cfg_set(struct sparx5 *sparx5, u16 cs_id,
+			   const struct mchp_frer_stream_cfg *cfg);
+int sparx5_frer_ms_cfg_get(struct sparx5 *sparx5, u16 ms_id,
+			   struct mchp_frer_stream_cfg *cfg);
+int sparx5_frer_ms_cfg_set(struct sparx5 *sparx5, u16 ms_id,
+			   const struct mchp_frer_stream_cfg *cfg);
+int sparx5_frer_ms_alloc(struct sparx5 *sparx5, const unsigned long *port_mask,
+			 u16 *ms_id);
+int sparx5_frer_ms_free(struct sparx5 *sparx5, u16 ms_id);
+int sparx5_frer_ms_check(struct sparx5 *sparx5, u8 portno, u16 ms_id);
+int sparx5_frer_cs_cnt_get(struct sparx5 *sparx5, u16 cs_id,
+			   struct mchp_frer_cnt *cnt);
+int sparx5_frer_ms_cnt_get(struct sparx5 *sparx5, u16 ms_id,
+			   struct mchp_frer_cnt *cnt);
+void sparx5_frer_update_stats(struct sparx5 *sparx5);
+int sparx5_frer_cs_cnt_clear(struct sparx5 *sparx5, u16 cs_id);
+int sparx5_frer_ms_cnt_clear(struct sparx5 *sparx5, u16 ms_id);
+int sparx5_frer_iflow_cfg_get(struct sparx5 *sparx5, u16 id,
+			      struct mchp_iflow_cfg *cfg,
+			      unsigned long *ports);
+int sparx5_frer_iflow_cfg_set(struct sparx5 *sparx5, u16 id,
+			      const struct mchp_iflow_cfg *cfg,
+			      const unsigned long *ports);
+
+void sparx5_frer_release_all(struct sparx5 *sparx5);
+int sparx5_frer_isdx_alloc(struct sparx5 *sparx5, u16 *isdx);
+int sparx5_frer_isdx_free(struct sparx5 *sparx5, u16 isdx);
+int sparx5_frer_vlan_cfg_set(struct sparx5 *sparx5, u16 vid,
+			     const struct mchp_frer_vlan_cfg *cfg);
+int sparx5_frer_vlan_cfg_get(struct sparx5 *sparx5, u16 vid,
+			     struct mchp_frer_vlan_cfg *cfg);
+
 /* Needed for qos_debugfs */
 extern struct sparx5_pool_entry sparx5_psfp_sf_pool[SPX5_PSFP_SF_CNT];
 
@@ -1110,6 +1181,8 @@ int sparx5_handle_mdb_del(struct net_device *dev,
 			  const struct switchdev_obj_port_mdb *v);
 int sparx5_mdb_entries_clear(struct sparx5 *sparx5);
 int sparx5_mdb_entries_restore(struct sparx5 *sparx5);
+void sparx5_mdb_port_flush(struct sparx5_port *port);
+void sparx5_mdb_flush(struct sparx5 *sparx5);
 
 /* sparx5_watchdog.c */
 void sparx5_watchdog_init(struct sparx5 *sparx5);

@@ -297,6 +297,8 @@ struct dsa_port {
 
 	u8			setup:1;
 
+	bool			hwts_rx_needed;
+
 	struct device_node	*dn;
 	unsigned int		ageing_time;
 
@@ -1260,8 +1262,8 @@ struct dsa_switch_ops {
 	int	(*port_hsr_dan_node_del)(struct dsa_switch *ds, int port,
 					 const struct switchdev_obj_node_hsr *hsr_node);
 
-	int	(*port_xmit_redundancy_src)(struct dsa_switch *ds, int port,
-					    struct sk_buff *skb);
+	u8	(*port_xmit_redundancy_ports)(struct dsa_switch *ds, int port,
+					      struct sk_buff *skb);
 	void	(*port_set_rcv_redundancy_info)(struct dsa_switch *ds, int port,
 						struct sk_buff *skb);
 
@@ -1311,14 +1313,14 @@ struct dsa_switch_ops {
 					bool operational);
 };
 
-static inline int dsa_port_xmit_redundancy_src(struct dsa_port *dp,
-					       struct sk_buff *skb)
+static inline u8 dsa_port_xmit_redundancy_ports(struct dsa_port *dp,
+						struct sk_buff *skb)
 {
-	if (dp->ds->ops->port_xmit_redundancy_src)
-		return dp->ds->ops->port_xmit_redundancy_src(dp->ds, dp->index,
-							     skb);
+	if (dp->ds->ops->port_xmit_redundancy_ports)
+		return dp->ds->ops->port_xmit_redundancy_ports(dp->ds, dp->index,
+							       skb);
 
-	return dp->ds->num_ports;
+	return 0;
 }
 
 static inline void dsa_port_set_rcv_redundancy_info(struct dsa_port *dp,

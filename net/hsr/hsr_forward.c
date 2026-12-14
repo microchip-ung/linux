@@ -497,6 +497,10 @@ bool prp_drop_frame(struct hsr_frame_info *frame, struct hsr_port *port)
 		 port->type == HSR_PT_SLAVE_A));
 }
 
+static const u8 hsr_nearest_bridge_addr[ETH_ALEN] __aligned(2) = {
+	0x01, 0x80, 0xc2, 0x00, 0x00, 0x0e
+};
+
 bool hsr_drop_frame(struct hsr_frame_info *frame, struct hsr_port *port)
 {
 	struct sk_buff *skb;
@@ -550,6 +554,11 @@ bool hsr_drop_frame(struct hsr_frame_info *frame, struct hsr_port *port)
 
 	if (port->dev->features & NETIF_F_HW_HSR_FWD)
 		return prp_drop_frame(frame, port);
+
+	skb = frame->skb_hsr ? frame->skb_hsr : frame->skb_std;
+	if (skb && prp_drop_frame(frame, port) &&
+	    ether_addr_equal(eth_hdr(skb)->h_dest, hsr_nearest_bridge_addr))
+		return true;
 
 	/* Do not forward to other HSR port (A or B) unicast frames which
 	 * are addressed to interlink port (and are in the ProxyNodeTable).
@@ -612,23 +621,33 @@ static void stripped_skb_set_shared_info(struct hsr_port *port,
 	if (port->dev->features & NETIF_F_HW_HSR_TAG_RM)
 		return;
 
-	if (!frame->skb_hsr)
+	if (!frame->skb_hsr || !skb_stripped)
 		return;
 
 	skb_hsr = frame->skb_hsr;
 	skb = skb_stripped;
 
-	if (REDINFO_T(skb_hsr)) {
-		sred = skb_redinfo(skb);
-		/* assumes no vlan */
-		hsr_ethhdr = (struct hsr_ethhdr *)skb_mac_header(skb_hsr);
-		sred->io_port = (PTP_MSG_IN | BIT(port_rcv->type - 1));
-		sred->ethertype = ntohs(hsr_ethhdr->ethhdr.h_proto);
-		s = ntohs(hsr_ethhdr->hsr_tag.path_and_LSDU_size);
-		sred->lsdu_size = s & 0xfff;
-		sred->pathid = (s >> 12) & 0xf;
-		sred->seqnr = frame->sequence_nr;
-	}
+	if (port_rcv->type != HSR_PT_SLAVE_A && port_rcv->type != HSR_PT_SLAVE_B)
+		return;
+
+	if (!(skb_shinfo(skb_hsr)->tx_flags & SKBTX_HW_TSTAMP_NETDEV))
+		skb_hwtstamps(skb)->hwtstamp = skb_hwtstamps(skb_hsr)->hwtstamp;
+	else if (skb_hsr->dev->netdev_ops->ndo_get_tstamp)
+		skb_hwtstamps(skb)->hwtstamp =
+			netdev_get_tstamp(skb_hsr->dev, skb_hwtstamps(skb_hsr),
+					  false);
+	else
+		skb_hwtstamps(skb)->hwtstamp = 0;
+
+	sred = skb_redinfo(skb);
+	/* assumes no vlan */
+	hsr_ethhdr = (struct hsr_ethhdr *)skb_mac_header(skb_hsr);
+	sred->io_port = (PTP_MSG_IN | BIT(port_rcv->type - 1));
+	sred->ethertype = ntohs(hsr_ethhdr->ethhdr.h_proto);
+	s = ntohs(hsr_ethhdr->hsr_tag.path_and_LSDU_size);
+	sred->lsdu_size = s & 0xfff;
+	sred->pathid = (s >> 12) & 0xf;
+	sred->seqnr = frame->sequence_nr;
 }
 
 static bool hsr_skip_directed_tx_port(struct hsr_frame_info *frame,

@@ -30,9 +30,15 @@
  */
 #define NUM_PHYS_PORTS		9
 #define CPU_PORT		9
+#define LAN9645X_NUM_CUPHY	5
+
+/* The queue system covers the front ports and the first CPU port. */
+#define NUM_QSYS_PORTS		10
+
 #define NUM_PRIO_QUEUES		8
 #define LAN9645X_NUM_TC		8
 #define LAN9645X_TAS_NUM_GCL	900
+#define LAN9645X_TAS_NUM_LISTS	18
 
 /* 0-87 : Queue scheduler elements
  * 8 queues per egress port
@@ -43,11 +49,6 @@
 #define LAN9645X_QSCHD_IDX(port, queue) ((port) * NUM_PRIO_QUEUES + (queue))
 /* 88-98 : Port schedular elements */
 #define LAN9645X_PSCHD_IDX(port) (88 + (port))
-
-/* Reserved amount for (SRC, PRIO) at index 8*SRC + PRIO
- * See QSYS:RES_CTRL[*]:RES_CFG description
- */
-#define QSYS_Q_RSRV			95
 
 #define LAN9645X_ISDX_MAX 128
 #define LAN9645X_ESDX_MAX 128
@@ -84,8 +85,16 @@
 #define VLAN_N_VID 4096
 #define LAN9645X_MRP_VID_NONE		VLAN_N_VID
 
+#define ETH_P_ELMI	0x88EE		/* MEF 16 E-LMI */
+
 /* 160KiB / 1.25Mbit */
 #define LAN9645X_BUFFER_MEMORY (160 * 1024)
+
+/* Allocation unit of the queue system buffer memory */
+#define LAN9645X_BUFFER_CELL_SZ 64
+
+/* Number of frame references in the shared queue system */
+#define LAN9645X_NUM_FRAME_REFS 1280
 
 /* Port Group Identifiers (PGID) are port-masks applied to all frames.
  * The replicated registers are organized like so in HW:
@@ -154,10 +163,24 @@
 #define RD_SLEEP_US 3
 #define RD_SLEEPTIMEOUT_US 100000
 
-#define lan9645x_rd_poll_timeout(_lan9645x, _reg_macro, _val, _cond)     \
-	regmap_read_poll_timeout(lan_rmap((_lan9645x), _reg_macro),	\
-				 lan_rel_addr(_reg_macro), (_val),	\
-				 (_cond), RD_SLEEP_US, RD_SLEEPTIMEOUT_US)
+#define lan9645x_rd_poll_us(_lan9645x, _reg_macro, _val, _cond, _sleep_us,	\
+			    _timeout_us)					\
+({										\
+	struct regmap *__map = lan_rmap((_lan9645x), _reg_macro);		\
+	u32 __addr = lan_rel_addr(_reg_macro);					\
+										\
+	regmap_read_poll_timeout(__map, __addr, (_val), (_cond),		\
+				 (_sleep_us), (_timeout_us));			\
+})
+
+#define lan9645x_rd_poll_timeout(_lan9645x, _reg_macro, _val, _cond)		\
+({										\
+	struct regmap *__map = lan_rmap((_lan9645x), _reg_macro);		\
+	u32 __addr = lan_rel_addr(_reg_macro);					\
+										\
+	regmap_read_poll_timeout(__map, __addr, (_val), (_cond),		\
+				 RD_SLEEP_US, RD_SLEEPTIMEOUT_US);		\
+})
 
 #define LAN9645X_VCAP_CID_IS1_L0 VCAP_CID_INGRESS_L0 /* IS1 lookup 0 */
 #define LAN9645X_VCAP_CID_IS1_L1 VCAP_CID_INGRESS_L1 /* IS1 lookup 1 */
@@ -185,6 +208,8 @@
 #define LAN9645X_PHC_PORT		0
 #define LAN9645X_PHC_PINS_NUM		4
 
+#define LAN9645X_MAX_PTP_ID		512
+
 #define IFH_PDU_TYPE_NONE		0
 #define IFH_PDU_TYPE_IPV4		7
 #define IFH_PDU_TYPE_IPV6		8
@@ -209,8 +234,16 @@
 #define LAN9645X_VCAP_L2_PTP_SYNC_REW_CMD	(LAN9645X_VCAP_PTP_RULE_ID + 8)
 #define LAN9645X_VCAP_IPV4_PTP_SYNC_REW_CMD	(LAN9645X_VCAP_PTP_RULE_ID + 9)
 #define LAN9645X_VCAP_IPV6_PTP_SYNC_REW_CMD	(LAN9645X_VCAP_PTP_RULE_ID + 10)
-#define LAN9645X_VCAP_IS2_HSR_FWD1		(LAN9645X_VCAP_PTP_RULE_ID + 11)
-#define LAN9645X_VCAP_IS2_HSR_FWD2		(LAN9645X_VCAP_PTP_RULE_ID + 12)
+#define LAN9645X_VCAP_IS2_HSR_FWD_A		(LAN9645X_VCAP_PTP_RULE_ID + 11)
+#define LAN9645X_VCAP_IS2_HSR_FWD_B		(LAN9645X_VCAP_PTP_RULE_ID + 12)
+#define LAN9645X_VCAP_L2_PRP_PTP_TRAP		(LAN9645X_VCAP_PTP_RULE_ID + 13)
+#define LAN9645X_VCAP_IPV4_EV_PRP_PTP_TRAP	(LAN9645X_VCAP_PTP_RULE_ID + 14)
+#define LAN9645X_VCAP_IPV4_GEN_PRP_PTP_TRAP	(LAN9645X_VCAP_PTP_RULE_ID + 15)
+#define LAN9645X_VCAP_IPV6_EV_PRP_PTP_TRAP	(LAN9645X_VCAP_PTP_RULE_ID + 16)
+#define LAN9645X_VCAP_IPV6_GEN_PRP_PTP_TRAP	(LAN9645X_VCAP_PTP_RULE_ID + 17)
+#define LAN9645X_VCAP_IS1_HSR_DIR		(LAN9645X_VCAP_PTP_RULE_ID + 18)
+
+#define LAN9645X_PAG_HSR_DIR			BIT(7)
 
 #define LAN9645X_LED_PROP_CNT		2
 #define LAN9645X_LED_PROP_IDX		0
@@ -350,23 +383,11 @@ enum macaccess_entry_type {
 	ENTRYTYPE_MACV6,
 };
 
-struct lan9645x_mact_common {
-	struct lan9645x_mact_key {
-		u16 vid;
-		u8 mac[ETH_ALEN] __aligned(2);
-	} key;
-	u32 row: 11, /* 2048 rows, 4 buckets each */
-	    pgid: 6, /* 0-63 general purpose pgids. */
-	    type: 2,
-	    valid: 1,
-	    processed: 1,
-	    dyn_learned: 1;
-};
-
-struct lan9645x_mact_entry {
-	struct lan9645x_mact_common common;
+struct lan9645x_lag_fdb {
 	struct list_head list;
 	struct net_device *bond;
+	u16 vid;
+	u8 addr[ETH_ALEN] __aligned(2);
 };
 
 enum vcap_is2_port_sel_ipv6 {
@@ -431,6 +452,27 @@ enum lan9645x_hsr_type {
 	LAN9645X_PRP,
 };
 
+/* devlink shared buffers: the queue system tracks buffer memory and frame
+ * references independently, each with an ingress and an egress pool.
+ */
+/* The watermark table, readable in bulk through devlink regions. */
+struct devlink_region;
+
+enum lan9645x_sb {
+	LAN9645X_SB_BUF,
+	LAN9645X_SB_REF,
+	LAN9645X_SB_NUM,
+};
+
+/* One devlink-sb pool per QoS class per direction, ingress first. A pool's size
+ * is that class's share of the shared area, held in PRIO_SHR[class].
+ */
+enum lan9645x_sb_pool {
+	LAN9645X_SB_POOL_ING_BASE = 0,
+	LAN9645X_SB_POOL_EGR_BASE = LAN9645X_NUM_TC,
+	LAN9645X_SB_POOL_NUM = 2 * LAN9645X_NUM_TC,
+};
+
 struct lan9645x_hsr_prp_proxy_node {
 	struct list_head list;
 	unsigned char smac[ETH_ALEN];
@@ -450,7 +492,6 @@ struct lan9645x_hsr_prp {
 	int port_a;
 	int port_b;
 	int port_c; /* interlink chip port, -1 when none */
-	int shadow_ports[2];
 	bool enabled;
 	bool interlink_enabled;
 	enum lan9645x_hsr_type type; /* HSR or PRP */
@@ -467,6 +508,7 @@ struct lan9645x_hsr_prp {
 	struct list_head deferred_proxy_nodes;
 	struct delayed_work proxy_refresh_work;
 	u16 ptp_ports;
+	bool ptp_dir_tx;
 };
 
 struct lan9645x_mirror {
@@ -495,6 +537,8 @@ struct lan9645x_ig_dscp {
 	bool trust;
 };
 
+struct lan9645x_nl_frer;
+
 struct lan9645x {
 	struct device *dev;
 	struct dsa_switch *ds;
@@ -506,12 +550,17 @@ struct lan9645x {
 
 	u32 host_flood_uc_mask;
 	u32 host_flood_mc_mask;
+	unsigned long host_flood_uc_req;
+	unsigned long host_flood_mc_req;
+	struct work_struct host_flood_work;
 
 	int shared_queue_sz;
 
 	/* NPI chip_port */
 	int npi;
 
+	struct devlink_region *region_res_cfg;
+	struct devlink_region *region_res_stat;
 	u8 num_phys_ports;
 	struct lan9645x_port **ports;
 
@@ -519,9 +568,8 @@ struct lan9645x {
 	struct dentry *debugfs_root;
 
 	/* Forwarding Database */
-	struct list_head mac_entries;
+	struct list_head lag_fdbs;
 	struct mutex mact_lock; /* lock access to mact_table */
-	struct mutex mac_entry_lock; /* lock for mac_entries list */
 	struct mutex fwd_domain_lock; /* lock forwarding configuration */
 
 	/* VLAN entries */
@@ -560,11 +608,23 @@ struct lan9645x {
 	/* Port mirroring */
 	struct lan9645x_mirror *mirror;
 
+	/* FRER netlink state, per chip. Allocated in lan9645x_frer_chip_init(). */
+	struct lan9645x_nl_frer *frer;
+
 	/* TC / QOS Policer resource management */
 	DECLARE_BITMAP(pol_idx_mask, LAN9645X_NUM_POL_POOL);
 	DECLARE_BITMAP(sfi_idx_mask, LAN9645X_PSFP_NUM_SFI);
 	DECLARE_BITMAP(sgi_idx_mask, LAN9645X_PSFP_NUM_SGI);
 	DECLARE_BITMAP(tas_gcl_bitmap, LAN9645X_TAS_NUM_GCL);
+	struct lan9645x_tas_list {
+		ktime_t base_time;
+		u64 cycle_time;
+		u64 last_op;
+		int gcl_base;
+		int gcl_count;
+		int port;
+	} tas_lists[LAN9645X_TAS_NUM_LISTS];
+	bool tas_ready;
 	struct mutex qos_lock; /* Global QOS: dscp, qos policers */
 	/* Lock SFI/SGI allocation, and tables SG_ACCESS/SFID_ACCESS
 	 *
@@ -585,8 +645,15 @@ struct lan9645x {
 	bool ptp;
 	struct lan9645x_phc phc[LAN9645X_PHC_COUNT];
 	struct mutex ptp_clock_lock; /* lock for phc */
-	spinlock_t ptp_ts_id_lock; /* lock for ts_id */
-	u16 ptp_skbs;
+	/* Two-step TX timestamp IDs in use, shared by all ports and changed
+	 * with atomic bit operations only. A set bit is held by one port,
+	 * which also has it set in its tx_ts_ids. ptp_ts_skbs[id] is the
+	 * queued request holding id, and is only written or read under the
+	 * tx_skbs.lock of that port.
+	 */
+	DECLARE_BITMAP(ptp_ts_ids, LAN9645X_MAX_PTP_ID);
+	struct sk_buff *ptp_ts_skbs[LAN9645X_MAX_PTP_ID];
+	struct delayed_work ptp_stale_work;
 	int ptp_ext_irq;
 	int ptp_irq;
 	struct mutex ptp_logs_lock;
@@ -694,14 +761,9 @@ struct lan9645x_port {
 	struct {
 		struct tc_taprio_qopt_offload *taprio; /* Stored schedule */
 		int list_base;    /* Pre-computed TAS list base index */
-		int active_list;  /* Which list is OPERATING, or -1 */
-		/* Per-list GCL tracking for deferred freeing. Entries are
-		 * only freed when HW confirms the list is in ADMIN state.
-		 */
-		struct {
-			int gcl_base;
-			int gcl_count;
-		} lists[2];
+		int oper;
+		int pend;
+		ktime_t signal_time;
 	} tas;
 
 	/* Frame preemption */
@@ -712,6 +774,8 @@ struct lan9645x_port {
 	/* PTP */
 	struct sk_buff_head tx_skbs;
 	struct sk_buff_head rx_skbs;
+	/* IDs in ptp_ts_ids held by this port, under tx_skbs.lock */
+	DECLARE_BITMAP(tx_ts_ids, LAN9645X_MAX_PTP_ID);
 	u16 ts_id;
 	u8 ptp_tx_cmd;
 	bool ptp_rx_cmd;
@@ -772,7 +836,6 @@ static inline int lan9645x_speed_fc_enc(int speed)
 static inline u32 lan9645x_wm_enc(u32 value)
 {
 #define GWM_MULTIPLIER_BIT BIT(8)
-#define LAN9645X_BUFFER_CELL_SZ 64
 	value = DIV_ROUND_UP(value, LAN9645X_BUFFER_CELL_SZ);
 
 	if (value >= GWM_MULTIPLIER_BIT) {
@@ -785,30 +848,29 @@ static inline u32 lan9645x_wm_enc(u32 value)
 	return value;
 }
 
-static inline struct lan9645x_port *
-lan9645x_port_from_netdev(struct net_device *dev)
-{
-	struct lan9645x *lan9645x;
-	struct dsa_port *dp;
-
-	dp = dsa_port_from_netdev(dev);
-
-	if (IS_ERR_OR_NULL(dp))
-		return NULL;
-
-	lan9645x = dp->ds->priv;
-
-	return lan9645x->ports[dp->index];
-}
+extern const struct dsa_switch_ops lan9645x_switch_ops;
 
 static inline struct lan9645x *lan9645x_from_netdev(struct net_device *dev)
 {
-	struct lan9645x_port *p = lan9645x_port_from_netdev(dev);
+	struct dsa_port *dp = dsa_port_from_netdev(dev);
 
-	if (IS_ERR_OR_NULL(p))
+	if (IS_ERR_OR_NULL(dp))
 		return NULL;
+	if (dp->ds->ops != &lan9645x_switch_ops)
+		return NULL;
+	return dp->ds->priv;
+}
 
-	return p->lan9645x;
+static inline struct lan9645x_port *
+lan9645x_port_from_netdev(struct net_device *dev)
+{
+	struct lan9645x *lan9645x = lan9645x_from_netdev(dev);
+	struct dsa_port *dp;
+
+	if (!lan9645x)
+		return NULL;
+	dp = dsa_port_from_netdev(dev);
+	return lan9645x->ports[dp->index];
 }
 
 static inline struct lan9645x_port *lan9645x_to_port(struct lan9645x *lan9645x,
@@ -866,29 +928,21 @@ static inline bool lan9645x_port_is_hsr(struct lan9645x_port *p)
 		 lan9645x->hsr.port_b == p->chip_port);
 }
 
+static inline bool lan9645x_port_is_prp(struct lan9645x_port *p)
+{
+	struct lan9645x *lan9645x = p->lan9645x;
+
+	return lan9645x->hsr.enabled && lan9645x->hsr.type == LAN9645X_PRP &&
+		(lan9645x->hsr.port_a == p->chip_port ||
+		 lan9645x->hsr.port_b == p->chip_port);
+}
+
 static inline bool lan9645x_port_is_hsr_interlink(struct lan9645x_port *p)
 {
 	struct lan9645x *lan9645x = p->lan9645x;
 
 	return lan9645x->hsr.interlink_enabled &&
 	       lan9645x->hsr.port_c == p->chip_port;
-}
-
-static inline struct lan9645x_port *
-lan9645x_port_shadow_of(struct lan9645x_port *p)
-{
-	struct lan9645x_hsr_prp *hsr = &p->lan9645x->hsr;
-
-	if (!hsr->enabled)
-		return NULL;
-
-	if (hsr->shadow_ports[0] == p->chip_port)
-		return lan9645x_to_port(p->lan9645x, hsr->port_a);
-
-	if (hsr->shadow_ports[1] == p->chip_port)
-		return lan9645x_to_port(p->lan9645x, hsr->port_b);
-
-	return NULL;
 }
 
 static inline u32 __lan_rel_addr(int gbase, int ginst, int gcnt,
@@ -980,6 +1034,43 @@ static inline void lan_rmw(u32 val, u32 mask, struct lan9645x *lan9645x,
 void lan9645x_npi_port_init(struct lan9645x *lan9645x,
 			    struct dsa_port *cpu_port);
 void lan9645x_npi_port_deinit(struct lan9645x *lan9645x, int port);
+void lan9645x_npi_cpuq_redirect(struct lan9645x *lan9645x, bool enable);
+
+/* lan9645x_devlink.c */
+void lan9645x_watermark_init(struct lan9645x *lan9645x);
+int lan9645x_devlink_sb_register(struct lan9645x *lan9645x);
+void lan9645x_devlink_sb_unregister(struct lan9645x *lan9645x);
+int lan9645x_sb_pool_get(struct dsa_switch *ds, unsigned int sb_index,
+			 u16 pool_index,
+			 struct devlink_sb_pool_info *pool_info);
+int lan9645x_sb_pool_set(struct dsa_switch *ds, unsigned int sb_index,
+			 u16 pool_index, u32 size,
+			 enum devlink_sb_threshold_type threshold_type,
+			 struct netlink_ext_ack *extack);
+int lan9645x_sb_port_pool_get(struct dsa_switch *ds, int port,
+			      unsigned int sb_index, u16 pool_index,
+			      u32 *p_threshold);
+int lan9645x_sb_port_pool_set(struct dsa_switch *ds, int port,
+			      unsigned int sb_index, u16 pool_index,
+			      u32 threshold, struct netlink_ext_ack *extack);
+int lan9645x_sb_tc_pool_bind_get(struct dsa_switch *ds, int port,
+				 unsigned int sb_index, u16 tc_index,
+				 enum devlink_sb_pool_type pool_type,
+				 u16 *p_pool_index, u32 *p_threshold);
+int lan9645x_sb_tc_pool_bind_set(struct dsa_switch *ds, int port,
+				 unsigned int sb_index, u16 tc_index,
+				 enum devlink_sb_pool_type pool_type,
+				 u16 pool_index, u32 threshold,
+				 struct netlink_ext_ack *extack);
+int lan9645x_sb_occ_snapshot(struct dsa_switch *ds, unsigned int sb_index);
+int lan9645x_sb_occ_max_clear(struct dsa_switch *ds, unsigned int sb_index);
+int lan9645x_sb_occ_port_pool_get(struct dsa_switch *ds, int port,
+				  unsigned int sb_index, u16 pool_index,
+				  u32 *p_cur, u32 *p_max);
+int lan9645x_sb_occ_tc_port_bind_get(struct dsa_switch *ds, int port,
+				     unsigned int sb_index, u16 tc_index,
+				     enum devlink_sb_pool_type pool_type,
+				     u32 *p_cur, u32 *p_max);
 
 /* lan9645x_phylink.c */
 void lan9645x_phylink_get_caps(struct lan9645x *lan9645x, int port,
@@ -1024,21 +1115,14 @@ int lan9645x_mact_learn(struct lan9645x *lan9645x, int port,
 int lan9645x_mact_forget(struct lan9645x *lan9645x,
 			 const unsigned char mac[ETH_ALEN], unsigned int vid,
 			 enum macaccess_entry_type type);
-int lan9645x_mact_read(struct lan9645x *lan9645x, int port, int row, int bucket,
-		       struct lan9645x_mact_entry *entry);
 void lan9645x_mac_init(struct lan9645x *lan9645x);
 void lan9645x_mac_deinit(struct lan9645x *lan9645x);
 int lan9645x_mact_dsa_dump(struct lan9645x *lan9645x, int port,
 			   dsa_fdb_dump_cb_t *cb, void *data);
-int lan9645x_mact_entry_del(struct lan9645x *lan9645x, int pgid,
-			    const unsigned char *mac, u16 vid);
-int lan9645x_mact_entry_add(struct lan9645x *lan9645x, int pgid,
-			    const unsigned char *mac, u16 vid);
-void lan9645x_migrate_lag_fdb(struct lan9645x *lan9645x,
-			      struct net_device *bond, int old_lag_id,
-			      int new_lag_id);
-int lan9645x_mac_bc_flood_add(struct lan9645x *lan9645x, u16 vid);
-int lan9645x_mac_bc_flood_del(struct lan9645x *lan9645x, u16 vid);
+int lan9645x_mact_learn_cpu_copy(struct lan9645x *lan9645x, int port,
+				 const unsigned char *addr, u16 vid,
+				 enum macaccess_entry_type type, bool cpu_copy);
+int lan9645x_mac_wait_for_completion(struct lan9645x *lan9645x, u32 *maca);
 
 /* VLAN lan9645x_vlan.c */
 int lan9645x_vlan_init(struct lan9645x *lan9645x);
@@ -1070,6 +1154,14 @@ int lan9645x_lag_join_prepare(struct lan9645x *lan9645x,
 			      struct netlink_ext_ack *extack);
 int lan9645x_lag_reconfigure(struct lan9645x *lan9645x, struct net_device *bond,
 			     int port, bool leaving);
+int lan9645x_lag_fdb_learn(struct lan9645x *lan9645x, struct net_device *bond,
+			   const unsigned char *addr, u16 vid);
+int lan9645x_lag_fdb_forget(struct lan9645x *lan9645x,
+			    struct net_device *bond,
+			    const unsigned char *addr, u16 vid);
+void lan9645x_lag_fdb_migrate(struct lan9645x *lan9645x,
+			      struct net_device *bond, int lag_id);
+void lan9645x_lag_fdb_flush(struct lan9645x *lan9645x);
 
 /* Multicast Database lan9645x_mdb.c */
 int lan9645x_mdb_port_add(struct lan9645x *lan9645x, int port,
@@ -1142,8 +1234,6 @@ int lan9645x_vcap_keyset_claim(struct lan9645x_port *port, enum vcap_type vtype,
 void lan9645x_vcap_keyset_release(struct lan9645x_port *port,
 				  enum vcap_type vtype, int lookup,
 				  enum lan9645x_keyset_owner owner);
-bool lan9645x_vcap_keyset_claimed(struct lan9645x_port *port,
-				  enum vcap_type vtype, int lookup);
 const char *lan9645x_vcap_keyset_name(struct lan9645x *lan9645x,
 				      enum vcap_keyfield_set keyset);
 const char *lan9645x_vcap_keyset_name_short(struct lan9645x *lan9645x,
@@ -1325,7 +1415,11 @@ bool lan9645x_rxtstamp_all_defer(struct dsa_switch *ds, int port,
 int lan9645x_get_ts_info(struct dsa_switch *ds, int port,
 			 struct kernel_ethtool_ts_info *info);
 int lan9645x_ptp_init(struct lan9645x *lan9645x);
+int lan9645x_ptp_traps_update(struct lan9645x_port *port);
 void lan9645x_ptp_deinit(struct lan9645x *lan9645x);
+void lan9645x_ptp_tx_skb_unlink(struct lan9645x_port *p, struct sk_buff *skb);
+int lan9645x_ptp_tx_skbs_splice(struct lan9645x_port *p,
+				struct sk_buff_head *list);
 irqreturn_t lan9645x_ptp_irq_handler(int irq, void *args);
 irqreturn_t lan9645x_ptp_ext_irq_handler(int irq, void *args);
 int lan9645x_ptp_gettime64(struct ptp_clock_info *ptp, struct timespec64 *ts);
@@ -1348,6 +1442,7 @@ int lan9645x_taprio_add(struct lan9645x *lan9645x, int port,
 int lan9645x_taprio_del(struct lan9645x *lan9645x, int port);
 void lan9645x_taprio_init(struct lan9645x *lan9645x);
 void lan9645x_taprio_deinit(struct lan9645x *lan9645x);
+void lan9645x_taprio_time_changed(struct lan9645x *lan9645x, s64 delta);
 int lan9645x_taprio_speed_set(struct lan9645x_port *port, int speed);
 void lan9645x_taprio_guard_bands_recalc(struct lan9645x_port *port);
 void lan9645x_new_base_time(struct lan9645x *lan9645x, const u32 cycle_time,
@@ -1397,6 +1492,7 @@ int lan9645x_fp_set(struct lan9645x_port *p,
 int lan9645x_fp_get(struct lan9645x_port *p,
 		    struct lan9645x_fp_port_conf *c);
 int lan9645x_fp_init(struct lan9645x *lan9645x);
+void lan9645x_fp_deinit(struct lan9645x *lan9645x);
 void lan9645x_fp_link_change(struct lan9645x_port *p, bool link);
 void lan9645x_fp_change_preemptable_tcs(struct lan9645x_port *p,
 					unsigned long preemptible_tcs);
@@ -1424,15 +1520,13 @@ int lan9645x_afi_init(struct lan9645x *lan9645x);
 void lan9645x_afi_deinit(struct lan9645x *lan9645x);
 
 /* PTP over HSR, lan9645x_ptp_hsr.c */
-int lan9645x_ptp_hsr_init(struct lan9645x *lan9645x);
 int lan9645x_ptp_hsr_setup(struct lan9645x *lan9645x, int port,
 			   struct kernel_hwtstamp_config *cfg,
 			   struct netlink_ext_ack *extack);
 void lan9645x_ptp_hsr_pair_deinit(struct lan9645x *lan9645x);
-struct sk_buff *lan9645x_ptp_hsr_tx_irq_skb_match(struct lan9645x_port *port);
 void lan9645x_ptp_hsr_flush_tx_skbs(struct lan9645x_port *port);
-int lan9645x_port_xmit_redundancy_src(struct dsa_switch *ds, int port,
-				      struct sk_buff *skb);
+u8 lan9645x_port_xmit_redundancy_ports(struct dsa_switch *ds, int port,
+				       struct sk_buff *skb);
 void lan9645x_port_set_rcv_redundancy_info(struct dsa_switch *ds, int port,
 					   struct sk_buff *skb);
 

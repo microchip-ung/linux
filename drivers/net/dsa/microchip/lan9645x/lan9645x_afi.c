@@ -18,6 +18,8 @@
 #define LAN9645X_AFI_FAST_INJ_BPS_MIN		1000ULL
 #define LAN9645X_AFI_FAST_INJ_BPS_MAX		10000000000ULL
 
+#define LAN9645X_AFI_HIJACK_SLEEP_US		1000
+
 /* FRM_INFO field layout */
 #define LAN9645X_AFI_FRM_INFO_FP		GENMASK(11, 0)
 #define LAN9645X_AFI_FRM_INFO_FP_GET(x) \
@@ -131,29 +133,42 @@ static int lan9645x_afi_frm_set_rm(struct lan9645x *lan9645x, s32 frm_idx)
 	return 0;
 }
 
-static int lan9645x_afi_frm_gone_wait(struct lan9645x *lan9645x, s32 frm_idx)
+static int lan9645x_afi_frm_gone_wait(struct lan9645x *lan9645x, u32 idx,
+				      u32 port_no, s32 frm_idx, bool is_dti)
 {
 	u32 val;
+	int err;
 
-	return lan9645x_rd_poll_timeout(lan9645x,
-					AFI_FRM_ENTRY_PART1(frm_idx), val,
-					LAN9645X_AFI_FRM_PART1_GONE_GET(val) == 1);
+	err = lan9645x_rd_poll_timeout(lan9645x,
+				       AFI_FRM_ENTRY_PART1(frm_idx), val,
+				       LAN9645X_AFI_FRM_PART1_GONE_GET(val) == 1);
+	if (err)
+		dev_warn(lan9645x->dev,
+			 "%s %u port %u: frame %d not removed\n",
+			 is_dti ? "DTI" : "TTI", idx, port_no, frm_idx);
+
+	return err;
 }
 
 /* Hijack a frame injected with AFI bit set in the IFH to setup a entry in the
  * afi frame table.
  */
-static bool lan9645x_afi_frm_hijack(struct lan9645x *lan9645x, s32 frm_idx)
+static int lan9645x_afi_frm_hijack(struct lan9645x *lan9645x, s32 frm_idx)
 {
 	struct afi_frm *frm = &lan9645x->afi_ctrl->frm_tbl[frm_idx];
-	u32 frm_info, ret, val;
+	u32 frm_info, val;
+	int ret;
 
-	ret = lan9645x_rd_poll_timeout(lan9645x, AFI_NEW_FRM_CTRL, val,
-				       AFI_NEW_FRM_CTRL_VLD_GET(val) == 1);
-	if (ret) {
-		dev_dbg(lan9645x->dev, "timeeout frm_idx=%d", frm_idx);
+	ret = lan9645x_rd_poll_us(lan9645x, AFI_NEW_FRM_CTRL, val,
+				  AFI_NEW_FRM_CTRL_VLD_GET(val) == 1,
+				  LAN9645X_AFI_HIJACK_SLEEP_US,
+				  RD_SLEEPTIMEOUT_US);
+	if (ret == -ETIMEDOUT)
+		dev_err_ratelimited(lan9645x->dev,
+				    "AFI did not receive injected frame, frm_idx=%d\n",
+				    frm_idx);
+	if (ret)
 		return ret;
-	}
 
 	/* Get frm_info for hijacked frame */
 	frm_info = lan_rd(lan9645x, AFI_NEW_FRM_INFO);
@@ -342,6 +357,15 @@ static int lan9645x_afi_tti_frm_rm_inj(struct afi_control *afi, u32 tti_idx)
 		return -EINVAL;
 	}
 
+	/* A TTI that has not been started holds the frame pointer and queue
+	 * from reset or from a previous user of the index. Set them before
+	 * injecting the frame for removal, otherwise the AFI injects the
+	 * wrong frame table entry and this frame is never removed.
+	 */
+	lan9645x_afi_tti_qu_ref_update(lan9645x, tti_idx);
+	lan_wr(AFI_TTI_FRM_FRM_PTR_SET(tti->frm_idx),
+	       lan9645x, AFI_TTI_FRM(tti_idx));
+
 	ret = lan9645x_afi_frm_set_rm(lan9645x, tti->frm_idx);
 	if (ret)
 		return ret;
@@ -358,7 +382,8 @@ static int lan9645x_afi_tti_frm_rm_inj(struct afi_control *afi, u32 tti_idx)
 		lan9645x, AFI_TTI_TIMER(tti_idx));
 
 	/* Wait until the frame is gone. */
-	lan9645x_afi_frm_gone_wait(lan9645x, tti->frm_idx);
+	lan9645x_afi_frm_gone_wait(lan9645x, tti_idx, tti->port_no,
+				   tti->frm_idx, false);
 
 	return 0;
 }
@@ -606,7 +631,8 @@ static int lan9645x_afi_dti_frm_rm_inj(struct afi_control *afi, u32 dti_idx)
 	       lan9645x, AFI_DTI_CTRL(dti_idx));
 
 	if (last_frm_idx)
-		lan9645x_afi_frm_gone_wait(lan9645x, last_frm_idx);
+		lan9645x_afi_frm_gone_wait(lan9645x, dti_idx, dti->port_no,
+					   last_frm_idx, true);
 
 	return 0;
 }

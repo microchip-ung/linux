@@ -238,14 +238,15 @@ DEFINE_SHOW_ATTRIBUTE(lan9645x_fp_active_dfs);
 
 static void lan9645x_fp_check_port(struct lan9645x_port *p)
 {
-	struct net_device *dev = lan9645x_port_to_ndev(p);
 	struct lan9645x *lan9645x = p->lan9645x;
 	u32 status, verify_state, act_sticky;
 	bool tcs_changed = false;
+	bool link;
 
 	mutex_lock(&p->fp_lock);
 
-	if (!p->fp.enable_tx || (dev && !netif_carrier_ok(dev)))
+	link = p->speed != LAN9645X_SPEED_DISABLED;
+	if (!p->fp.enable_tx || !link)
 		goto unlock;
 
 	status = lan_rd(lan9645x, DEV_MM_STATUS(p->chip_port));
@@ -258,7 +259,7 @@ static void lan9645x_fp_check_port(struct lan9645x_port *p)
 			lan9645x, DEV_MM_STATUS(p->chip_port));
 
 		tcs_changed = __lan9645x_fp_commit_pqueues(p,
-			lan9645x_fp_ena(p, dev && netif_carrier_ok(dev)));
+			lan9645x_fp_ena(p, link));
 	}
 
 	if (p->fp.verify_disable_tx || verify_state != FP_STATUS_VERIFY_FAILED)
@@ -318,7 +319,8 @@ int lan9645x_fp_init(struct lan9645x *lan9645x)
 	int port;
 	u32 val;
 
-	lan9645x->queue = alloc_ordered_workqueue("lan9645x-fpreempt", 0);
+	lan9645x->queue = alloc_ordered_workqueue("lan9645x-%s-fp", 0,
+						  dev_name(lan9645x->dev->parent));
 	if (!lan9645x->queue)
 		return -ENOMEM;
 
@@ -377,6 +379,19 @@ int lan9645x_fp_init(struct lan9645x *lan9645x)
 	queue_delayed_work(lan9645x->queue, &lan9645x->fp_work,
 			   LAN9645X_FP_CHECK_DELAY);
 	return 0;
+}
+
+void lan9645x_fp_deinit(struct lan9645x *lan9645x)
+{
+	struct lan9645x_port *p;
+	int port;
+
+	cancel_delayed_work_sync(&lan9645x->fp_work);
+	destroy_workqueue(lan9645x->queue);
+	lan9645x->queue = NULL;
+
+	lan9645x_for_each_port(lan9645x, port, p)
+		mutex_destroy(&p->fp_lock);
 }
 
 int lan9645x_fp_ethtool_set_mm(struct lan9645x *lan9645x, int port,

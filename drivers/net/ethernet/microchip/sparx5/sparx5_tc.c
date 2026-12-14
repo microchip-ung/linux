@@ -182,6 +182,24 @@ static int sparx5_tc_setup_qdisc_taprio(struct net_device *ndev,
 	}
 }
 
+static int sparx5_tc_query_caps(struct net_device *ndev,
+				struct tc_query_caps_base *base)
+{
+	struct sparx5_port *port = netdev_priv(ndev);
+
+	switch (base->type) {
+	case TC_SETUP_QDISC_TAPRIO: {
+		struct tc_taprio_caps *caps = base->caps;
+
+		/* sparx5 cannot discard frames larger than a queueMaxSDU */
+		caps->supports_queue_max_sdu = !is_sparx5(port->sparx5);
+		return 0;
+	}
+	default:
+		return -EOPNOTSUPP;
+	}
+}
+
 int sparx5_port_setup_tc(struct net_device *ndev, enum tc_setup_type type,
 			 void *type_data)
 {
@@ -189,6 +207,8 @@ int sparx5_port_setup_tc(struct net_device *ndev, enum tc_setup_type type,
 		 tc_dbg_tc_setup_type(type));
 
 	switch (type) {
+	case TC_QUERY_CAPS:
+		return sparx5_tc_query_caps(ndev, type_data);
 	case TC_SETUP_BLOCK:
 		return sparx5_tc_setup_block(ndev, type_data);
 	case TC_SETUP_QDISC_MQPRIO:

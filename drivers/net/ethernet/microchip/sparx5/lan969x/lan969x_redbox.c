@@ -395,7 +395,7 @@ static struct lan969x_redbox redboxes[LAN969X_RB_REDBOX_CNT];
 static void lan969x_rb_add_port(struct lan969x_redbox *redbox,
 				struct sparx5_port *port, u8 type)
 {
-	redbox->ports[type] = port;
+	WRITE_ONCE(redbox->ports[type], port);
 }
 
 static void lan969x_rb_add_lrea(struct lan969x_redbox *redbox,
@@ -418,7 +418,7 @@ static void lan969x_rb_add_lrec(struct lan969x_redbox *redbox,
 
 static void lan969x_rb_del_port(struct lan969x_redbox *redbox, u8 type)
 {
-	redbox->ports[type] = NULL;
+	WRITE_ONCE(redbox->ports[type], NULL);
 }
 
 static void lan969x_rb_del_lrea(struct lan969x_redbox *redbox)
@@ -1318,8 +1318,7 @@ static void lan969x_rb_vlan_del(struct lan969x_redbox *redbox)
 }
 
 /* The {vid, bcast} -> PGID_BCAST row is what lets a SAN broadcast reach the
- * ring: PGID_BCAST carries lrea and lrec, and is the only flood pgid with CPU
- * copy enabled.
+ * ring: PGID_BCAST carries lrea and lrec, and has CPU copy enabled.
  */
 static int lan969x_rb_vlan_add(struct lan969x_redbox *redbox)
 {
@@ -1693,6 +1692,24 @@ int lan969x_hsr_leave(struct net_device *master, struct net_device *slave)
 	slave->features &= ~LAN969X_SUPPORTED_HSR_FEATURES;
 
 	return 0;
+}
+
+u16 lan969x_rb_lrea_portno(struct sparx5_port *port)
+{
+	for (int i = 0; i < LAN969X_RB_REDBOX_CNT; i++) {
+		struct sparx5_port *lrea;
+
+		lrea = READ_ONCE(redboxes[i].ports[LAN969X_RB_LREA]);
+		if (!lrea)
+			continue;
+
+		/* Check if this port is a member of this redbox */
+		if (lrea == port ||
+		    READ_ONCE(redboxes[i].ports[LAN969X_RB_LREB]) == port)
+			return lrea->portno;
+	}
+
+	return port->portno;
 }
 
 void lan969x_rb_fwd_mask_get(unsigned long *mask, u8 rb)

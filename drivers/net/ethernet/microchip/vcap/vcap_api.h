@@ -45,6 +45,7 @@ enum vcap_user {
 	VCAP_USER_L3,
 	VCAP_USER_HSR_PRP,
 	VCAP_USER_VCAP_UTIL,
+	VCAP_USER_FRER,
 	VCAP_USER_TC,
 	VCAP_USER_TC_EXTRA,
 	VCAP_USER_SYS_LOW_PRIO,
@@ -177,7 +178,7 @@ struct vcap_admin {
 	struct list_head list; /* for insertion in vcap_control */
 	struct list_head rules; /* list of rules */
 	struct list_head enabled; /* list of enabled ports */
-	struct mutex lock; /* control access to rules */
+	struct vcap_control *vctrl; /* the control instance owning this vcap */
 	enum vcap_type vtype;  /* type of vcap */
 	int vinst; /* instance number within the same type */
 	int first_cid; /* first chain id in this vcap */
@@ -187,7 +188,9 @@ struct vcap_admin {
 	int lookups_per_instance; /* number of lookups in this instance */
 	int last_valid_addr; /* top of address range to be used */
 	int first_valid_addr; /* bottom of address range to be used */
-	int last_used_addr;  /* address of lowest added rule */
+	int last_used_addr;  /* address of lowest added rule, or one past
+			      * last_valid_addr when the instance is empty
+			      */
 	bool w32be; /* vcap uses "32bit-word big-endian" encoding */
 	bool ingress; /* chain traffic direction */
 	struct vcap_cache_data cache; /* encoded rule data */
@@ -247,34 +250,47 @@ struct vcap_operations {
 	void (*cache_erase)
 		(struct vcap_admin *admin);
 	void (*cache_write)
-		(struct net_device *ndev,
-		 struct vcap_admin *admin,
+		(struct vcap_admin *admin,
 		 enum vcap_selection sel,
 		 u32 idx, u32 count);
 	void (*cache_read)
-		(struct net_device *ndev,
-		 struct vcap_admin *admin,
+		(struct vcap_admin *admin,
 		 enum vcap_selection sel,
 		 u32 idx,
 		 u32 count);
 	/* block operations */
 	void (*init)
-		(struct net_device *ndev,
-		 struct vcap_admin *admin,
+		(struct vcap_admin *admin,
 		 u32 addr,
 		 u32 count);
 	void (*update)
-		(struct net_device *ndev,
-		 struct vcap_admin *admin,
+		(struct vcap_admin *admin,
 		 enum vcap_command cmd,
 		 enum vcap_selection sel,
 		 u32 addr);
 	void (*move)
-		(struct net_device *ndev,
-		 struct vcap_admin *admin,
+		(struct vcap_admin *admin,
 		 u32 addr,
 		 int offset,
 		 int count);
+	/* optional, set together with grow: report how many addresses the VCAP
+	 * could still be given. Must have no side effects. Called with the
+	 * vcap lock held.
+	 */
+	int (*growable)
+		(struct vcap_admin *admin);
+	/* optional, set together with growable: extend the address range of
+	 * the VCAP, relocating the other VCAPs of this control if that is what
+	 * it takes. Returns zero once the range has been extended and an errno
+	 * when there is nothing left to give. Called with the vcap lock held.
+	 */
+	int (*grow)
+		(struct vcap_admin *admin);
+	/* optional: give back address range the VCAP no longer uses. Called
+	 * with the vcap lock held.
+	 */
+	void (*shrink)
+		(struct vcap_admin *admin);
 	/* informational */
 	int (*port_info)
 		(struct net_device *ndev,
@@ -284,10 +300,12 @@ struct vcap_operations {
 
 /* VCAP API Client control interface */
 struct vcap_control {
+	void *priv; /* client private data, typically the switch instance */
 	const struct vcap_operations *ops;  /* client supplied operations */
 	const struct vcap_info *vcaps; /* client supplied vcap models */
 	const struct vcap_statistics *stats; /* client supplied vcap stats */
 	struct list_head list; /* list of vcap instances */
+	struct mutex lock; /* serialize access to all vcap instances */
 };
 
 #endif /* __VCAP_API__ */

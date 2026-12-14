@@ -101,15 +101,14 @@ static void test_cache_erase(struct vcap_admin *admin)
 }
 
 /* Callback used by the VCAP API */
-static void test_cache_init(struct net_device *ndev, struct vcap_admin *admin,
-			    u32 start, u32 count)
+static void test_cache_init(struct vcap_admin *admin, u32 start, u32 count)
 {
 	test_init_start = start;
 	test_init_count = count;
 }
 
 /* Callback used by the VCAP API */
-static void test_cache_read(struct net_device *ndev, struct vcap_admin *admin,
+static void test_cache_read(struct vcap_admin *admin,
 			    enum vcap_selection sel, u32 start, u32 count)
 {
 	u32 *keystr, *mskstr, *actstr;
@@ -151,7 +150,7 @@ static void test_cache_read(struct net_device *ndev, struct vcap_admin *admin,
 }
 
 /* Callback used by the VCAP API */
-static void test_cache_write(struct net_device *ndev, struct vcap_admin *admin,
+static void test_cache_write(struct vcap_admin *admin,
 			     enum vcap_selection sel, u32 start, u32 count)
 {
 	u32 *keystr, *mskstr, *actstr;
@@ -193,7 +192,7 @@ static void test_cache_write(struct net_device *ndev, struct vcap_admin *admin,
 }
 
 /* Callback used by the VCAP API */
-static void test_cache_update(struct net_device *ndev, struct vcap_admin *admin,
+static void test_cache_update(struct vcap_admin *admin,
 			      enum vcap_command cmd,
 			      enum vcap_selection sel, u32 addr)
 {
@@ -205,7 +204,7 @@ static void test_cache_update(struct net_device *ndev, struct vcap_admin *admin,
 	test_updateaddridx++;
 }
 
-static void test_cache_move(struct net_device *ndev, struct vcap_admin *admin,
+static void test_cache_move(struct vcap_admin *admin,
 			    u32 addr, int offset, int count)
 {
 	test_move_addr = addr;
@@ -243,10 +242,11 @@ static void vcap_test_api_init(struct vcap_admin *admin)
 {
 	/* Initialize the shared objects */
 	INIT_LIST_HEAD(&test_vctrl.list);
+	mutex_init(&test_vctrl.lock);
 	INIT_LIST_HEAD(&admin->list);
 	INIT_LIST_HEAD(&admin->rules);
 	INIT_LIST_HEAD(&admin->enabled);
-	mutex_init(&admin->lock);
+	admin->vctrl = &test_vctrl;
 	list_add_tail(&admin->list, &test_vctrl.list);
 	memset(test_updateaddr, 0, sizeof(test_updateaddr));
 	test_updateaddridx = 0;
@@ -325,7 +325,7 @@ static void vcap_api_addr_keyset_test(struct kunit *test)
 	     --idx, --addr) {
 		admin.cache.keystream = &keydata[idx];
 		admin.cache.maskstream = &mskdata[idx];
-		ret = vcap_addr_keysets(&test_vctrl, &test_netdev, &admin,
+		ret = vcap_addr_keysets(&test_vctrl, &admin,
 					addr, &matches);
 		KUNIT_EXPECT_EQ(test, -EINVAL, ret);
 	}
@@ -334,7 +334,7 @@ static void vcap_api_addr_keyset_test(struct kunit *test)
 	admin.cache.keystream = &keydata[idx];
 	admin.cache.maskstream = &mskdata[idx];
 	matches.cnt = 0;
-	ret = vcap_addr_keysets(&test_vctrl, &test_netdev, &admin,
+	ret = vcap_addr_keysets(&test_vctrl, &admin,
 				addr, &matches);
 	KUNIT_EXPECT_EQ(test, 0, ret);
 	KUNIT_EXPECT_EQ(test, matches.cnt, 1);

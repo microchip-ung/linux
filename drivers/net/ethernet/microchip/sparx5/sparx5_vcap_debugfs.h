@@ -7,10 +7,13 @@
 #ifndef __SPARX5_VCAP_DEBUGFS_H__
 #define __SPARX5_VCAP_DEBUGFS_H__
 
+#include <linux/debugfs.h>
 #include <linux/netdevice.h>
 
 #include <vcap_api.h>
 #include <vcap_api_client.h>
+
+struct sparx5;
 
 #if defined(CONFIG_DEBUG_FS)
 
@@ -19,6 +22,9 @@ int sparx5_port_info(struct net_device *ndev,
 		     struct vcap_admin *admin,
 		     struct vcap_output_print *out);
 
+/* Show the owner of each super VCAP core */
+void sparx5_vcap_cores_debugfs(struct sparx5 *sparx5, struct dentry *dir);
+
 #else
 
 static inline int sparx5_port_info(struct net_device *ndev,
@@ -26,6 +32,11 @@ static inline int sparx5_port_info(struct net_device *ndev,
 				   struct vcap_output_print *out)
 {
 	return 0;
+}
+
+static inline void sparx5_vcap_cores_debugfs(struct sparx5 *sparx5,
+					     struct dentry *dir)
+{
 }
 
 #endif

@@ -38,6 +38,7 @@
 #include <linux/types.h>
 #include <linux/udp.h>
 #include <linux/gcd.h>
+#include <net/dsa.h>
 #include <net/pkt_sched.h>
 #include "macb.h"
 
@@ -2283,6 +2284,15 @@ dma_error:
 	return 0;
 }
 
+static netdev_features_t macb_fix_features(struct net_device *dev,
+					   netdev_features_t features)
+{
+	if (netdev_uses_dsa(dev))
+		features &= ~NETIF_F_HW_CSUM;
+
+	return features;
+}
+
 static netdev_features_t macb_features_check(struct sk_buff *skb,
 					     struct net_device *dev,
 					     netdev_features_t features)
@@ -2589,8 +2599,25 @@ static void macb_free_consistent(struct macb *bp)
 	dma_free_coherent(dev, size, bp->queues[0].rx_ring, bp->queues[0].rx_ring_dma);
 
 	for (q = 0, queue = bp->queues; q < bp->num_queues; ++q, ++queue) {
-		kfree(queue->tx_skb);
-		queue->tx_skb = NULL;
+		if (queue->tx_skb) {
+			unsigned int dropped = 0, tail;
+
+			for (tail = queue->tx_tail; tail != queue->tx_head;
+			     tail++) {
+				if (macb_tx_skb(queue, tail)->skb)
+					dropped++;
+				macb_tx_unmap(bp, macb_tx_skb(queue, tail), 0);
+			}
+
+			queue->stats.tx_dropped += dropped;
+			bp->dev->stats.tx_dropped += dropped;
+
+			kfree(queue->tx_skb);
+			queue->tx_skb = NULL;
+		}
+
+		queue->tx_head = 0;
+		queue->tx_tail = 0;
 		queue->tx_ring = NULL;
 		queue->rx_ring = NULL;
 	}
@@ -3062,6 +3089,19 @@ static void macb_set_rx_mode(struct net_device *dev)
 	macb_writel(bp, NCFGR, cfg);
 }
 
+static void macb_set_queue_napi(struct macb *bp, bool link)
+{
+	struct macb_queue *queue;
+	unsigned int q;
+
+	for (q = 0, queue = bp->queues; q < bp->num_queues; ++q, ++queue) {
+		netif_queue_set_napi(bp->dev, q, NETDEV_QUEUE_TYPE_RX,
+				     link ? &queue->napi_rx : NULL);
+		netif_queue_set_napi(bp->dev, q, NETDEV_QUEUE_TYPE_TX,
+				     link ? &queue->napi_tx : NULL);
+	}
+}
+
 static int macb_open(struct net_device *dev)
 {
 	size_t bufsz = dev->mtu + ETH_HLEN + ETH_FCS_LEN + NET_IP_ALIGN;
@@ -3075,6 +3115,8 @@ static int macb_open(struct net_device *dev)
 	err = pm_runtime_resume_and_get(&bp->pdev->dev);
 	if (err < 0)
 		return err;
+
+	netdev_update_features(dev);
 
 	/* RX buffers initialization */
 	macb_init_rx_buffer_size(bp, bufsz);
@@ -3093,6 +3135,7 @@ static int macb_open(struct net_device *dev)
 		napi_enable(&queue->napi_rx);
 		napi_enable(&queue->napi_tx);
 	}
+	macb_set_queue_napi(bp, true);
 
 	macb_init_hw(bp);
 
@@ -3116,6 +3159,7 @@ phy_off:
 
 reset_hw:
 	macb_reset_hw(bp);
+	macb_set_queue_napi(bp, false);
 	for (q = 0, queue = bp->queues; q < bp->num_queues; ++q, ++queue) {
 		napi_disable(&queue->napi_rx);
 		napi_disable(&queue->napi_tx);
@@ -3135,6 +3179,7 @@ static int macb_close(struct net_device *dev)
 
 	netif_tx_stop_all_queues(dev);
 
+	macb_set_queue_napi(bp, false);
 	for (q = 0, queue = bp->queues; q < bp->num_queues; ++q, ++queue) {
 		napi_disable(&queue->napi_rx);
 		napi_disable(&queue->napi_tx);
@@ -4416,6 +4461,13 @@ static int macb_setup_tc(struct net_device *dev, enum tc_setup_type type,
 	}
 }
 
+static void macb_tx_timeout(struct net_device *dev, unsigned int q)
+{
+	struct macb *bp = netdev_priv(dev);
+
+	macb_tx_restart(&bp->queues[q]);
+}
+
 static const struct net_device_ops macb_netdev_ops = {
 	.ndo_open		= macb_open,
 	.ndo_stop		= macb_close,
@@ -4429,11 +4481,13 @@ static const struct net_device_ops macb_netdev_ops = {
 #ifdef CONFIG_NET_POLL_CONTROLLER
 	.ndo_poll_controller	= macb_poll_controller,
 #endif
+	.ndo_fix_features	= macb_fix_features,
 	.ndo_set_features	= macb_set_features,
 	.ndo_features_check	= macb_features_check,
 	.ndo_hwtstamp_set	= macb_hwtstamp_set,
 	.ndo_hwtstamp_get	= macb_hwtstamp_get,
 	.ndo_setup_tc		= macb_setup_tc,
+	.ndo_tx_timeout		= macb_tx_timeout,
 };
 
 /* Configure peripheral capabilities according to device tree
@@ -4628,7 +4682,7 @@ static int macb_init(struct platform_device *pdev)
 		queue = &bp->queues[q];
 		queue->bp = bp;
 		spin_lock_init(&queue->tx_ptr_lock);
-		netif_napi_add(dev, &queue->napi_rx, macb_rx_poll);
+		netif_napi_add_config(dev, &queue->napi_rx, macb_rx_poll, q);
 		netif_napi_add(dev, &queue->napi_tx, macb_tx_poll);
 		if (hw_q) {
 			queue->ISR  = GEM_ISR(hw_q - 1);
@@ -4666,6 +4720,8 @@ static int macb_init(struct platform_device *pdev)
 				queue->irq, err);
 			return err;
 		}
+		netif_napi_set_irq(&queue->napi_rx, queue->irq);
+		netif_napi_set_irq(&queue->napi_tx, queue->irq);
 
 		INIT_WORK(&queue->tx_error_task, macb_tx_error_task);
 		q++;
@@ -4709,6 +4765,7 @@ static int macb_init(struct platform_device *pdev)
 		dev->hw_features |= NETIF_F_HW_TC;
 
 	dev->features = dev->hw_features;
+	dev->vlan_features = dev->hw_features & NETIF_F_SG;
 
 	/* Check RX Flow Filters support.
 	 * Max Rx flows set by availability of screeners & compare regs:

@@ -33,18 +33,18 @@ static void sparx5_lag_add_locked(struct sparx5_port *port,
 {
 	struct sparx5 *sparx5 = port->sparx5;
 
-	spin_lock(&sparx5->lock);
+	spin_lock_bh(&sparx5->lock);
 	sparx5_lag_add(port, lag_master);
-	spin_unlock(&sparx5->lock);
+	spin_unlock_bh(&sparx5->lock);
 }
 
 static void sparx5_lag_del_locked(struct sparx5_port *port)
 {
 	struct sparx5 *sparx5 = port->sparx5;
 
-	spin_lock(&sparx5->lock);
+	spin_lock_bh(&sparx5->lock);
 	sparx5_lag_del(port);
-	spin_unlock(&sparx5->lock);
+	spin_unlock_bh(&sparx5->lock);
 }
 
 void sparx5_lag_mask_get(struct sparx5 *sparx5, struct net_device *lag_master,
@@ -268,8 +268,15 @@ static int sparx5_lag_replace_mact_entries(struct sparx5_port *src_port,
 			sparx5_mact_forget(sparx5, mact_entry->mac,
 					   mact_entry->vid);
 
-			sparx5_mact_learn(sparx5, dst_port->portno,
-					  mact_entry->mac, mact_entry->vid);
+			if (mact_entry->flags & MAC_ENT_LOCK)
+				sparx5_mact_learn(sparx5, dst_port->portno,
+						  mact_entry->mac,
+						  mact_entry->vid);
+			else
+				sparx5_mact_learn_dynamic(sparx5,
+							  dst_port->portno,
+							  mact_entry->mac,
+							  mact_entry->vid);
 
 			mact_entry->port = dst_port->portno;
 		}
@@ -308,6 +315,11 @@ int sparx5_lag_join(struct sparx5_port *port, struct net_device *brport_dev,
 	struct net_device *br;
 	int lag_id, err;
 
+	/* Get the lagid before adding the new port. */
+	lag_id = sparx5_lag_id_get(sparx5, lag_master);
+
+	sparx5_lag_add_locked(port, lag_master);
+
 	br = netdev_master_upper_dev_get(lag_master);
 	if (br && netif_is_bridge_master(br)) {
 		/* If a port is joining a LAG, which in turn is under a bridge,
@@ -322,23 +334,31 @@ int sparx5_lag_join(struct sparx5_port *port, struct net_device *brport_dev,
 			.upper_dev = br,
 		};
 
-		/* Port PVID is not set in case the netdevice event was for a
-		 * lag device. Set it here. Is reset on bridge_leave();
+		/* VLAN filtering is not replayed to a port joining a bridged
+		 * lag. Set it here, and the PVID of a VLAN-unaware bridge.
+		 * Both are reset on bridge_leave();
 		 */
-		port->pvid = 1;
+		port->vlan_aware = br_vlan_enabled(br);
+		if (!port->vlan_aware)
+			port->pvid = 1;
 
-		sparx5_port_prechangeupper(port->ndev, port->ndev, &info);
-		sparx5_port_changeupper(port->ndev, port->ndev, &info);
+		sparx5_port_prechangeupper(port->ndev, brport_dev, &info);
+		err = sparx5_port_changeupper(port->ndev, brport_dev, &info);
+		if (err) {
+			sparx5_vlan_port_flush(port);
+			sparx5_mdb_port_flush(port);
+			port->vlan_aware = 0;
+			port->pvid = NULL_VID;
+			port->vid = NULL_VID;
+			sparx5_lag_del_locked(port);
+			sparx5_vlan_port_apply(sparx5, port);
+			return err;
+		}
 
 		/* Must be called _after_ the port joins the bridge */
 		sparx5_attr_stp_state_set(port,
 					  br_port_get_stp_state(brport_dev));
 	}
-
-	/* Get the lagid before adding the new port. */
-	lag_id = sparx5_lag_id_get(sparx5, lag_master);
-
-	sparx5_lag_add_locked(port, lag_master);
 
 	/* MAC table entries for LAG ports, are added for the LAG port
 	 * with the lowest physical port number (lagid). If a new port, with a
@@ -384,7 +404,6 @@ void sparx5_lag_leave(struct sparx5_port *port, struct net_device *lag_master)
 		sparx5_attr_stp_state_set(port,
 					  br_port_get_stp_state(port->ndev));
 
-		sparx5_port_prechangeupper(port->ndev, port->ndev, &info);
 		sparx5_port_changeupper(port->ndev, port->ndev, &info);
 	}
 

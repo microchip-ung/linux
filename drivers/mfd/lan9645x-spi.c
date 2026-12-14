@@ -506,9 +506,17 @@ static const struct file_operations fops = {
 	.read	= lan9645x_debugfs_read,
 };
 
+#if defined(CONFIG_DEBUG_FS)
+static void lan9645x_debugfs_remove(void *data)
+{
+	debugfs_remove_recursive(data);
+}
+#endif
+
 static int lan9645x_spi_probe(struct spi_device *spi)
 {
 	struct device *dev = &spi->dev;
+	const char __maybe_unused *dbg_name;
 	struct lan9645x_ddata *ddata;
 	int err;
 
@@ -552,7 +560,14 @@ static int lan9645x_spi_probe(struct spi_device *spi)
 		return dev_err_probe(dev, -EINVAL,
 				     "Error could not find 'all' regmap\n");
 
-	ddata->debugfs_root = debugfs_create_dir("lan9645x", NULL);
+	dbg_name = devm_kasprintf(dev, GFP_KERNEL, "lan9645x-%s", dev_name(dev));
+	if (!dbg_name)
+		return -ENOMEM;
+	ddata->debugfs_root = debugfs_create_dir(dbg_name, NULL);
+	err = devm_add_action_or_reset(dev, lan9645x_debugfs_remove,
+				       ddata->debugfs_root);
+	if (err)
+		return err;
 	debugfs_create_file("mem", 0666, ddata->debugfs_root, ddata, &fops);
 #endif
 	/* The chip must be set up for SPI before it gets initialized and reset.

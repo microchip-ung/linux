@@ -241,42 +241,48 @@ static void sparx5_init_features(struct sparx5 *sparx5)
 	case SPX5_TARGET_CT_7552:
 	case SPX5_TARGET_CT_7556:
 	case SPX5_TARGET_CT_7558:
+		sparx5->features = (SPX5_FEATURE_PSFP | SPX5_FEATURE_PTP);
+		break;
 	case SPX5_TARGET_CT_7546TSN:
 	case SPX5_TARGET_CT_7549TSN:
 	case SPX5_TARGET_CT_7552TSN:
 	case SPX5_TARGET_CT_7556TSN:
 	case SPX5_TARGET_CT_7558TSN:
-		sparx5->features = (SPX5_FEATURE_PSFP | SPX5_FEATURE_PTP);
+		sparx5->features = (SPX5_FEATURE_PSFP | SPX5_FEATURE_PTP |
+				    SPX5_FEATURE_FRER);
 		break;
 	case SPX5_TARGET_CT_LAN9691VAO:
 		sparx5->features = (SPX5_FEATURE_PSFP | SPX5_FEATURE_PTP);
 		break;
 	case SPX5_TARGET_CT_LAN9694TSN:
-		sparx5->features = (SPX5_FEATURE_PSFP | SPX5_FEATURE_PTP);
+		sparx5->features = (SPX5_FEATURE_PSFP | SPX5_FEATURE_PTP |
+				    SPX5_FEATURE_FRER);
 		break;
 	case SPX5_TARGET_CT_LAN9694RED:
 		sparx5->features = (SPX5_FEATURE_PSFP | SPX5_FEATURE_PTP |
-				    SPX5_FEATURE_REDBOX);
+				    SPX5_FEATURE_REDBOX | SPX5_FEATURE_FRER);
 		break;
 	case SPX5_TARGET_CT_LAN9692VAO:
 		sparx5->features = (SPX5_FEATURE_PSFP | SPX5_FEATURE_PTP);
 		break;
 	case SPX5_TARGET_CT_LAN9696TSN:
-		sparx5->features = (SPX5_FEATURE_PSFP | SPX5_FEATURE_PTP);
+		sparx5->features = (SPX5_FEATURE_PSFP | SPX5_FEATURE_PTP |
+				    SPX5_FEATURE_FRER);
 		break;
 	case SPX5_TARGET_CT_LAN9696RED:
 		sparx5->features = (SPX5_FEATURE_PSFP | SPX5_FEATURE_PTP |
-				    SPX5_FEATURE_REDBOX);
+				    SPX5_FEATURE_REDBOX | SPX5_FEATURE_FRER);
 		break;
 	case SPX5_TARGET_CT_LAN9693VAO:
 		sparx5->features = (SPX5_FEATURE_PSFP | SPX5_FEATURE_PTP);
 		break;
 	case SPX5_TARGET_CT_LAN9698TSN:
-			sparx5->features = (SPX5_FEATURE_PSFP | SPX5_FEATURE_PTP);
+		sparx5->features = (SPX5_FEATURE_PSFP | SPX5_FEATURE_PTP |
+				    SPX5_FEATURE_FRER);
 		break;
 	case SPX5_TARGET_CT_LAN9698RED:
 		sparx5->features = (SPX5_FEATURE_PSFP | SPX5_FEATURE_PTP |
-				    SPX5_FEATURE_REDBOX);
+				    SPX5_FEATURE_REDBOX | SPX5_FEATURE_FRER);
 		break;
 	default:
 		break;
@@ -363,6 +369,7 @@ static int sparx5_create_port(struct sparx5 *sparx5,
 	spx5_port->phylink_pcs.ops = &sparx5_phylink_pcs_ops;
 	spx5_port->is_mrouter = false;
 	INIT_LIST_HEAD(&spx5_port->tc_templates);
+	mutex_init(&spx5_port->wm_lock);
 	sparx5->ports[config->portno] = spx5_port;
 
 	err = sparx5_port_init(sparx5, spx5_port, &config->conf);
@@ -898,6 +905,12 @@ static int sparx5_start(struct sparx5 *sparx5)
 				 sparx5_get_pgid_index(sparx5, PGID_CPU), true);
 	sparx5_pgid_cpu_copy_ena(sparx5,
 				 sparx5_get_pgid_index(sparx5, PGID_BCAST), true);
+	sparx5_pgid_cpu_copy_ena(sparx5,
+				 sparx5_get_pgid_index(sparx5, PGID_IPV4_MC_CTRL),
+				 true);
+	sparx5_pgid_cpu_copy_ena(sparx5,
+				 sparx5_get_pgid_index(sparx5, PGID_IPV6_MC_CTRL),
+				 true);
 
 	/* Recalc injected frame FCS */
 	for (idx = sparx5_get_internal_port(sparx5, SPX5_PORT_CPU_0);
@@ -1201,8 +1214,6 @@ static int mchp_sparx5_probe(struct platform_device *pdev)
 	sparx5_pgid_init(sparx5);
 	sparx5_vlan_init(sparx5);
 	sparx5_board_init(sparx5);
-	sparx5_netlink_fp_init();
-	sparx5_netlink_qos_init(sparx5);
 
 	err = sparx5_calendar_init(sparx5);
 	if (err) {
@@ -1213,13 +1224,13 @@ static int mchp_sparx5_probe(struct platform_device *pdev)
 	err = sparx5_qos_init(sparx5);
 	if (err) {
 		dev_err(sparx5->dev, "Failed to initialize QoS\n");
-		goto cleanup_ports;
+		goto cleanup_qos;
 	}
 
 	err = sparx5_ptp_init(sparx5);
 	if (err) {
 		dev_err(sparx5->dev, "Failed to initialize PTP\n");
-		goto cleanup_ports;
+		goto cleanup_qos;
 	}
 
 	err = sparx5_afi_init(sparx5);
@@ -1246,10 +1257,22 @@ static int mchp_sparx5_probe(struct platform_device *pdev)
 		goto cleanup_mrp;
 	}
 
+	if (sparx5_has_feature(sparx5, SPX5_FEATURE_FRER)) {
+		err = sparx5_frer_init(sparx5);
+		if (err) {
+			dev_err(sparx5->dev, "Failed to initialize FRER\n");
+			goto cleanup_vcap;
+		}
+	}
+
+	err = sparx5_netlink_qos_init(sparx5);
+	if (err)
+		goto cleanup_vcap;
+
 	err = sparx5_stats_init(sparx5);
 	if (err) {
 		dev_err(sparx5->dev, "Failed to initialize stats\n");
-		goto cleanup_vcap;
+		goto cleanup_netlink;
 	}
 
 	err = sparx5_rr_router_init(sparx5);
@@ -1293,6 +1316,8 @@ cleanup_router:
 	sparx5_rr_router_deinit(sparx5);
 cleanup_stats:
 	sparx5_stats_deinit(sparx5);
+cleanup_netlink:
+	sparx5_netlink_qos_uninit(sparx5);
 cleanup_vcap:
 	sparx5_vcap_destroy(sparx5);
 cleanup_mrp:
@@ -1303,6 +1328,8 @@ cleanup_afi:
 	sparx5_afi_deinit(sparx5);
 cleanup_ptp:
 	sparx5_ptp_deinit(sparx5);
+cleanup_qos:
+	sparx5_fp_deinit(sparx5);
 cleanup_ports:
 	sparx5_destroy_netdevs(sparx5);
 cleanup_config:
@@ -1339,6 +1366,7 @@ static void mchp_sparx5_remove(struct platform_device *pdev)
 		sparx5->oam_vop_irq = -ENXIO;
 	}
 
+	sparx5_netlink_qos_uninit(sparx5);
 	sparx5_unregister_netdevs(sparx5);
 	sparx5_watchdog_deinit(sparx5);
 	sparx5_unregister_notifier_blocks(sparx5);
@@ -1349,6 +1377,7 @@ static void mchp_sparx5_remove(struct platform_device *pdev)
 	sparx5_mrp_deinit(sparx5);
 	sparx5_afi_deinit(sparx5);
 	sparx5_ptp_deinit(sparx5);
+	sparx5_fp_deinit(sparx5);
 	ops->fdma_deinit(sparx5);
 	sparx5_destroy_netdevs(sparx5);
 }
@@ -1378,6 +1407,7 @@ static const struct sparx5_consts sparx5_consts = {
 	.n_gates             = 1024,
 	.n_sdlbs             = 4096,
 	.n_dsm_cal_taxis     = 8,
+	.n_tas_gcl           = 10000,
 	.n_pol_acl           = 64,
 	.buf_size            = 4194280,
 	.qres_max_prio_idx   = 630,

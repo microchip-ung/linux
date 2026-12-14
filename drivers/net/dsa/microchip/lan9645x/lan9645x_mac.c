@@ -3,6 +3,7 @@
  */
 
 #include "lan9645x_main.h"
+#include "lan9645x_mac_debugfs.h"
 
 #define LAN9645X_MAC_COLUMNS	4
 
@@ -16,92 +17,13 @@
 #define CMD_WRITE		7
 #define CMD_SYNC_GET_NEXT	8
 
-#define LAN9645X_INVALID_ROW	(-1)
+/* The chip has 2048 * 4 = 8192 total entries in the mac table */
+#define MACT_ROWS		(FIELD_MAX(ANA_MACTINDX_M_INDEX) + 1)
+#define MACT_BUCKETS		(FIELD_MAX(ANA_MACTINDX_BUCKET) + 1)
+#define MACT_ENTRIES		(MACT_ROWS * MACT_BUCKETS)
+#define MACT_GET_NEXT_MAX	(MACT_ENTRIES + 1)
 
-static bool lan9645x_mact_entry_equal(struct lan9645x_mact_entry *entry,
-				      const unsigned char *mac, u16 vid)
-{
-	/* The hardware table is keyed on (vid,mac) */
-	return entry->common.key.vid == vid &&
-		ether_addr_equal(mac, entry->common.key.mac);
-}
-
-static struct lan9645x_mact_entry *
-lan9645x_mact_entry_find(struct lan9645x *lan9645x, const unsigned char *mac,
-			 u16 vid)
-{
-	struct lan9645x_mact_entry *entry;
-
-	lockdep_assert_held(&lan9645x->mac_entry_lock);
-
-	list_for_each_entry(entry, &lan9645x->mac_entries, list)
-		if (lan9645x_mact_entry_equal(entry, mac, vid))
-			return entry;
-
-	return NULL;
-}
-
-static struct lan9645x_mact_entry *
-lan9645x_mact_entry_lookup(struct lan9645x *lan9645x, const unsigned char *mac,
-			   u16 vid)
-{
-	return lan9645x_mact_entry_find(lan9645x, mac, vid);
-}
-
-static struct net_device *lan9645x_to_mac_master(struct lan9645x *lan9645x,
-						 int port)
-{
-	struct lan9645x_port *p;
-
-	p = lan9645x_to_port(lan9645x, port);
-	if (!p)
-		return NULL;
-
-	return p->bond ? p->bond : lan9645x_port_to_ndev(p);
-}
-
-static struct lan9645x_mact_entry *
-lan9645x_mact_entry_alloc(struct lan9645x *lan9645x, const unsigned char *mac,
-			  u16 vid, u8 pgid, enum macaccess_entry_type type)
-{
-	struct lan9645x_mact_entry *entry;
-
-	entry = kzalloc(sizeof(*entry), GFP_ATOMIC);
-	if (!entry)
-		return NULL;
-
-	INIT_LIST_HEAD(&entry->list);
-	ether_addr_copy(entry->common.key.mac, mac);
-	entry->common.key.vid = vid;
-	entry->common.pgid = pgid;
-	entry->common.row = LAN9645X_INVALID_ROW;
-	entry->common.type = type;
-	entry->bond = lan9645x_to_mac_master(lan9645x, pgid);
-
-	dev_dbg(lan9645x->dev,
-		"mact_entry_alloc mac=%pM vid=%u pgid=%u type=%d",
-		entry->common.key.mac, entry->common.key.vid,
-		entry->common.pgid, entry->common.type);
-	return entry;
-}
-
-static void lan9645x_mact_entry_dealloc(struct lan9645x *lan9645x,
-					struct lan9645x_mact_entry *entry)
-{
-	if (!entry)
-		return;
-
-	dev_dbg(lan9645x->dev,
-		"mact_entry_dealloc mac=%pM vid=%u pgid=%u type=%d",
-		entry->common.key.mac, entry->common.key.vid,
-		entry->common.pgid, entry->common.type);
-
-	list_del(&entry->list);
-	kfree(entry);
-}
-
-static int lan9645x_mac_wait_for_completion(struct lan9645x *lan9645x,
-					    u32 *maca)
+int lan9645x_mac_wait_for_completion(struct lan9645x *lan9645x, u32 *maca)
 {
 	u32 val = 0;
 	int err;
@@ -116,55 +38,6 @@ static int lan9645x_mac_wait_for_completion(struct lan9645x *lan9645x,
 
 	if (maca)
 		*maca = val;
-
-	return 0;
-}
-
-static void lan9645x_mact_parse(u32 machi, u32 maclo, u32 maca,
-				struct lan9645x_mact_common *rentry)
-{
-	u64 addr = ANA_MACHDATA_MACHDATA_GET(machi);
-
-	addr = addr << 32 | maclo;
-	u64_to_ether_addr(addr, rentry->key.mac);
-	rentry->key.vid = ANA_MACHDATA_VID_GET(machi);
-	rentry->pgid = ANA_MACACCESS_DEST_IDX_GET(maca);
-	rentry->type = ANA_MACACCESS_ENTRYTYPE_GET(maca);
-}
-
-int lan9645x_mact_read(struct lan9645x *lan9645x, int port, int row, int bucket,
-		       struct lan9645x_mact_entry *entry)
-{
-	u32 maca, maclo, machi;
-
-	lockdep_assert_held(&lan9645x->mact_lock);
-
-	/* Prepare mac table index */
-	lan_rmw(ANA_MACTINDX_M_INDEX_SET(row) |
-		ANA_MACTINDX_BUCKET_SET(bucket),
-		ANA_MACTINDX_M_INDEX |
-		ANA_MACTINDX_BUCKET,
-		lan9645x, ANA_MACTINDX);
-
-	/* Issue read in direct mode */
-	lan_wr(ANA_MACACCESS_MAC_TABLE_CMD_SET(CMD_READ),
-	       lan9645x,
-	       ANA_MACACCESS);
-
-	if (lan9645x_mac_wait_for_completion(lan9645x, &maca))
-		return -ETIMEDOUT;
-
-	/* Parse data */
-	if (!(maca & ANA_MACACCESS_VALID))
-		return -EINVAL;
-
-	if (ANA_MACACCESS_DEST_IDX_GET(maca) != port)
-		return -EINVAL;
-
-	machi = lan_rd(lan9645x, ANA_MACHDATA);
-	maclo = lan_rd(lan9645x, ANA_MACLDATA);
-
-	lan9645x_mact_parse(machi, maclo, maca, &entry->common);
 
 	return 0;
 }
@@ -184,40 +57,6 @@ static void lan9645x_mac_select(struct lan9645x *lan9645x,
 	lan_wr(maddr & GENMASK(31, 0),
 	       lan9645x,
 	       ANA_MACLDATA);
-}
-
-static int __lan9645x_mact_hw_lookup(struct lan9645x *lan9645x,
-				     const unsigned char *mac, u16 vid)
-{
-	u32 maca;
-	int err;
-
-	lockdep_assert_held(&lan9645x->mact_lock);
-
-	lan9645x_mac_select(lan9645x, mac, vid);
-
-	/* (vid,mac) lookup */
-	lan_wr(ANA_MACACCESS_VALID_SET(1) |
-	       ANA_MACACCESS_MAC_TABLE_CMD_SET(CMD_READ),
-	       lan9645x, ANA_MACACCESS);
-
-	err = lan9645x_mac_wait_for_completion(lan9645x, &maca);
-	if (err)
-		return err;
-
-	return ANA_MACACCESS_VALID_GET(maca) &&
-		ANA_MACACCESS_ENTRYTYPE_GET(maca) == ENTRYTYPE_NORMAL;
-}
-
-static int lan9645x_mact_hw_lookup(struct lan9645x *lan9645x,
-				   const unsigned char *mac, u16 vid)
-{
-	int err;
-
-	mutex_lock(&lan9645x->mact_lock);
-	err = __lan9645x_mact_hw_lookup(lan9645x, mac, vid);
-	mutex_unlock(&lan9645x->mact_lock);
-	return err;
 }
 
 static int __lan9645x_mact_forget(struct lan9645x *lan9645x,
@@ -274,6 +113,8 @@ static int __lan9645x_mact_learn_cpu_copy(struct lan9645x *lan9645x, int port,
 					  enum macaccess_entry_type type,
 					  bool cpu_copy)
 {
+	int err;
+
 	lockdep_assert_held(&lan9645x->mact_lock);
 
 	lan9645x_mac_select(lan9645x, addr, vid);
@@ -285,7 +126,30 @@ static int __lan9645x_mact_learn_cpu_copy(struct lan9645x *lan9645x, int port,
 	       ANA_MACACCESS_MAC_TABLE_CMD_SET(CMD_LEARN),
 	       lan9645x, ANA_MACACCESS);
 
-	return lan9645x_mac_wait_for_completion(lan9645x, NULL);
+	err = lan9645x_mac_wait_for_completion(lan9645x, NULL);
+	if (err)
+		return err;
+
+	if (ANA_ANEVENTS_CPU_LEARN_FAILED_GET(lan_rd(lan9645x, ANA_ANEVENTS))) {
+		lan_wr(ANA_ANEVENTS_CPU_LEARN_FAILED, lan9645x, ANA_ANEVENTS);
+		return -ENOSPC;
+	}
+
+	return 0;
+}
+
+int lan9645x_mact_learn_cpu_copy(struct lan9645x *lan9645x, int port,
+				 const unsigned char *addr, u16 vid,
+				 enum macaccess_entry_type type, bool cpu_copy)
+{
+	int err;
+
+	mutex_lock(&lan9645x->mact_lock);
+	err = __lan9645x_mact_learn_cpu_copy(lan9645x, port, addr, vid, type,
+					     cpu_copy);
+	mutex_unlock(&lan9645x->mact_lock);
+
+	return err;
 }
 
 static int __lan9645x_mact_learn(struct lan9645x *lan9645x, int port,
@@ -309,30 +173,6 @@ int lan9645x_mact_learn(struct lan9645x *lan9645x, int port,
 	mutex_unlock(&lan9645x->mact_lock);
 
 	return ret;
-}
-
-int lan9645x_mac_bc_flood_add(struct lan9645x *lan9645x, u16 vid)
-{
-	unsigned char bc[ETH_ALEN];
-	int ret;
-
-	eth_broadcast_addr(bc);
-
-	mutex_lock(&lan9645x->mact_lock);
-	ret = __lan9645x_mact_learn_cpu_copy(lan9645x, PGID_BC, bc, vid,
-					     ENTRYTYPE_LOCKED, true);
-	mutex_unlock(&lan9645x->mact_lock);
-
-	return ret;
-}
-
-int lan9645x_mac_bc_flood_del(struct lan9645x *lan9645x, u16 vid)
-{
-	unsigned char bc[ETH_ALEN];
-
-	eth_broadcast_addr(bc);
-
-	return lan9645x_mact_forget(lan9645x, bc, vid, ENTRYTYPE_LOCKED);
 }
 
 int lan9645x_mact_flush(struct lan9645x *lan9645x, int port)
@@ -368,67 +208,6 @@ mact_unlock:
 	return err;
 }
 
-int lan9645x_mact_entry_add(struct lan9645x *lan9645x, int pgid,
-			    const unsigned char *mac, u16 vid)
-{
-	struct lan9645x_mact_entry *entry;
-	int ret = 0;
-
-	ret = lan9645x_mact_hw_lookup(lan9645x, mac, vid);
-	if (ret)
-		return ret;
-
-	/* Users can not move (vid,mac) to a different port, without removing
-	 * the original entry first.
-	 */
-	mutex_lock(&lan9645x->mac_entry_lock);
-	entry = lan9645x_mact_entry_lookup(lan9645x, mac, vid);
-	if (entry) {
-		mutex_unlock(&lan9645x->mac_entry_lock);
-		goto mac_learn;
-	}
-
-	entry = lan9645x_mact_entry_alloc(lan9645x, mac, vid, pgid,
-					  ENTRYTYPE_LOCKED);
-	if (!entry) {
-		mutex_unlock(&lan9645x->mac_entry_lock);
-		return -ENOMEM;
-	}
-
-	list_add_tail(&entry->list, &lan9645x->mac_entries);
-	mutex_unlock(&lan9645x->mac_entry_lock);
-
-mac_learn:
-	WARN_ON(entry->common.pgid != pgid);
-	ret = lan9645x_mact_learn(lan9645x, pgid, mac, vid, ENTRYTYPE_LOCKED);
-	if (ret) {
-		mutex_lock(&lan9645x->mac_entry_lock);
-		lan9645x_mact_entry_dealloc(lan9645x, entry);
-		mutex_unlock(&lan9645x->mac_entry_lock);
-	}
-	return ret;
-}
-
-int lan9645x_mact_entry_del(struct lan9645x *lan9645x, int pgid,
-			    const unsigned char *mac, u16 vid)
-{
-	struct lan9645x_mact_entry *entry;
-
-	mutex_lock(&lan9645x->mac_entry_lock);
-	entry = lan9645x_mact_entry_lookup(lan9645x, mac, vid);
-	if (entry) {
-		WARN_ON(entry->common.pgid != pgid);
-		lan9645x_mact_entry_dealloc(lan9645x, entry);
-		mutex_unlock(&lan9645x->mac_entry_lock);
-		goto forget;
-	}
-	mutex_unlock(&lan9645x->mac_entry_lock);
-	return -ENOENT;
-
-forget:
-	return lan9645x_mact_forget(lan9645x, mac, vid, ENTRYTYPE_LOCKED);
-}
-
 void lan9645x_mac_init(struct lan9645x *lan9645x)
 {
 	u32 val = 0;
@@ -440,15 +219,18 @@ void lan9645x_mac_init(struct lan9645x *lan9645x)
 				     ANA_MACACCESS_MAC_TABLE_CMD_GET(val) == CMD_IDLE))
 		dev_err(lan9645x->dev, "Failed to clear mac table\n");
 
-	mutex_init(&lan9645x->mac_entry_lock);
+	lan_wr(ANA_ANEVENTS_CPU_LEARN_FAILED, lan9645x, ANA_ANEVENTS);
+
 	mutex_init(&lan9645x->mact_lock);
 	mutex_init(&lan9645x->fwd_domain_lock);
-	INIT_LIST_HEAD(&lan9645x->mac_entries);
+	INIT_LIST_HEAD(&lan9645x->lag_fdbs);
+
+	lan9645x_mac_debugfs_init(lan9645x);
 }
 
 void lan9645x_mac_deinit(struct lan9645x *lan9645x)
 {
-	mutex_destroy(&lan9645x->mac_entry_lock);
+	lan9645x_lag_fdb_flush(lan9645x);
 	mutex_destroy(&lan9645x->mact_lock);
 	mutex_destroy(&lan9645x->fwd_domain_lock);
 }
@@ -456,29 +238,21 @@ void lan9645x_mac_deinit(struct lan9645x *lan9645x)
 int lan9645x_mact_dsa_dump(struct lan9645x *lan9645x, int port,
 			   dsa_fdb_dump_cb_t *cb, void *data)
 {
-	struct lan9645x_mact_entry entry = { 0 };
+	u8 mac[ETH_ALEN] __aligned(2);
 	u32 mach, macl, maca;
-	u64 t0 = ktime_get_ns();
 	int err = 0;
-	u32 autoage;
-	u32 cnt = 0;
-
-	mach = 0;
-	macl = 0;
-	entry.common.type = ENTRYTYPE_NORMAL;
+	u64 addr;
+	int iter;
+	u16 vid;
+	u8 type;
 
 	mutex_lock(&lan9645x->mact_lock);
 
-	/* The aging filter works both for aging scans and GET_NEXT table scans */
-
-	/* Disable automatic aging temporarily */
-	autoage = lan_rd(lan9645x, ANA_AUTOAGE);
-
-	lan_rmw(ANA_AUTOAGE_AGE_PERIOD_SET(0),
-		ANA_AUTOAGE_AGE_PERIOD,
-		lan9645x, ANA_AUTOAGE);
-
-	/* Setup filter on our port */
+	/* The aging filter works both for aging scans and GET_NEXT table scans.
+	 * With it, the HW table iteration only stops at entries matching our
+	 * filter. Since DSA calls us for each port on a table dump, this helps
+	 * avoid unnecessary work.
+	 */
 	lan_wr(ANA_ANAGEFIL_PID_EN_SET(1) |
 	       ANA_ANAGEFIL_PID_VAL_SET(port),
 	       lan9645x, ANA_ANAGEFIL);
@@ -486,81 +260,62 @@ int lan9645x_mact_dsa_dump(struct lan9645x *lan9645x, int port,
 	lan_wr(0, lan9645x, ANA_MACHDATA);
 	lan_wr(0, lan9645x, ANA_MACLDATA);
 
-	while (1) {
-		/* NOTE: we rely on mach, macl and type being set correctly in
+	type = ENTRYTYPE_NORMAL;
+
+	for (iter = 0; iter < MACT_GET_NEXT_MAX; iter++) {
+		/* CMD_GET_NEXT returns the smallest entry ordered above the one
+		 * left in the registers.
+		 * We rely on mach, macl and type being set correctly in
 		 * the registers from previous round, vis a vis the GET_NEXT
 		 * semantics, so locking entire loop is important.
 		 */
 		lan_wr(ANA_MACACCESS_MAC_TABLE_CMD_SET(CMD_GET_NEXT) |
-		       ANA_MACACCESS_ENTRYTYPE_SET(entry.common.type),
+		       ANA_MACACCESS_ENTRYTYPE_SET(type),
 		       lan9645x, ANA_MACACCESS);
 
-		if (lan9645x_mac_wait_for_completion(lan9645x, &maca))
+		err = lan9645x_mac_wait_for_completion(lan9645x, &maca);
+		if (err)
 			break;
 
 		if (ANA_MACACCESS_VALID_GET(maca) == 0)
 			break;
 
+		type = ANA_MACACCESS_ENTRYTYPE_GET(maca);
 		mach = lan_rd(lan9645x, ANA_MACHDATA);
 		macl = lan_rd(lan9645x, ANA_MACLDATA);
 
-		lan9645x_mact_parse(mach, macl, maca, &entry.common);
-
+		/* Only dynamic entries are surfaced through the user port dump.
+		 * ENTRYTYPE_LOCKED entries are already reported by the bridge
+		 * master's ndo_fdb_dump as NTF_MASTER, so we avoid duplicating
+		 * them as NTF_SELF.
+		 * Entries toward the host (NTF_SELF) have DEST_IDX == PGID_CPU
+		 * and are filtered out by the DEST_IDX check.
+		 */
 		if (ANA_MACACCESS_DEST_IDX_GET(maca) == port &&
-		    entry.common.type == ENTRYTYPE_NORMAL) {
-			cnt++;
+		    type == ENTRYTYPE_NORMAL) {
+			addr = (u64)ANA_MACHDATA_MACHDATA_GET(mach) << 32 |
+			       macl;
+			u64_to_ether_addr(addr, mac);
+			vid = ANA_MACHDATA_VID_GET(mach);
+			if (vid > VLAN_MAX)
+				vid = 0;
 
-			if (entry.common.key.vid >= VLAN_RSV_RANGE_START)
-				entry.common.key.vid = 0;
-
-			err = cb(entry.common.key.mac, entry.common.key.vid,
-				 false, data);
+			err = cb(mac, vid, false, data);
 			if (err)
 				break;
 		}
 	}
 
-	/* Remove aging filters and reenable aging */
+	if (iter == MACT_GET_NEXT_MAX) {
+		dev_err(lan9645x->dev,
+			"MAC table walk on port %d did not terminate\n", port);
+		err = -EIO;
+	}
+
+	/* Remove aging filters */
 	lan_wr(0, lan9645x, ANA_ANAGEFIL);
-	lan_rmw(ANA_AUTOAGE_AGE_PERIOD_SET(ANA_AUTOAGE_AGE_PERIOD_GET(autoage)),
-		ANA_AUTOAGE_AGE_PERIOD,
-		lan9645x, ANA_AUTOAGE);
 
 	mutex_unlock(&lan9645x->mact_lock);
-
-	dev_dbg(lan9645x->dev, "dump port=%d cnt=%u elapsed=%llu", port, cnt,
-		ktime_get_ns() - t0);
 
 	return err;
-}
-
-/* Migrate all fdbs for given lag to new lag_id when the logical lag port
- * changes.
- */
-void lan9645x_migrate_lag_fdb(struct lan9645x *lan9645x,
-			      struct net_device *bond, int old_lag_id,
-			      int new_lag_id)
-{
-	struct lan9645x_mact_entry *entry, *tmp;
-	struct list_head deleted;
-
-	INIT_LIST_HEAD(&deleted);
-
-	mutex_lock(&lan9645x->mac_entry_lock);
-	mutex_lock(&lan9645x->mact_lock);
-	list_for_each_entry_safe(entry, tmp, &lan9645x->mac_entries, list) {
-		if (entry->common.pgid != old_lag_id || entry->bond != bond)
-			continue;
-
-		entry->common.pgid = new_lag_id;
-		__lan9645x_mact_forget(lan9645x, entry->common.key.mac,
-				       entry->common.key.vid,
-				       entry->common.type);
-		__lan9645x_mact_learn(lan9645x, entry->common.pgid,
-				      entry->common.key.mac,
-				      entry->common.key.vid,
-				      entry->common.type);
-	}
-	mutex_unlock(&lan9645x->mact_lock);
-	mutex_unlock(&lan9645x->mac_entry_lock);
 }

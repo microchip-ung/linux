@@ -2,6 +2,7 @@
 /* Copyright (C) 2025 Microchip Technology Inc.
  */
 
+#include <linux/bitfield.h>
 #include <linux/gfp_types.h>
 #include <linux/list.h>
 #include <linux/lockdep.h>
@@ -12,6 +13,7 @@
 #include <net/tc_act/tc_gate.h>
 #include <net/flow_offload.h>
 #include <net/flow_dissector.h>
+#include <net/inet_ecn.h>
 #include <linux/err.h>
 
 #include "lan9645x_main.h"
@@ -22,9 +24,9 @@
 
 #define LAN9645X_MAX_RULE_SIZE 5 /* allows X1, X2 and X4 rules */
 #define LAN9645X_MAX_TYPES 9 /* IS2 X2 has 9 different types */
+#define LAN9645X_PAG_MAX FIELD_MAX(ANA_VCAP_CFG_PAG_VAL)
 
 #define ETH_P_FRER	0xF1C1          /* FRER Redundancy Tag (IEEE 802.1CB) */
-#define ETH_P_ELMI	0x88EE          /* MEF 16 E-LMI */
 
 struct lan9645x_polymorphic_rule {
 	enum vcap_keyfield_set kset;
@@ -48,7 +50,6 @@ struct lan9645x_tc_flower_template {
 	int lookup;
 	int cid;			/* chain id (template owner only) */
 	enum vcap_keyfield_set keyset;	/* keyset selected by the template */
-	u16 l3_proto;			/* protocol specified in the template */
 	struct lan9645x_port_keyset_snapshot orig; /* port cfg before template */
 };
 
@@ -86,8 +87,7 @@ __lan9645x_keyset_claim(struct lan9645x_port *port, enum vcap_type vtype,
 	e = lan9645x_keyset_find(port, vtype, lookup);
 	if (e) {
 		NL_SET_ERR_MSG_FMT_MOD(extack,
-				       "port %d VCAP %s lookup %d keyset is controlled by %s",
-				       port->chip_port,
+				       "VCAP %s lookup %d keyset is controlled by %s",
 				       vcap_type_name(port->lan9645x->vcap_ctrl, vtype),
 				       lookup,
 				       lan9645x_keyset_owner_name(e->owner));
@@ -126,12 +126,6 @@ void lan9645x_vcap_keyset_release(struct lan9645x_port *port,
 		list_del(&e->list);
 		kfree(e);
 	}
-}
-
-bool lan9645x_vcap_keyset_claimed(struct lan9645x_port *port,
-				  enum vcap_type vtype, int lookup)
-{
-	return lan9645x_keyset_find(port, vtype, lookup);
 }
 
 /* ISDXes are used by several features such as:
@@ -369,30 +363,52 @@ static int
 lan9645x_tc_flower_handler_control_usage(struct vcap_tc_flower_parse_usage *st)
 {
 	struct netlink_ext_ack *extack = st->fco->common.extack;
+	bool frag_mask, first_mask, frag, first;
 	struct flow_match_control match;
 	int err = 0;
 
 	flow_rule_match_control(st->frule, &match);
-	if (match.mask->flags & FLOW_DIS_IS_FRAGMENT) {
-		err = vcap_rule_add_key_bit(st->vrule, VCAP_KF_L3_FRAGMENT,
-					    vcap2bit(match.key->flags &
-						     FLOW_DIS_IS_FRAGMENT));
-		if (err)
-			goto bad_frag_out;
-	}
-
-	if (match.mask->flags & FLOW_DIS_FIRST_FRAG) {
-		err = vcap_rule_add_key_bit(st->vrule, VCAP_KF_L3_FRAG_OFS_GT0,
-					    vcap2bit(!(match.key->flags &
-						       FLOW_DIS_FIRST_FRAG)));
-		if (err)
-			goto bad_frag_out;
-	}
 
 	if (!flow_rule_is_supp_control_flags(FLOW_DIS_IS_FRAGMENT |
 						     FLOW_DIS_FIRST_FRAG,
 					     match.mask->flags, extack))
 		return -EOPNOTSUPP;
+
+	frag_mask = match.mask->flags & FLOW_DIS_IS_FRAGMENT;
+	first_mask = match.mask->flags & FLOW_DIS_FIRST_FRAG;
+	frag = match.key->flags & FLOW_DIS_IS_FRAGMENT;
+	first = match.key->flags & FLOW_DIS_FIRST_FRAG;
+
+	if (first_mask && first && frag_mask && !frag) {
+		NL_SET_ERR_MSG_MOD(extack,
+				   "ip_flags nofrag with firstfrag matches nothing");
+		return -EOPNOTSUPP;
+	}
+
+	if (first_mask && !first && !frag_mask) {
+		NL_SET_ERR_MSG_MOD(extack,
+				   "ip_flags nofirstfrag needs frag or nofrag");
+		return -EOPNOTSUPP;
+	}
+
+	if (first_mask && first) {
+		frag_mask = true;
+		frag = true;
+	}
+
+	if (frag_mask) {
+		err = vcap_rule_add_key_bit(st->vrule, VCAP_KF_L3_FRAGMENT,
+					    vcap2bit(frag));
+		if (err)
+			goto bad_frag_out;
+	}
+
+	if (first_mask && frag) {
+		err = vcap_rule_add_key_bit(st->vrule, VCAP_KF_L3_FRAG_OFS_GT0,
+					    vcap2bit(!first));
+		if (err)
+			goto bad_frag_out;
+	}
 
 	st->used_keys |= BIT_ULL(FLOW_DISSECTOR_KEY_CONTROL);
 
@@ -424,12 +440,8 @@ static bool lan9645x_tc_is_known_etype(struct vcap_tc_flower_parse_usage *st,
 		case ETH_P_ARP:
 		case ETH_P_IP:
 		case ETH_P_IPV6:
-		case ETH_P_FRER:
 		case ETH_P_SNAP:
 		case ETH_P_802_2:
-		case ETH_P_SLOW:
-		case ETH_P_CFM:
-		case ETH_P_ELMI:
 			return true;
 		}
 		break;
@@ -453,7 +465,21 @@ lan9645x_tc_flower_handler_basic_usage(struct vcap_tc_flower_parse_usage *st)
 	flow_rule_match_basic(st->frule, &match);
 	if (match.mask->n_proto) {
 		st->l3_proto = be16_to_cpu(match.key->n_proto);
-		if (!lan9645x_tc_is_known_etype(st, st->l3_proto)) {
+		if (st->l3_proto == ETH_P_FRER &&
+		    st->admin->vtype == VCAP_TYPE_IS2) {
+			NL_SET_ERR_MSG_MOD(st->fco->common.extack,
+					   "IS2 classifies R-TAG frames on the next ethertype");
+			return -EOPNOTSUPP;
+		}
+
+		if (st->l3_proto == ETH_P_CFM &&
+		    st->admin->vtype == VCAP_TYPE_IS2) {
+			err = vcap_rule_add_key_bit(st->vrule,
+						    VCAP_KF_OAM_Y1731_IS,
+						    VCAP_BIT_1);
+			if (err)
+				goto out;
+		} else if (!lan9645x_tc_is_known_etype(st, st->l3_proto)) {
 			err = vcap_rule_add_key_u32(st->vrule, VCAP_KF_ETYPE,
 						    st->l3_proto, ~0);
 			if (err)
@@ -517,9 +543,6 @@ lan9645x_tc_flower_handler_basic_usage(struct vcap_tc_flower_parse_usage *st)
 					goto out;
 			}
 
-			/* Note see l3_proto == ETH_P_IPV6 workaround in
-			 * *_handler_ipv6_usage
-			 */
 			err = vcap_rule_add_key_bit(st->vrule, VCAP_KF_TCP_IS,
 						    VCAP_BIT_1);
 			if (err)
@@ -631,6 +654,12 @@ static int lan9645x_tc_add_goto_link_target(struct lan9645x *lan9645x,
 				   target_cid);
 		return -EINVAL;
 	case VCAP_TYPE_IS2:
+		if (link_val > LAN9645X_PAG_MAX) {
+			NL_SET_ERR_MSG_FMT(extack,
+					   "VCAP IS2 chain offset %d exceeds the PAG maximum %lu",
+					   link_val, LAN9645X_PAG_MAX);
+			return -EINVAL;
+		}
 		/* Add IS2 specific PAG key (for chaining rules from IS1) */
 		return vcap_rule_add_key_u32(vrule, VCAP_KF_LOOKUP_PAG,
 					     link_val, ~0);
@@ -663,7 +692,7 @@ static bool keyfields_offset_eq(struct vcap_rule *vrule,
 	kfs_info = vinfo->keyfield_set;
 
 	/* This function only makes sense for rules of same size in same vcap. */
-	if (kfs_info[cur->kset].sw_per_item != kfs_info[cur->kset].sw_per_item)
+	if (kfs_info[cur->kset].sw_per_item != kfs_info[nb->kset].sw_per_item)
 		return false;
 
 	cur_fields =  kfs_map[cur->kset];
@@ -944,6 +973,9 @@ static int lan9645x_tc_select_protocol_keyset(struct lan9645x_port *p,
 				lan9645x_vcap_keyset_name_short(lan9645x,
 								portkeysetlist.keysets[idx]));
 		}
+
+		if (!found && st->l3_proto == ETH_P_ALL)
+			return -ENOENT;
 	}
 
 	if (empty)
@@ -973,25 +1005,6 @@ lan9645x_tc_flower_handler_ipv6_usage(struct vcap_tc_flower_parse_usage *st)
 						     VCAP_KF_L3_IP6_SIP, &sip);
 			if (err)
 				goto out;
-
-			/* IS1: With ipv6 addresses, we have to hit: NORMAL_IPV6
-			 * or 5TUPLE_IPV6. These keysets do not support TCP_IS
-			 * key, which might have been added earlier by the
-			 * basic_usage() dissector. We remove it, and add the
-			 * l4 proto in the L3_IP_PROTO key instead.
-			 */
-			if (st->admin->vtype == VCAP_TYPE_IS1) {
-				if (vcap_contains_key(st->vrule,
-						      VCAP_KF_TCP_IS))
-					vcap_rule_rem_key(st->vrule,
-							  VCAP_KF_TCP_IS);
-
-				err = vcap_rule_add_key_u32(st->vrule,
-							    VCAP_KF_L3_IP_PROTO,
-							    st->l4_proto, ~0);
-				if (err)
-					goto out;
-			}
 		}
 		if (!ipv6_addr_any(&mt.mask->dst)) {
 			vcap_netbytes_copy(dip.value, mt.key->dst.s6_addr, 16);
@@ -1000,26 +1013,6 @@ lan9645x_tc_flower_handler_ipv6_usage(struct vcap_tc_flower_parse_usage *st)
 						     VCAP_KF_L3_IP6_DIP, &dip);
 			if (err)
 				goto out;
-
-			/* IS1: With ipv6 addresses, we have to hit: NORMAL_IPV6
-			 * or 5TUPLE_IPV6. These keysets do not support TCP_IS
-			 * key, which might have been added earlier by the
-			 * basic_usage() dissector. We remove it, and add the
-			 * l4 proto in the L3_IP_PROTO key instead.
-			 */
-			if (st->admin->vtype == VCAP_TYPE_IS1) {
-				if (vcap_contains_key(st->vrule, VCAP_KF_TCP_IS))
-					vcap_rule_rem_key(st->vrule, VCAP_KF_TCP_IS);
-
-				if (!vcap_contains_key(st->vrule, VCAP_KF_L3_IP_PROTO)) {
-					err = vcap_rule_add_key_u32(st->vrule,
-								    VCAP_KF_L3_IP_PROTO,
-								    st->l4_proto,
-								    ~0);
-					if (err)
-						goto out;
-				}
-			}
 		}
 	}
 	st->used_keys |= BIT_ULL(FLOW_DISSECTOR_KEY_IPV6_ADDRS);
@@ -1070,6 +1063,7 @@ lan9645x_tc_flower_handler_ip_usage(struct vcap_tc_flower_parse_usage *st)
 {
 	struct flow_match_ip match;
 	enum vcap_key_field key;
+	u8 value, mask;
 	int err = 0;
 
 	flow_rule_match_ip(st->frule, &match);
@@ -1080,14 +1074,24 @@ lan9645x_tc_flower_handler_ip_usage(struct vcap_tc_flower_parse_usage *st)
 		return -EOPNOTSUPP;
 	}
 
-	if (st->admin->vtype == VCAP_TYPE_IS1)
-		key = VCAP_KF_L3_DSCP;
-	else
-		key = VCAP_KF_L3_TOS;
+	value = match.key->tos;
+	mask = match.mask->tos;
 
-	if (match.mask->tos) {
-		err = vcap_rule_add_key_u32(st->vrule, key, match.key->tos,
-					    match.mask->tos);
+	if (st->admin->vtype == VCAP_TYPE_IS1) {
+		if (mask & INET_ECN_MASK) {
+			NL_SET_ERR_MSG_MOD(st->fco->common.extack,
+					   "IS1 matches DSCP only, give ip_tos a mask within 0xfc");
+			return -EOPNOTSUPP;
+		}
+		key = VCAP_KF_L3_DSCP;
+		value >>= 2;
+		mask >>= 2;
+	} else {
+		key = VCAP_KF_L3_TOS;
+	}
+
+	if (mask) {
+		err = vcap_rule_add_key_u32(st->vrule, key, value, mask);
 		if (err)
 			goto out;
 	}
@@ -1138,6 +1142,77 @@ static int
 	[FLOW_DISSECTOR_KEY_ARP] = vcap_tc_flower_handler_arp_usage,
 	[FLOW_DISSECTOR_KEY_IP] = lan9645x_tc_flower_handler_ip_usage,
 };
+
+static bool lan9645x_tc_keyset_has_key(struct vcap_admin *admin,
+				       enum vcap_keyfield_set keyset,
+				       enum vcap_key_field key)
+{
+	const struct vcap_info *vinfo = &admin->vctrl->vcaps[admin->vtype];
+
+	return key < vinfo->keyfield_set_map_size[keyset] &&
+	       vinfo->keyfield_set_map[keyset][key].width;
+}
+
+static int lan9645x_tc_is1_ip6_l4_proto(struct vcap_tc_flower_parse_usage *st,
+					struct net_device *ndev)
+{
+	enum vcap_keyfield_set keysets[10], portsets[10];
+	struct vcap_keyset_list kslist = {
+		.max = ARRAY_SIZE(keysets),
+		.keysets = keysets,
+	};
+	struct vcap_keyset_list portlist = {
+		.max = ARRAY_SIZE(portsets),
+		.keysets = portsets,
+	};
+	int err, i, j;
+
+	if (st->admin->vtype != VCAP_TYPE_IS1 || st->l3_proto != ETH_P_IPV6 ||
+	    !vcap_contains_key(st->vrule, VCAP_KF_TCP_IS))
+		return 0;
+
+	vcap_rule_rem_key(st->vrule, VCAP_KF_TCP_IS);
+	err = vcap_rule_add_key_u32(st->vrule, VCAP_KF_L3_IP_PROTO,
+				    st->l4_proto, ~0);
+	if (err)
+		return err;
+
+	if (vcap_rule_find_keysets(st->vrule, &kslist) && !ndev)
+		return 0;
+
+	if (kslist.cnt &&
+	    !lan9645x_vcap_get_port_keyset(ndev, st->admin,
+					   st->vrule->vcap_chain_id,
+					   ETH_P_IPV6, &portlist))
+		for (i = 0; i < kslist.cnt; ++i)
+			for (j = 0; j < portlist.cnt; ++j)
+				if (keysets[i] == portsets[j])
+					return 0;
+
+	vcap_rule_rem_key(st->vrule, VCAP_KF_L3_IP_PROTO);
+	return vcap_rule_add_key_bit(st->vrule, VCAP_KF_TCP_IS,
+				     st->l4_proto == IPPROTO_TCP ?
+				     VCAP_BIT_1 : VCAP_BIT_0);
+}
+
+static int lan9645x_tc_is1_ip6_tcp_is(struct vcap_admin *admin,
+				      struct vcap_rule *vrule,
+				      enum vcap_keyfield_set keyset)
+{
+	u32 proto, mask;
+
+	if (admin->vtype != VCAP_TYPE_IS1 ||
+	    vcap_rule_get_key_u32(vrule, VCAP_KF_L3_IP_PROTO, &proto, &mask) ||
+	    (proto != IPPROTO_TCP && proto != IPPROTO_UDP) ||
+	    lan9645x_tc_keyset_has_key(admin, keyset, VCAP_KF_L3_IP_PROTO) ||
+	    !lan9645x_tc_keyset_has_key(admin, keyset, VCAP_KF_TCP_IS))
+		return 0;
+
+	vcap_rule_rem_key(vrule, VCAP_KF_L3_IP_PROTO);
+	return vcap_rule_add_key_bit(vrule, VCAP_KF_TCP_IS,
+				     proto == IPPROTO_TCP ?
+				     VCAP_BIT_1 : VCAP_BIT_0);
+}
 
 static int
 lan9645x_tc_flower_use_dissectors(struct vcap_tc_flower_parse_usage *st,
@@ -1348,6 +1423,13 @@ static int lan9645x_tc_add_goto_link(struct lan9645x *lan9645x,
 
 	/* Between IS1 and IS2 the PAG value is used */
 	if (admin->vtype == VCAP_TYPE_IS1 && to_admin->vtype == VCAP_TYPE_IS2) {
+		if (diff > LAN9645X_PAG_MAX) {
+			NL_SET_ERR_MSG_FMT_MOD(f->common.extack,
+					       "VCAP IS2 chain offset %d exceeds the PAG maximum %lu",
+					       diff, LAN9645X_PAG_MAX);
+			return -EINVAL;
+		}
+
 		/* This works for IS1->IS2 */
 		err = vcap_rule_add_action_u32(vrule, VCAP_AF_PAG_VAL, diff);
 		if (err)
@@ -1427,6 +1509,9 @@ static int lan9645x_tc_free_rule_resources(struct lan9645x_port *p,
 	vrule = vcap_get_rule(vctrl, rule_id);
 	if (IS_ERR_OR_NULL(vrule))
 		return -EINVAL;
+
+	/* This is a noop unless this is an ES0 rule with an isdx link. */
+	lan9645x_tc_link_cid_put(lan9645x, f->common.chain_index);
 
 	/* Did rule contain goto ES0 isdx offset */
 	afield = vcap_find_actionfield(vrule, VCAP_AF_ISDX_ADD_VAL);
@@ -1513,9 +1598,6 @@ int lan9645x_tc_flower_del(struct lan9645x_port *p, struct flow_cls_offload *f,
 		NL_SET_ERR_MSG_MOD(f->common.extack, "Invalid chain");
 		return -EINVAL;
 	}
-
-	/* This is a noop unless this is an ES0 rule with an isdx link. */
-	lan9645x_tc_link_cid_put(p->lan9645x, f->common.chain_index);
 
 	while (true) {
 		/* Filters for shared blocks use the same cookie, so we need to
@@ -1760,6 +1842,15 @@ static int lan9645x_tc_parse_drop(struct vcap_rule *vrule)
 	return err ? -EINVAL : 0;
 }
 
+static u32 lan9645x_tc_action_u32(struct vcap_rule *vrule,
+				  enum vcap_action_field action)
+{
+	struct vcap_client_actionfield *afield;
+
+	afield = vcap_find_actionfield(vrule, action);
+	return afield ? afield->data.u32.value : 0;
+}
+
 static int lan9645x_tc_handle_vlan_push(struct lan9645x_act_state *s,
 					struct vcap_admin *admin,
 					struct vcap_rule *vrule,
@@ -1769,6 +1860,7 @@ static int lan9645x_tc_handle_vlan_push(struct lan9645x_act_state *s,
 {
 	struct lan9645x *lan9645x = p->lan9645x;
 	int tpid_sel, err = 0;
+	u32 vid, pcp, tpid;
 
 	if (admin->vtype != VCAP_TYPE_ES0) {
 		NL_SET_ERR_MSG_MOD(extack, "Cannot use vlan pop on non es0");
@@ -1789,14 +1881,17 @@ static int lan9645x_tc_handle_vlan_push(struct lan9645x_act_state *s,
 
 	s->vlan_push++;
 
-	/* In software TC will push tags in the order listed by
-	 * the actions. Outer tag first. I.e:
+	/* In software every push becomes the new outer tag, so the last push
+	 * is outermost. I.e:
 	 *
 	 * tc ...
 	 * action vlan push id X protocol 802.1ad
 	 * action vlan push id Y protocol 802.1q
 	 *
-	 * ....88a8xxxx8100yyyyETYPE
+	 * ....8100yyyy88a8xxxxETYPE
+	 *
+	 * ES0 tag A is the outer tag and tag B the inner tag, so the second
+	 * push (Y) goes in tag A and moves the first push (X) to tag B.
 	 */
 	switch (s->vlan_push) {
 	case 1:
@@ -1827,20 +1922,28 @@ static int lan9645x_tc_handle_vlan_push(struct lan9645x_act_state *s,
 		}
 		break;
 	case 2:
-		/* err |= vcap_rule_add_action_u32(vrule, VCAP_AF_PUSH_INNER_TAG, 1); */
+		vid = lan9645x_tc_action_u32(vrule, VCAP_AF_VID_A_VAL);
+		pcp = lan9645x_tc_action_u32(vrule, VCAP_AF_PCP_A_VAL);
+		tpid = lan9645x_tc_action_u32(vrule, VCAP_AF_TAG_A_TPID_SEL);
+
+		err |= vcap_rule_mod_action_u32(vrule, VCAP_AF_PUSH_INNER_TAG, 1);
 		err |= vcap_rule_mod_action_bit(vrule, VCAP_AF_TAG_B_VID_SEL,
 						VCAP_BIT_1);
+		err |= vcap_rule_mod_action_u32(vrule, VCAP_AF_VID_B_VAL, vid);
 		err |= vcap_rule_mod_action_u32(vrule, VCAP_AF_TAG_B_PCP_SEL,
 						1);
+		err |= vcap_rule_mod_action_u32(vrule, VCAP_AF_PCP_B_VAL, pcp);
 		err |= vcap_rule_mod_action_u32(vrule, VCAP_AF_TAG_B_DEI_SEL,
 						0);
 		err |= vcap_rule_mod_action_u32(vrule, VCAP_AF_TAG_B_TPID_SEL,
-						tpid_sel);
+						tpid);
 
-		err |= vcap_rule_add_action_u32(vrule, VCAP_AF_VID_B_VAL,
+		err |= vcap_rule_mod_action_u32(vrule, VCAP_AF_VID_A_VAL,
 						act->vlan.vid);
-		err |= vcap_rule_add_action_u32(vrule, VCAP_AF_PCP_B_VAL,
+		err |= vcap_rule_mod_action_u32(vrule, VCAP_AF_PCP_A_VAL,
 						act->vlan.prio);
+		err |= vcap_rule_mod_action_u32(vrule, VCAP_AF_TAG_A_TPID_SEL,
+						tpid_sel);
 		break;
 	default:
 		NL_SET_ERR_MSG_MOD(extack, "Can not push more than two VLANS");
@@ -1915,6 +2018,25 @@ static int lan9645x_tc_handle_police(struct lan9645x_act_state *s,
 	if (!act->police.rate_bytes_ps && !act->police.burst) {
 		NL_SET_ERR_MSG_MOD(extack,
 				   "Police action only support byte based rate policing.");
+		return -EOPNOTSUPP;
+	}
+
+	if (act->police.exceed.act_id != FLOW_ACTION_DROP) {
+		NL_SET_ERR_MSG_MOD(extack,
+				   "Offload not supported when exceed action is not drop");
+		return -EOPNOTSUPP;
+	}
+
+	if (act->police.notexceed.act_id != FLOW_ACTION_PIPE) {
+		NL_SET_ERR_MSG_MOD(extack,
+				   "Offload not supported when conform action is not pipe");
+		return -EOPNOTSUPP;
+	}
+
+	if (act->police.peakrate_bytes_ps || act->police.avrate ||
+	    act->police.overhead) {
+		NL_SET_ERR_MSG_MOD(extack,
+				   "Offload not supported when peakrate/avrate/overhead is configured");
 		return -EOPNOTSUPP;
 	}
 
@@ -2017,7 +2139,7 @@ static int lan9645x_tc_handle_gate(struct lan9645x_act_state *s,
 	}
 
 	if (act->gate.num_entries == 0 ||
-	    act->gate.num_entries >= LAN9645X_PSFP_NUM_GCE) {
+	    act->gate.num_entries > LAN9645X_PSFP_NUM_GCE) {
 		NL_SET_ERR_MSG_MOD(extack, "Invalid number of entries");
 		return -EINVAL;
 	}
@@ -2259,7 +2381,8 @@ static void lan9645x_tc_flower_simplify_rule(struct vcap_admin *admin,
 		switch (l3_proto) {
 		case ETH_P_IP:
 		case ETH_P_IPV6:
-			vcap_rule_rem_key(vrule, VCAP_KF_IP4_IS);
+			if (vcap_contains_key(vrule, VCAP_KF_IP4_IS))
+				vcap_rule_rem_key(vrule, VCAP_KF_IP4_IS);
 			break;
 		default:
 			break;
@@ -2270,32 +2393,145 @@ static void lan9645x_tc_flower_simplify_rule(struct vcap_admin *admin,
 	}
 }
 
+static int lan9645x_tc_flower_template_proto_key(struct vcap_admin *admin,
+						 struct vcap_rule *vrule,
+						 enum vcap_keyfield_set keyset,
+						 u16 l3_proto)
+{
+	bool ip4_is = lan9645x_tc_keyset_has_key(admin, keyset, VCAP_KF_IP4_IS);
+	int err;
+
+	if (l3_proto == ETH_P_IPV6 && ip4_is) {
+		err = vcap_rule_add_key_bit(vrule, VCAP_KF_IP4_IS, VCAP_BIT_0);
+		if (err || admin->vtype != VCAP_TYPE_IS1)
+			return err;
+
+		if (lan9645x_tc_keyset_has_key(admin, keyset,
+					       VCAP_KF_ETYPE_LEN_IS)) {
+			err = vcap_rule_add_key_bit(vrule, VCAP_KF_ETYPE_LEN_IS,
+						    VCAP_BIT_1);
+			if (err)
+				return err;
+		}
+
+		if (lan9645x_tc_keyset_has_key(admin, keyset,
+					       VCAP_KF_IP_SNAP_IS))
+			return vcap_rule_add_key_bit(vrule, VCAP_KF_IP_SNAP_IS,
+						     VCAP_BIT_1);
+
+		return 0;
+	}
+
+	if (admin->vtype != VCAP_TYPE_IS2 || l3_proto == ETH_P_ALL)
+		return 0;
+
+	if (l3_proto == ETH_P_IP && ip4_is)
+		return vcap_rule_add_key_bit(vrule, VCAP_KF_IP4_IS, VCAP_BIT_1);
+
+	if (lan9645x_tc_keyset_has_key(admin, keyset, VCAP_KF_ETYPE) &&
+	    !vcap_contains_key(vrule, VCAP_KF_ETYPE))
+		return vcap_rule_add_key_u32(vrule, VCAP_KF_ETYPE, l3_proto, ~0);
+
+	return 0;
+}
+
+static bool lan9645x_tc_l4_excludes(enum vcap_keyfield_set keyset,
+				    u8 l4_proto)
+{
+	bool tcp_udp = l4_proto == IPPROTO_TCP || l4_proto == IPPROTO_UDP;
+
+	switch (keyset) {
+	case VCAP_KFS_IP4_TCP_UDP:
+	case VCAP_KFS_IP6_TCP_UDP:
+		return l4_proto && !tcp_udp;
+	case VCAP_KFS_IP4_OTHER:
+	case VCAP_KFS_IP6_OTHER:
+		return tcp_udp;
+	default:
+		return false;
+	}
+}
+
+static int lan9645x_tc_template_covers(struct lan9645x_port *port,
+				       struct flow_cls_offload *fco,
+				       struct vcap_admin *admin,
+				       struct vcap_rule *vrule,
+				       enum vcap_keyfield_set keyset,
+				       u16 l3_proto, u8 l4_proto)
+{
+	struct net_device *ndev = lan9645x_port_to_ndev(port);
+	enum vcap_keyfield_set keysets[10];
+	struct vcap_keyset_list kslist = {
+		.max = ARRAY_SIZE(keysets),
+		.keysets = keysets,
+	};
+	bool found = false;
+	int i;
+
+	if (lan9645x_vcap_get_port_keyset(ndev, admin, vrule->vcap_chain_id,
+					  l3_proto, &kslist))
+		return -EINVAL;
+
+	for (i = 0; i < kslist.cnt; ++i) {
+		if (keysets[i] == keyset) {
+			found = true;
+			continue;
+		}
+
+		if (lan9645x_tc_l4_excludes(keysets[i], l4_proto))
+			continue;
+
+		NL_SET_ERR_MSG_FMT_MOD(fco->common.extack,
+				       "protocol frames also use keyset %s",
+				       lan9645x_vcap_keyset_name(port->lan9645x,
+								 keysets[i]));
+		return -EINVAL;
+	}
+
+	if (!found) {
+		NL_SET_ERR_MSG_FMT_MOD(fco->common.extack,
+				       "protocol does not use template keyset %s",
+				       lan9645x_vcap_keyset_name(port->lan9645x,
+								 keyset));
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
 /* If a chain template pins the keyset for the rule's chain, apply it to the rule
  * (bypassing the dynamic keyset selection and the polymorphic merge).
  * Returns: 1 if a template was applied, 0 if no template owns this chain, or a
- * negative errno if a template exists but the filter's declared keys do not fit
- * its keyset.
+ * negative errno if a template exists but the filter cannot be written to its
+ * keyset.
  */
 static int lan9645x_tc_flower_use_template(struct lan9645x_port *port,
 					   struct flow_cls_offload *fco,
 					   struct vcap_admin *admin,
-					   struct vcap_rule *vrule)
+					   struct vcap_rule *vrule,
+					   u16 l3_proto, u8 l4_proto)
 {
 	struct lan9645x_tc_flower_template *ftp;
 	struct vcap_keyset_list matches = {};
 	enum vcap_keyfield_set keysets[10];
 	bool fits = false;
-	int i;
+	int err, i;
 
 	list_for_each_entry(ftp, &port->tc_templates, list) {
 		if (ftp->owner != LAN9645X_KEYSET_OWNER_TEMPLATE ||
 		    ftp->cid != fco->common.chain_index)
 			continue;
 
-		/* Order matters: simplify first so the fit check sees the same
-		 * keys the template selection did.
-		 */
-		lan9645x_tc_flower_simplify_rule(admin, vrule, ftp->l3_proto);
+		lan9645x_tc_flower_simplify_rule(admin, vrule, l3_proto);
+
+		err = lan9645x_tc_is1_ip6_tcp_is(admin, vrule, ftp->keyset);
+		if (err)
+			return err;
+
+		if (vcap_contains_key(vrule, VCAP_KF_OAM_Y1731_IS) &&
+		    !lan9645x_tc_keyset_has_key(admin, ftp->keyset,
+						VCAP_KF_OAM_Y1731_IS))
+			vcap_rule_rem_key(vrule, VCAP_KF_OAM_Y1731_IS);
 
 		/* The template pins a single keyset. Reject a filter whose keys
 		 * cannot be represented in that keyset instead of silently
@@ -2320,6 +2556,18 @@ static int lan9645x_tc_flower_use_template(struct lan9645x_port *port,
 									 ftp->keyset));
 			return -EINVAL;
 		}
+
+		err = lan9645x_tc_template_covers(port, fco, admin, vrule,
+						  ftp->keyset, l3_proto,
+						  l4_proto);
+		if (err)
+			return err;
+
+		err = lan9645x_tc_flower_template_proto_key(admin, vrule,
+							    ftp->keyset,
+							    l3_proto);
+		if (err)
+			return err;
 
 		vcap_set_rule_set_keyset(vrule, ftp->keyset);
 		return 1;
@@ -2384,7 +2632,9 @@ static int lan9645x_tc_flower_template_create(struct lan9645x_port *port,
 	if (err)
 		goto out;
 
-	ftp->l3_proto = state.l3_proto;
+	err = lan9645x_tc_is1_ip6_l4_proto(&state, NULL);
+	if (err)
+		goto out;
 
 	lan9645x_tc_flower_simplify_rule(admin, vrule, state.l3_proto);
 
@@ -2407,6 +2657,15 @@ static int lan9645x_tc_flower_template_create(struct lan9645x_port *port,
 				       &ftp->orig);
 	lan9645x_vcap_set_port_keyset(ndev, admin, fco->common.chain_index,
 				      state.l3_proto, ftp->keyset);
+
+	err = lan9645x_tc_template_covers(port, fco, admin, vrule, ftp->keyset,
+					  state.l3_proto, state.l4_proto);
+	if (err) {
+		lan9645x_vcap_restore_port_keyset(ndev, admin,
+						  fco->common.chain_index,
+						  &ftp->orig);
+		goto out;
+	}
 
 	vcap_free_rule(vrule);
 	return 0;
@@ -2527,13 +2786,17 @@ static bool lan9645x_tc_flower_is_goto_only(struct flow_rule *frule,
 int lan9645x_tc_flower_add(struct lan9645x_port *p, struct flow_cls_offload *f,
 			   bool ingress)
 {
+	struct lan9645x_tc_flower_template *owner;
 	struct vcap_tc_flower_parse_usage state = {
 		.fco = f,
 		.l3_proto = ETH_P_ALL,
 	};
 	struct lan9645x *lan9645x = p->lan9645x;
 	struct lan9645x_multi_rules multi = {};
-	struct lan9645x_act_state act_s = { };
+	struct lan9645x_act_state act_s = {
+		.sfi_ix = -1,
+		.sgi_ix = -1,
+	};
 	struct netlink_ext_ack *extack;
 	struct vcap_admin *admin;
 	struct vcap_rule *vrule;
@@ -2541,13 +2804,20 @@ int lan9645x_tc_flower_add(struct lan9645x_port *p, struct flow_cls_offload *f,
 	struct flow_rule *frule;
 	int err, fcid, to_cid;
 
-	err = lan9645x_tc_flower_action_check(lan9645x->vcap_ctrl, f, ingress);
-	if (err)
-		return err;
-
 	fcid = f->common.chain_index;
 	extack = f->common.extack;
 	frule = flow_cls_offload_flow_rule(f);
+
+	admin = vcap_find_admin(lan9645x->vcap_ctrl, fcid);
+	if (admin && admin->ingress != ingress) {
+		NL_SET_ERR_MSG_MOD(extack,
+				   "VCAP chain does not match the block direction");
+		return -EOPNOTSUPP;
+	}
+
+	err = lan9645x_tc_flower_action_check(lan9645x->vcap_ctrl, f, ingress);
+	if (err)
+		return err;
 
 	/* Enabling a lookup path only makes sense between the first chains of
 	 * two lookups, so both chain ids must be a multiple of the per-lookup
@@ -2559,7 +2829,6 @@ int lan9645x_tc_flower_add(struct lan9645x_port *p, struct flow_cls_offload *f,
 		return lan9645x_tc_enable_lookups(p, fcid, to_cid, f->cookie,
 						  extack, true);
 
-	admin = vcap_find_admin(lan9645x->vcap_ctrl, fcid);
 	if (!admin) {
 		NL_SET_ERR_MSG_MOD(extack, "Invalid chain");
 		return -EINVAL;
@@ -2582,6 +2851,10 @@ int lan9645x_tc_flower_add(struct lan9645x_port *p, struct flow_cls_offload *f,
 	if (err)
 		goto out;
 
+	err = lan9645x_tc_is1_ip6_l4_proto(&state, ndev);
+	if (err)
+		goto out;
+
 	/* Setup rule link keyfields if requested. These keys enable later
 	 * flower rules to use action goto CHAIN_ID, to link vcap processing to
 	 * this rule.
@@ -2596,7 +2869,10 @@ int lan9645x_tc_flower_add(struct lan9645x_port *p, struct flow_cls_offload *f,
 	if (err)
 		goto out;
 
-	err = lan9645x_tc_flower_use_template(p, f, admin, vrule);
+	owner = lan9645x_keyset_find(p, admin->vtype,
+				     vcap_chain_id_to_lookup(admin, fcid));
+	err = lan9645x_tc_flower_use_template(p, f, admin, vrule,
+					      state.l3_proto, state.l4_proto);
 	if (err < 0)
 		goto out;
 	if (err > 0) {
@@ -2606,14 +2882,14 @@ int lan9645x_tc_flower_add(struct lan9645x_port *p, struct flow_cls_offload *f,
 		multi.rule[0][0].kset = vrule->keyset;
 		multi.rule[0][0].tid = (u8)-1;
 		multi.rule[0][0].tid_mask = 0xff;
-	} else if (lan9645x_vcap_keyset_claimed(p, admin->vtype,
-						vcap_chain_id_to_lookup(admin, fcid))) {
+	} else if (owner) {
 		/* The lookup's keyset selection is pinned by a template on
 		 * another chain or by a system feature (HSR/PRP); a
 		 * dynamically-keyed filter here would be corrupted by it.
 		 */
-		NL_SET_ERR_MSG_MOD(extack,
-				   "Lookup keyset is controlled by a template on another chain");
+		NL_SET_ERR_MSG_FMT_MOD(extack,
+				       "Lookup keyset is controlled by %s",
+				       lan9645x_keyset_owner_name(owner->owner));
 		err = -EBUSY;
 		goto out;
 	} else {

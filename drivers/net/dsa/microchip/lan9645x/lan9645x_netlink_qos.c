@@ -2,32 +2,12 @@
 /* Copyright (C) 2025 Microchip Technology Inc.
  */
 
-#include <net/genetlink.h>
 #include <linux/netdevice.h>
-#include <net/net_namespace.h>
-#include <net/sock.h>
 
+#include "lan9645x_main.h"
 #include "lan9645x_netlink_qos.h"
-
-static struct lan9645x_netlink_qos *nl_qos;
-static struct genl_family lan9645x_qos_genl_family;
-
-#undef MCHP_QOS_NETLINK
-#define MCHP_QOS_NETLINK "mchp_qos_9645x"
-
-static struct nla_policy lan9645x_qos_genl_policy[MCHP_QOS_ATTR_END] = {
-	[MCHP_QOS_ATTR_NONE] = { .type = NLA_UNSPEC },
-	[MCHP_QOS_ATTR_DEV] = { .type = NLA_U32 },
-	[MCHP_QOS_ATTR_PORT_CFG] = {
-		.type = NLA_BINARY,
-		.len = sizeof(struct mchp_qos_port_conf),
-	},
-	[MCHP_QOS_ATTR_DSCP] = { .type = NLA_U32 },
-	[MCHP_QOS_ATTR_DSCP_PRIO_DPL] = {
-		.type = NLA_BINARY,
-		.len = sizeof(struct mchp_qos_dscp_prio_dpl),
-	},
-};
+#include "lan9645x_netlink_frer.h"
+#include "../../../ethernet/microchip/mchp_qos_nl.h"
 
 static void qos_cfg_to_nl(struct mchp_qos_port_conf *dst,
 			  struct lan9645x_port_qos *src)
@@ -137,66 +117,52 @@ static void dscp_cfg2nl(struct mchp_qos_dscp_prio_dpl *dst,
 	dst->trust = src->trust;
 }
 
-static int lan9645x_qos_port_conf_set(struct lan9645x_netlink_qos *q,
-				      struct net_device *dev,
-				      struct mchp_qos_port_conf *cfg)
+static int lan9645x_qos_nl_port_cfg_set(void *priv, struct net_device *dev,
+					struct mchp_qos_port_conf *cfg)
 {
 	struct lan9645x_port_qos icfg = {};
-	struct lan9645x *lan9645x;
+	struct lan9645x *lan9645x = priv;
 	struct lan9645x_port *p;
 
-	ASSERT_RTNL();
-
-	lan9645x = q->lan9645x;
+	if (lan9645x_from_netdev(dev) != lan9645x)
+		return -EOPNOTSUPP;
 
 	p = lan9645x_port_from_netdev(dev);
 	if (IS_ERR_OR_NULL(p))
 		return -EOPNOTSUPP;
 
-	dev_dbg(lan9645x->dev, "port=%d", p->chip_port);
-
 	nl_to_qos_cfg(&icfg, cfg);
-
 	return lan9645x_qos_portconf_set(p, &icfg);
 }
 
-static int lan9645x_qos_port_conf_get(struct lan9645x_netlink_qos *q,
-				      struct net_device *dev,
-				      struct mchp_qos_port_conf *cfg)
+static int lan9645x_qos_nl_port_cfg_get(void *priv, struct net_device *dev,
+					struct mchp_qos_port_conf *cfg)
 {
 	struct lan9645x_port_qos icfg = {};
+	struct lan9645x *lan9645x = priv;
 	struct lan9645x_port *p;
 
-	ASSERT_RTNL();
+	if (lan9645x_from_netdev(dev) != lan9645x)
+		return -EOPNOTSUPP;
 
 	p = lan9645x_port_from_netdev(dev);
 	if (IS_ERR_OR_NULL(p))
 		return -EOPNOTSUPP;
 
-	dev_dbg(q->lan9645x->dev, "port=%d", p->chip_port);
-
 	lan9645x_qos_portconf_get(p, &icfg);
 	qos_cfg_to_nl(cfg, &icfg);
-
 	return 0;
 }
 
-static int lan9645x_qos_dscp_prio_dpl_set(struct lan9645x_netlink_qos *q,
-					  u8 dscp,
-					  struct mchp_qos_dscp_prio_dpl *cfg)
+static int lan9645x_qos_nl_dscp_prio_dpl_set(void *priv, u8 dscp,
+					     struct mchp_qos_dscp_prio_dpl *cfg)
 {
-	struct lan9645x *lan9645x = q->lan9645x;
+	struct lan9645x *lan9645x = priv;
 	struct lan9645x_ig_dscp dcfg;
 	int err;
 
-	/* TODO: add e_dscp_map subcmd to qos-utils */
-	ASSERT_RTNL();
-
 	if (dscp >= LAN9645X_DSCP_COUNT)
 		return -ERANGE;
-
-	dev_dbg(q->lan9645x->dev, "dscp=%u dpl=%u prio=%u trust=%u", dscp,
-		cfg->dpl, cfg->prio, cfg->trust);
 
 	nl2dscp_cfg(&dcfg, cfg);
 
@@ -207,269 +173,376 @@ static int lan9645x_qos_dscp_prio_dpl_set(struct lan9645x_netlink_qos *q,
 	return err;
 }
 
-static int lan9645x_qos_dscp_prio_dpl_get(struct lan9645x_netlink_qos *q,
-					  u8 dscp,
-					  struct mchp_qos_dscp_prio_dpl *cfg)
+static int lan9645x_qos_nl_dscp_prio_dpl_get(void *priv, u8 dscp,
+					     struct mchp_qos_dscp_prio_dpl *cfg)
 {
-	struct lan9645x *lan9645x = q->lan9645x;
-	struct lan9645x_ig_dscp dcfg;
+	struct lan9645x_ig_dscp dcfg = {};
+	struct lan9645x *lan9645x = priv;
 	int err;
-
-	ASSERT_RTNL();
 
 	if (dscp >= LAN9645X_DSCP_COUNT)
 		return -ERANGE;
 
-	nl2dscp_cfg(&dcfg, cfg);
-
 	mutex_lock(&lan9645x->qos_lock);
 	err = __lan9645x_qos_dscp_conf_get(lan9645x, dscp, &dcfg);
 	mutex_unlock(&lan9645x->qos_lock);
+
 	dscp_cfg2nl(cfg, &dcfg);
-
 	return err;
 }
 
-static int lan9645x_qos_genl_port_cfg_set(struct sk_buff *skb,
-					  struct genl_info *info)
+/* FP (Frame Preemption) */
+
+static bool lan9645x_fp_port_link_status(struct lan9645x_port *p)
 {
-	struct mchp_qos_port_conf cfg = {};
-	struct net *net = sock_net(skb->sk);
-	struct net_device *dev;
-	u32 ifindex;
-	int err;
+	struct net_device *dev = lan9645x_port_to_ndev(p);
 
-	if (!info->attrs[MCHP_QOS_ATTR_DEV]) {
-		dev_err(nl_qos->lan9645x->dev, "ATTR_DEV is missing");
-		return -EINVAL;
-	}
-
-	if (!info->attrs[MCHP_QOS_ATTR_PORT_CFG]) {
-		dev_err(nl_qos->lan9645x->dev, "ATTR_PORT_CFG is missing");
-		return -EINVAL;
-	}
-
-	ifindex = nla_get_u32(info->attrs[MCHP_QOS_ATTR_DEV]);
-	dev = __dev_get_by_index(net, ifindex);
-
-	nla_memcpy(&cfg, info->attrs[MCHP_QOS_ATTR_PORT_CFG],
-		   nla_len(info->attrs[MCHP_QOS_ATTR_PORT_CFG]));
-
-	rtnl_lock();
-	err = lan9645x_qos_port_conf_set(nl_qos, dev, &cfg);
-	rtnl_unlock();
-	return err;
+	return dev && netif_carrier_ok(dev);
 }
 
-static int lan9645x_qos_genl_port_cfg_get(struct sk_buff *skb,
-					  struct genl_info *info)
+static int lan9645x_qos_nl_fp_port_conf_set(void *priv, struct net_device *dev,
+					    const struct mchp_qos_fp_port_conf *nl_conf)
 {
-	struct mchp_qos_port_conf cfg = {};
-	struct net *net = sock_net(skb->sk);
-	struct net_device *dev;
-	struct sk_buff *msg;
-	u32 ifindex;
-	void *hdr;
+	struct lan9645x_fp_port_conf conf = {};
+	struct lan9645x *lan9645x = priv;
+	struct lan9645x_port *p;
+
+	if (lan9645x_from_netdev(dev) != lan9645x)
+		return -EOPNOTSUPP;
+	p = lan9645x_port_from_netdev(dev);
+	if (IS_ERR_OR_NULL(p))
+		return -EOPNOTSUPP;
+
+	conf.admin_status = nl_conf->admin_status;
+	conf.enable_tx = !!nl_conf->enable_tx;
+	conf.verify_disable_tx = !!nl_conf->verify_disable_tx;
+	conf.verify_time = nl_conf->verify_time;
+	conf.add_frag_size = nl_conf->add_frag_size;
+
+	return lan9645x_fp_set(p, &conf, lan9645x_fp_port_link_status(p));
+}
+
+static int lan9645x_qos_nl_fp_port_conf_get(void *priv, struct net_device *dev,
+					    struct mchp_qos_fp_port_conf *nl_conf)
+{
+	struct lan9645x_fp_port_conf conf = {};
+	struct lan9645x *lan9645x = priv;
+	struct lan9645x_port *p;
 	int err;
 
-	if (!info->attrs[MCHP_QOS_ATTR_DEV]) {
-		dev_err(nl_qos->lan9645x->dev, "ATTR_DEV is missing");
-		return -EINVAL;
-	}
+	if (lan9645x_from_netdev(dev) != lan9645x)
+		return -EOPNOTSUPP;
+	p = lan9645x_port_from_netdev(dev);
+	if (IS_ERR_OR_NULL(p))
+		return -EOPNOTSUPP;
 
-	ifindex = nla_get_u32(info->attrs[MCHP_QOS_ATTR_DEV]);
-	dev = __dev_get_by_index(net, ifindex);
-
-	rtnl_lock();
-	err = lan9645x_qos_port_conf_get(nl_qos, dev, &cfg);
-	rtnl_unlock();
+	err = lan9645x_fp_get(p, &conf);
 	if (err)
-		goto invalid_info;
-
-	msg = genlmsg_new(NLMSG_DEFAULT_SIZE, GFP_KERNEL);
-	if (!msg) {
-		dev_err(nl_qos->lan9645x->dev, "Allocate netlink msg failed");
-		err = -ENOMEM;
-		goto invalid_info;
-	}
-
-	hdr = genlmsg_put(msg, info->snd_portid, info->snd_seq,
-			  &lan9645x_qos_genl_family, 0,
-			  MCHP_QOS_GENL_PORT_CFG_GET);
-	if (!hdr) {
-		dev_err(nl_qos->lan9645x->dev, "Create msg hdr failed");
-		err = -EMSGSIZE;
-		goto err_msg_free;
-	}
-
-	if (nla_put(msg, MCHP_QOS_ATTR_PORT_CFG, sizeof(cfg), &cfg)) {
-		dev_err(nl_qos->lan9645x->dev, "Failed nla_put");
-		err = -EMSGSIZE;
-		goto nla_put_failure;
-	}
-
-	genlmsg_end(msg, hdr);
-	return genlmsg_reply(msg, info);
-
-nla_put_failure:
-	genlmsg_cancel(msg, hdr);
-
-err_msg_free:
-	nlmsg_free(msg);
-
-invalid_info:
-	return err;
-}
-
-static int lan9645x_qos_genl_dscp_prio_dpl_set(struct sk_buff *skb,
-					       struct genl_info *info)
-{
-	struct mchp_qos_dscp_prio_dpl cfg = {};
-	u32 dscp;
-	int err;
-
-	if (!info->attrs[MCHP_QOS_ATTR_DSCP]) {
-		dev_err(nl_qos->lan9645x->dev, "ATTR_DEV is missing");
-		return -EINVAL;
-	}
-
-	if (!info->attrs[MCHP_QOS_ATTR_DSCP_PRIO_DPL]) {
-		dev_err(nl_qos->lan9645x->dev, "ATTR_DSCP_PRIO_DPL is missing");
-		return -EINVAL;
-	}
-
-	dscp = nla_get_u32(info->attrs[MCHP_QOS_ATTR_DSCP]);
-
-	nla_memcpy(&cfg, info->attrs[MCHP_QOS_ATTR_DSCP_PRIO_DPL],
-		   nla_len(info->attrs[MCHP_QOS_ATTR_DSCP_PRIO_DPL]));
-
-	rtnl_lock();
-	err = lan9645x_qos_dscp_prio_dpl_set(nl_qos, dscp, &cfg);
-	rtnl_unlock();
-	return err;
-}
-
-static int lan9645x_qos_genl_dscp_prio_dpl_get(struct sk_buff *skb,
-					       struct genl_info *info)
-{
-	struct mchp_qos_dscp_prio_dpl cfg = {};
-	struct sk_buff *msg;
-	void *hdr;
-	u32 dscp;
-	int err;
-
-	if (!info->attrs[MCHP_QOS_ATTR_DSCP]) {
-		dev_err(nl_qos->lan9645x->dev, "ATTR_DSCP is missing");
-		return -EINVAL;
-	}
-
-	dscp = nla_get_u32(info->attrs[MCHP_QOS_ATTR_DSCP]);
-
-	rtnl_lock();
-	err = lan9645x_qos_dscp_prio_dpl_get(nl_qos, dscp, &cfg);
-	rtnl_unlock();
-	if (err)
-		goto invalid_info;
-
-	msg = genlmsg_new(NLMSG_DEFAULT_SIZE, GFP_KERNEL);
-	if (!msg) {
-		dev_err(nl_qos->lan9645x->dev, "Allocate netlink msg failed");
-		err = -ENOMEM;
-		goto invalid_info;
-	}
-
-	hdr = genlmsg_put(msg, info->snd_portid, info->snd_seq,
-			  &lan9645x_qos_genl_family, 0,
-			  MCHP_QOS_GENL_DSCP_PRIO_DPL_GET);
-	if (!hdr) {
-		dev_err(nl_qos->lan9645x->dev, "Create msg hdr failed");
-		err = -EMSGSIZE;
-		goto err_msg_free;
-	}
-
-	if (nla_put(msg, MCHP_QOS_ATTR_DSCP_PRIO_DPL, sizeof(cfg), &cfg)) {
-		dev_err(nl_qos->lan9645x->dev, "Failed nla_put");
-		err = -EMSGSIZE;
-		goto nla_put_failure;
-	}
-
-	genlmsg_end(msg, hdr);
-	return genlmsg_reply(msg, info);
-
-nla_put_failure:
-	genlmsg_cancel(msg, hdr);
-
-err_msg_free:
-	nlmsg_free(msg);
-
-invalid_info:
-	return err;
-}
-
-static struct genl_ops lan9645x_qos_genl_ops[] = {
-	{
-		.cmd = MCHP_QOS_GENL_PORT_CFG_SET,
-		.doit = lan9645x_qos_genl_port_cfg_set,
-		.validate = GENL_DONT_VALIDATE_STRICT | GENL_DONT_VALIDATE_DUMP,
-		.flags = GENL_ADMIN_PERM,
-	},
-	{
-		.cmd = MCHP_QOS_GENL_PORT_CFG_GET,
-		.doit = lan9645x_qos_genl_port_cfg_get,
-		.validate = GENL_DONT_VALIDATE_STRICT | GENL_DONT_VALIDATE_DUMP,
-		.flags = GENL_ADMIN_PERM,
-	},
-	{
-		.cmd = MCHP_QOS_GENL_DSCP_PRIO_DPL_SET,
-		.doit = lan9645x_qos_genl_dscp_prio_dpl_set,
-		.validate = GENL_DONT_VALIDATE_STRICT | GENL_DONT_VALIDATE_DUMP,
-		.flags = GENL_ADMIN_PERM,
-	},
-	{
-		.cmd = MCHP_QOS_GENL_DSCP_PRIO_DPL_GET,
-		.doit = lan9645x_qos_genl_dscp_prio_dpl_get,
-		.validate = GENL_DONT_VALIDATE_STRICT | GENL_DONT_VALIDATE_DUMP,
-		.flags = GENL_ADMIN_PERM,
-	},
-};
-
-static struct genl_family lan9645x_qos_genl_family = {
-	.name = MCHP_QOS_NETLINK,
-	.hdrsize = 0,
-	.version = 1,
-	.maxattr = MCHP_QOS_ATTR_MAX,
-	.policy = lan9645x_qos_genl_policy,
-	.parallel_ops = true,
-	.ops = lan9645x_qos_genl_ops,
-	.n_ops = ARRAY_SIZE(lan9645x_qos_genl_ops),
-	.resv_start_op = MCHP_QOS_GENL_DSCP_PRIO_DPL_GET + 1,
-};
-
-int lan9645x_netlink_qos_init(struct lan9645x *lan9645x)
-{
-	int err;
-
-	nl_qos = devm_kzalloc(lan9645x->dev, sizeof(*nl_qos), GFP_KERNEL);
-	if (!nl_qos)
-		return -ENOMEM;
-
-	nl_qos->lan9645x = lan9645x;
-
-	err = genl_register_family(&lan9645x_qos_genl_family);
-	if (err) {
-		dev_err(lan9645x->dev, "genl_register_family '%s' failed",
-			lan9645x_qos_genl_family.name);
 		return err;
-	}
 
-	dev_info(lan9645x->dev, "Registered netlink family '%s'",
-		 lan9645x_qos_genl_family.name);
-
+	nl_conf->admin_status = conf.admin_status;
+	nl_conf->enable_tx = conf.enable_tx;
+	nl_conf->verify_disable_tx = conf.verify_disable_tx;
+	nl_conf->verify_time = conf.verify_time;
+	nl_conf->add_frag_size = conf.add_frag_size;
 	return 0;
 }
 
-void lan9645x_netlink_qos_uninit(void)
+static int lan9645x_qos_nl_fp_port_status_get(void *priv, struct net_device *dev,
+					      struct mchp_qos_fp_port_status *nl_status)
 {
-	nl_qos = NULL;
-	genl_unregister_family(&lan9645x_qos_genl_family);
+	struct lan9645x_fp_port_status status = {};
+	struct lan9645x *lan9645x = priv;
+	struct lan9645x_port *p;
+	int err;
+
+	if (lan9645x_from_netdev(dev) != lan9645x)
+		return -EOPNOTSUPP;
+	p = lan9645x_port_from_netdev(dev);
+	if (IS_ERR_OR_NULL(p))
+		return -EOPNOTSUPP;
+
+	err = lan9645x_fp_status(p, &status);
+	if (err)
+		return err;
+
+	nl_status->hold_advance = status.hold_advance;
+	nl_status->release_advance = status.release_advance;
+	nl_status->preemption_active = status.preemption_active;
+	nl_status->hold_request = status.hold_request;
+	nl_status->status_verify = status.status_verify;
+	return 0;
+}
+
+static struct lan9645x_nl_frer *lan9645x_frer_from_priv(void *priv)
+{
+	struct lan9645x *lan9645x = priv;
+
+	return lan9645x->frer;
+}
+
+static int lan9645x_qos_nl_frer_cs_cfg_set(void *priv, u16 cs_id,
+					   const struct mchp_frer_stream_cfg *cfg)
+{
+	struct lan9645x_nl_frer *frer = lan9645x_frer_from_priv(priv);
+
+	if (!frer)
+		return -ENODEV;
+	return lan9645x_frer_cs_cfg_set(frer, cs_id, cfg);
+}
+
+static int lan9645x_qos_nl_frer_cs_cfg_get(void *priv, u16 cs_id,
+					   struct mchp_frer_stream_cfg *cfg)
+{
+	struct lan9645x_nl_frer *frer = lan9645x_frer_from_priv(priv);
+
+	if (!frer)
+		return -ENODEV;
+	return lan9645x_frer_cs_cfg_get(frer, cs_id, cfg);
+}
+
+static int lan9645x_qos_nl_frer_cs_cnt_get(void *priv, u16 cs_id,
+					   struct mchp_frer_cnt *cnt)
+{
+	struct lan9645x_nl_frer *frer = lan9645x_frer_from_priv(priv);
+
+	if (!frer)
+		return -ENODEV;
+	return lan9645x_frer_cs_cnt_get(frer, cs_id, cnt);
+}
+
+static int lan9645x_qos_nl_frer_cs_cnt_clear(void *priv, u16 cs_id)
+{
+	struct lan9645x_nl_frer *frer = lan9645x_frer_from_priv(priv);
+
+	if (!frer)
+		return -ENODEV;
+	return lan9645x_frer_cs_cnt_clear(frer, cs_id);
+}
+
+static bool lan9645x_qos_nl_frer_ms_dev_ok(struct lan9645x *lan9645x,
+					   struct net_device *dev)
+{
+	return netif_is_bridge_master(dev) ||
+	       lan9645x_from_netdev(dev) == lan9645x;
+}
+
+static int lan9645x_qos_nl_frer_ms_alloc(void *priv, struct net_device *dev1,
+					 struct net_device *dev2, u16 *ms_id_out)
+{
+	struct lan9645x_nl_frer *frer = lan9645x_frer_from_priv(priv);
+	struct lan9645x *lan9645x = priv;
+
+	if (!frer)
+		return -ENODEV;
+	if (dev1 && !lan9645x_qos_nl_frer_ms_dev_ok(lan9645x, dev1))
+		return -EOPNOTSUPP;
+	if (dev2 && !lan9645x_qos_nl_frer_ms_dev_ok(lan9645x, dev2))
+		return -EOPNOTSUPP;
+
+	return lan9645x_frer_ms_alloc(frer, dev1, dev2, ms_id_out);
+}
+
+static int lan9645x_qos_nl_frer_ms_free(void *priv, u16 ms_id)
+{
+	struct lan9645x_nl_frer *frer = lan9645x_frer_from_priv(priv);
+
+	if (!frer)
+		return -ENODEV;
+	return lan9645x_frer_ms_free(frer, ms_id);
+}
+
+static int lan9645x_qos_nl_frer_ms_cfg_set(void *priv, struct net_device *dev,
+					   u16 ms_id,
+					   struct mchp_frer_stream_cfg *cfg)
+{
+	struct lan9645x_nl_frer *frer = lan9645x_frer_from_priv(priv);
+	struct lan9645x *lan9645x = priv;
+
+	if (!frer)
+		return -ENODEV;
+	if (!lan9645x_qos_nl_frer_ms_dev_ok(lan9645x, dev))
+		return -EOPNOTSUPP;
+	return lan9645x_frer_ms_cfg_set(frer, dev, ms_id, cfg);
+}
+
+static int lan9645x_qos_nl_frer_ms_cfg_get(void *priv, struct net_device *dev,
+					   u16 ms_id,
+					   struct mchp_frer_stream_cfg *cfg)
+{
+	struct lan9645x_nl_frer *frer = lan9645x_frer_from_priv(priv);
+	struct lan9645x *lan9645x = priv;
+
+	if (!frer)
+		return -ENODEV;
+	if (!lan9645x_qos_nl_frer_ms_dev_ok(lan9645x, dev))
+		return -EOPNOTSUPP;
+	return lan9645x_frer_ms_cfg_get(frer, dev, ms_id, cfg);
+}
+
+static int lan9645x_qos_nl_frer_ms_cnt_get(void *priv, struct net_device *dev,
+					   u16 ms_id, struct mchp_frer_cnt *cnt)
+{
+	struct lan9645x_nl_frer *frer = lan9645x_frer_from_priv(priv);
+	struct lan9645x *lan9645x = priv;
+
+	if (!frer)
+		return -ENODEV;
+	if (!lan9645x_qos_nl_frer_ms_dev_ok(lan9645x, dev))
+		return -EOPNOTSUPP;
+	return lan9645x_frer_ms_cnt_get(frer, dev, ms_id, cnt);
+}
+
+static int lan9645x_qos_nl_frer_ms_cnt_clear(void *priv, struct net_device *dev,
+					     u16 ms_id)
+{
+	struct lan9645x_nl_frer *frer = lan9645x_frer_from_priv(priv);
+	struct lan9645x *lan9645x = priv;
+
+	if (!frer)
+		return -ENODEV;
+	if (!lan9645x_qos_nl_frer_ms_dev_ok(lan9645x, dev))
+		return -EOPNOTSUPP;
+	return lan9645x_frer_ms_cnt_clear(frer, dev, ms_id);
+}
+
+static int lan9645x_qos_nl_frer_iflow_cfg_set(void *priv,
+					      struct net_device *dev1,
+					      struct net_device *dev2,
+					      u16 isdx,
+					      struct mchp_iflow_cfg *cfg)
+{
+	struct lan9645x_nl_frer *frer = lan9645x_frer_from_priv(priv);
+	struct lan9645x *lan9645x = priv;
+
+	if (!frer)
+		return -ENODEV;
+	if (dev1 && lan9645x_from_netdev(dev1) != lan9645x)
+		return -EOPNOTSUPP;
+	if (dev2 && lan9645x_from_netdev(dev2) != lan9645x)
+		return -EOPNOTSUPP;
+	return lan9645x_iflow_cfg_set(frer, dev1, dev2, isdx, cfg);
+}
+
+static int lan9645x_qos_nl_frer_iflow_cfg_get(void *priv, u16 isdx,
+					      struct mchp_iflow_cfg *cfg,
+					      u32 *dev1_ifindex_out,
+					      u32 *dev2_ifindex_out)
+{
+	struct lan9645x_nl_frer *frer = lan9645x_frer_from_priv(priv);
+	struct lan9645x *lan9645x = priv;
+	unsigned long split_mask;
+	int i = 0, err;
+	u8 chip_port;
+
+	if (!frer)
+		return -ENODEV;
+
+	err = lan9645x_iflow_cfg_get(frer, isdx, cfg);
+	if (err)
+		return err;
+
+	/* Decode split_mask into ifindexes. Reading ->ifindex here is
+	 * safe because the shared dispatcher calls us under rtnl.
+	 */
+	split_mask = cfg->frer.split_mask;
+	for_each_set_bit(chip_port, &split_mask, 8) {
+		struct net_device *dev = lan9645x_chipport_to_ndev(lan9645x,
+								   chip_port);
+		u32 ifindex = dev ? dev->ifindex : 0;
+
+		if (i == 0)
+			*dev1_ifindex_out = ifindex;
+		else if (i == 1)
+			*dev2_ifindex_out = ifindex;
+		if (++i >= MCHP_FRER_MAX_PORTS)
+			break;
+	}
+	return 0;
+}
+
+static int lan9645x_qos_nl_frer_vlan_cfg_set(void *priv, u16 vid,
+					     const struct mchp_frer_vlan_cfg *cfg)
+{
+	struct lan9645x_nl_frer *frer = lan9645x_frer_from_priv(priv);
+
+	if (!frer)
+		return -ENODEV;
+	return lan9645x_frer_vlan_cfg_set(frer, vid, cfg);
+}
+
+static int lan9645x_qos_nl_frer_vlan_cfg_get(void *priv, u16 vid,
+					     struct mchp_frer_vlan_cfg *cfg)
+{
+	struct lan9645x_nl_frer *frer = lan9645x_frer_from_priv(priv);
+
+	if (!frer)
+		return -ENODEV;
+	return lan9645x_frer_vlan_cfg_get(frer, vid, cfg);
+}
+
+static int lan9645x_qos_nl_frer_isdx_alloc(void *priv, u32 *isdx_out)
+{
+	struct lan9645x_nl_frer *frer = lan9645x_frer_from_priv(priv);
+	int isdx;
+
+	if (!frer)
+		return -ENODEV;
+	isdx = lan9645x_frer_isdx_alloc(frer);
+	if (isdx < 0)
+		return isdx;
+	*isdx_out = isdx;
+	return 0;
+}
+
+static int lan9645x_qos_nl_frer_isdx_free(void *priv, u32 isdx)
+{
+	struct lan9645x_nl_frer *frer = lan9645x_frer_from_priv(priv);
+
+	if (!frer)
+		return -ENODEV;
+	return lan9645x_frer_isdx_free(frer, isdx);
+}
+
+static const struct mchp_qos_nl_ops lan9645x_qos_nl_ops = {
+	.port_cfg_set = lan9645x_qos_nl_port_cfg_set,
+	.port_cfg_get = lan9645x_qos_nl_port_cfg_get,
+	.dscp_prio_dpl_set = lan9645x_qos_nl_dscp_prio_dpl_set,
+	.dscp_prio_dpl_get = lan9645x_qos_nl_dscp_prio_dpl_get,
+	.fp_port_conf_set = lan9645x_qos_nl_fp_port_conf_set,
+	.fp_port_conf_get = lan9645x_qos_nl_fp_port_conf_get,
+	.fp_port_status_get = lan9645x_qos_nl_fp_port_status_get,
+	.frer_cs_cfg_set = lan9645x_qos_nl_frer_cs_cfg_set,
+	.frer_cs_cfg_get = lan9645x_qos_nl_frer_cs_cfg_get,
+	.frer_cs_cnt_get = lan9645x_qos_nl_frer_cs_cnt_get,
+	.frer_cs_cnt_clear = lan9645x_qos_nl_frer_cs_cnt_clear,
+	.frer_ms_alloc = lan9645x_qos_nl_frer_ms_alloc,
+	.frer_ms_free = lan9645x_qos_nl_frer_ms_free,
+	.frer_ms_cfg_set = lan9645x_qos_nl_frer_ms_cfg_set,
+	.frer_ms_cfg_get = lan9645x_qos_nl_frer_ms_cfg_get,
+	.frer_ms_cnt_get = lan9645x_qos_nl_frer_ms_cnt_get,
+	.frer_ms_cnt_clear = lan9645x_qos_nl_frer_ms_cnt_clear,
+	.frer_iflow_cfg_set = lan9645x_qos_nl_frer_iflow_cfg_set,
+	.frer_iflow_cfg_get = lan9645x_qos_nl_frer_iflow_cfg_get,
+	.frer_vlan_cfg_set = lan9645x_qos_nl_frer_vlan_cfg_set,
+	.frer_vlan_cfg_get = lan9645x_qos_nl_frer_vlan_cfg_get,
+	.frer_isdx_alloc = lan9645x_qos_nl_frer_isdx_alloc,
+	.frer_isdx_free = lan9645x_qos_nl_frer_isdx_free,
+};
+
+int lan9645x_qos_chip_init(struct lan9645x *lan9645x)
+{
+	int err;
+
+	err = mchp_qos_nl_register(lan9645x, lan9645x->dev->parent,
+				   &lan9645x_qos_nl_ops);
+	if (err)
+		dev_err(lan9645x->dev,
+			"mchp_qos_nl_register failed: %d\n", err);
+	return err;
+}
+
+void lan9645x_qos_chip_uninit(struct lan9645x *lan9645x)
+{
+	mchp_qos_nl_unregister(lan9645x);
 }

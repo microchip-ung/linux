@@ -400,6 +400,7 @@ static int lan9645x_bum_dbfs_add(struct lan9645x *lan9645x,
 int lan9645x_bum_init(struct lan9645x *lan9645x)
 {
 	struct lan9645x_bum_ctrl *bctrl;
+	int err;
 
 	bctrl = kzalloc(sizeof(*bctrl), GFP_KERNEL);
 	if (!bctrl)
@@ -434,7 +435,11 @@ int lan9645x_bum_init(struct lan9645x *lan9645x)
 
 	lan9645x->bum = bctrl;
 
-	return lan9645x_bum_dbfs_add(lan9645x, bctrl);
+	err = lan9645x_bum_dbfs_add(lan9645x, bctrl);
+	if (err)
+		lan9645x_bum_deinit(lan9645x);
+
+	return err;
 }
 
 

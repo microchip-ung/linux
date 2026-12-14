@@ -204,14 +204,17 @@
 };
 
 &flx4 {
+	compatible = "microchip,lan966x-flexcom";
+	reg = <0xe0070000 0x100>, <0xe2004188 0x8>;
 	atmel,flexcom-mode = <ATMEL_FLEXCOM_MODE_SPI>;
+	microchip,flx-shrd-pins = <13>;
+	microchip,flx-cs = <0>;
 	status = "okay";
 
 	spi4: spi@400 {
 		clock-names = "spi_clk";
 		pinctrl-0 = <&fc4_b_pins>, <&fc_shrd13_pins>;
 		pinctrl-names = "default";
-		cs-gpios = <&gpio 62 GPIO_ACTIVE_LOW>;
 		dmas = <0>, <0>;
 		status = "okay";
 
@@ -365,7 +368,7 @@
 				reg = <0>;
 				reg-names = "cpu_intr";
 				pinctrl-names = "default";
-				pinctrl-0 = <&irq_pins>, <&lan9645x_irq_pins>;
+				pinctrl-0 = <&lan9645x_irq_pins>;
 				microchip,dst_target = <2>;
 				microchip,drv_mode   = <1>;
 				interrupt-controller;
@@ -507,6 +510,11 @@
 				reg-names = "gcb_gpio";
 				gpio-controller;
 				#gpio-cells = <2>;
+				interrupts-extended = <&lan9645x_irq 18>;
+				interrupt-controller;
+				#interrupt-cells = <2>;
+				pinctrl-names = "default";
+				pinctrl-0 = <&irq_pins>;
 				gpio-ranges = <&gpio_lan9645x 0 0 44>;
 
 				sgpio_pins: sgpio-pins {

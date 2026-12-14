@@ -30,7 +30,6 @@ sparx5-switch-y  := sparx5_main.o \
 		    sparx5_psfp.o \
 		    sparx5_mirror.o \
 		    sparx5_netlink_qos.o \
-		    sparx5_netlink_fp.o \
 		    sparx5_regs.o \
 		    sparx5_router.o \
 		    sparx5_afi.o \
@@ -42,7 +41,8 @@ sparx5-switch-y  := sparx5_main.o \
 		    sparx5_mdb.o \
 		    sparx5_psec.o \
 		    sparx5_bpdu.o \
-		    sparx5_watchdog.o
+		    sparx5_watchdog.o \
+		    sparx5_frer.o
 
 sparx5-switch-$(CONFIG_SPARX5_DCB) += sparx5_dcb.o
 

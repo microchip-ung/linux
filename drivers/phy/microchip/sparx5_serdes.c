@@ -2385,11 +2385,8 @@ static int sparx5_serdes_set_media(struct phy *phy, enum phy_media media)
 {
 	struct sparx5_serdes_macro *macro = phy_get_drvdata(phy);
 
-	if (media != macro->media) {
-		macro->media = media;
-		if (macro->serdesmode != SPX5_SD_MODE_NONE)
-			sparx5_serdes_config(macro);
-	}
+	/* Applied by the next set_mode */
+	macro->media = media;
 	return 0;
 }
 
@@ -2403,11 +2400,8 @@ static int sparx5_serdes_set_speed(struct phy *phy, int speed)
 		if (macro->sidx < SPX5_SERDES_25G_START && speed > SPEED_10000)
 			return -EINVAL;
 	}
-	if (speed != macro->speed) {
-		macro->speed = speed;
-		if (macro->serdesmode != SPX5_SD_MODE_NONE)
-			sparx5_serdes_config(macro);
-	}
+	/* Applied by the next set_mode */
+	macro->speed = speed;
 	return 0;
 }
 

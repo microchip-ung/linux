@@ -36,52 +36,29 @@ static int sparx5_port_attr_pre_bridge_flags(struct sparx5_port *port,
 	return 0;
 }
 
-static void sparx5_port_update_mcast_ip_flood(struct sparx5_port *port, bool flood_flag)
-{
-	bool should_flood = flood_flag || port->is_mrouter;
-	struct sparx5 *sparx5 = port->sparx5;
-	int pgid;
-
-	for (pgid = sparx5_get_pgid(sparx5, PGID_IPV4_MC_DATA);
-	     pgid <= sparx5_get_pgid(sparx5, PGID_IPV6_MC_CTRL); pgid++)
-		sparx5_pgid_update_mask(port, pgid, should_flood);
-}
-
 static void sparx5_port_attr_bridge_flags(struct sparx5_port *port,
 					  struct switchdev_brport_flags flags)
 {
 	struct sparx5 *sparx5 = port->sparx5;
 
-	if (flags.mask & BR_MCAST_FLOOD) {
-		sparx5_pgid_update_mask(port,
-					sparx5_get_pgid(sparx5, PGID_MC_FLOOD),
-					!!(flags.val & BR_MCAST_FLOOD));
-		sparx5_port_update_mcast_ip_flood(port, !!(flags.val & BR_MCAST_FLOOD));
-	}
-
+	if (flags.mask & BR_MCAST_FLOOD)
+		assign_bit(port->portno, sparx5->bridge_mc_flood_mask,
+			   !!(flags.val & BR_MCAST_FLOOD));
 	if (flags.mask & BR_FLOOD)
-		sparx5_pgid_update_mask(port,
-					sparx5_get_pgid(sparx5, PGID_UC_FLOOD),
-					!!(flags.val & BR_FLOOD));
+		assign_bit(port->portno, sparx5->bridge_uc_flood_mask,
+			   !!(flags.val & BR_FLOOD));
 	if (flags.mask & BR_BCAST_FLOOD)
-		sparx5_pgid_update_mask(port,
-					sparx5_get_pgid(sparx5, PGID_BCAST),
-					!!(flags.val & BR_BCAST_FLOOD));
+		assign_bit(port->portno, sparx5->bridge_bc_flood_mask,
+			   !!(flags.val & BR_BCAST_FLOOD));
 
 	if (flags.mask & BR_PORT_LOCKED)
 		sparx5_psec_set(port, (flags.val & BR_PORT_LOCKED));
 
-	if (flags.mask & BR_LEARNING) {
-		if (flags.val & BR_LEARNING)
-			set_bit(port->portno, sparx5->bridge_learn_flag_mask);
-		else
-			clear_bit(port->portno, sparx5->bridge_learn_flag_mask);
+	if (flags.mask & BR_LEARNING)
+		assign_bit(port->portno, sparx5->bridge_learn_flag_mask,
+			   !!(flags.val & BR_LEARNING));
 
-		/* Recompute the auto-learn mask (STP state and BR_PORT_LOCKED
-		 * still gate it; locked ports are removed in sparx5_update_fwd).
-		 */
-		sparx5_update_fwd(sparx5);
-	}
+	sparx5_update_fwd(sparx5);
 }
 
 void sparx5_attr_stp_state_set(struct sparx5_port *port, u8 state)
@@ -128,7 +105,6 @@ static void sparx5_port_attr_mrouter_set(struct sparx5_port *port,
 {
 	struct sparx5 *sparx5 = port->sparx5;
 	struct sparx5_mdb_entry *e;
-	bool flood_flag;
 
 	if ((enable && port->is_mrouter) || (!enable && !port->is_mrouter))
 		return;
@@ -149,8 +125,7 @@ static void sparx5_port_attr_mrouter_set(struct sparx5_port *port,
 	 * or if mcast flood is enabled.
 	 */
 	port->is_mrouter = enable;
-	flood_flag = br_port_flag_is_set(port->ndev, BR_MCAST_FLOOD);
-	sparx5_port_update_mcast_ip_flood(port, flood_flag);
+	sparx5_update_fwd(sparx5);
 }
 
 static void sparx5_port_attr_mc_set(struct sparx5_port *port, bool mcast_ena)
@@ -238,7 +213,7 @@ static int sparx5_port_bridge_join(struct sparx5_port *port,
 	struct switchdev_brport_flags flags = {0};
 	struct sparx5 *sparx5 = port->sparx5;
 	struct net_device *ndev = port->ndev;
-	int err;
+	int bit, err;
 
 	if (bitmap_empty(sparx5->bridge_mask, SPX5_PORTS))
 		/* First bridged port */
@@ -267,15 +242,26 @@ static int sparx5_port_bridge_join(struct sparx5_port *port,
 	 */
 	__dev_mc_unsync(ndev, sparx5_mc_unsync);
 
-	/* Enable uc/mc/bc flooding */
+	/* Apply the learning, flooding and port lock flags of the bridge port */
 	flags.mask = BR_FLOOD | BR_MCAST_FLOOD | BR_BCAST_FLOOD | BR_LEARNING;
-	flags.val = flags.mask;
+	for_each_set_bit(bit, &flags.mask, BITS_PER_LONG)
+		if (br_port_flag_is_set(brport_dev, BIT(bit)))
+			flags.val |= BIT(bit);
+	if (br_port_flag_is_set(brport_dev, BR_PORT_LOCKED)) {
+		flags.mask |= BR_PORT_LOCKED;
+		flags.val |= BR_PORT_LOCKED;
+	}
 	sparx5_port_attr_bridge_flags(port, flags);
+	sparx5_port_attr_mc_set(port, br_multicast_enabled(bridge));
 
 	return 0;
 
 err_switchdev_offload:
 	clear_bit(port->portno, sparx5->bridge_mask);
+	if (bitmap_empty(sparx5->bridge_mask, SPX5_PORTS)) {
+		sparx5_mdb_flush(sparx5);
+		sparx5->hw_bridge_dev = NULL;
+	}
 	return err;
 }
 
@@ -285,9 +271,13 @@ static void sparx5_port_bridge_leave(struct sparx5_port *port,
 	struct switchdev_brport_flags flags = {0};
 	struct sparx5 *sparx5 = port->sparx5;
 
+	sparx5_port_attr_mrouter_set(port, NULL, false);
+
 	clear_bit(port->portno, sparx5->bridge_mask);
-	if (bitmap_empty(sparx5->bridge_mask, SPX5_PORTS))
+	if (bitmap_empty(sparx5->bridge_mask, SPX5_PORTS)) {
+		sparx5_mdb_flush(sparx5);
 		sparx5->hw_bridge_dev = NULL;
+	}
 
 	/* Clear bridge vlan settings before updating the port settings */
 	port->vlan_aware = 0;
@@ -301,8 +291,10 @@ static void sparx5_port_bridge_leave(struct sparx5_port *port,
 	/* Port enters in host more therefore restore mc list */
 	__dev_mc_sync(port->ndev, sparx5_mc_sync, sparx5_mc_unsync);
 
-	/* Disable uc/mc/bc flooding */
+	/* Disable learning and flooding, and unlock the port */
 	flags.mask = BR_FLOOD | BR_MCAST_FLOOD | BR_BCAST_FLOOD | BR_LEARNING;
+	if (test_bit(port->portno, sparx5->bridge_psec_mask))
+		flags.mask |= BR_PORT_LOCKED;
 	flags.val = 0;
 	sparx5_port_attr_bridge_flags(port, flags);
 }
@@ -319,7 +311,8 @@ sparx5_port_prechangeupper(struct net_device *dev,
 		if (info->linking)
 			return 0;
 		else
-			switchdev_bridge_port_unoffload(dev, port, NULL, NULL);
+			switchdev_bridge_port_unoffload(brport_dev, port,
+							NULL, NULL);
 	}
 
 	if (netif_is_lag_master(info->upper_dev)) {
@@ -330,7 +323,10 @@ sparx5_port_prechangeupper(struct net_device *dev,
 		if (info->linking)
 			return 0;
 
-		switchdev_bridge_port_unoffload(brport_dev, port, NULL, NULL);
+		if (netif_is_bridge_port(info->upper_dev))
+			switchdev_bridge_port_unoffload(info->upper_dev, port,
+							NULL,
+							&port->sparx5->switchdev_blocking_nb);
 	}
 
 	return err;
@@ -727,6 +723,7 @@ static bool vid_is_rb_reserved(u16 vid)
 static int sparx5_handle_port_vlan_add(struct net_device *dev,
 				       struct notifier_block *nb,
 				       const struct switchdev_obj_port_vlan *v,
+				       const void *ctx,
 				       struct netlink_ext_ack *extack)
 {
 	struct sparx5_port *port = netdev_priv(dev);
@@ -767,6 +764,9 @@ static int sparx5_handle_port_vlan_add(struct net_device *dev,
 			if (port->lag_master != dev)
 				continue;
 
+			if (ctx && ctx != port)
+				continue;
+
 			err = sparx5_vlan_vid_add(port,
 						  v->vid,
 						  v->flags & BRIDGE_VLAN_INFO_PVID,
@@ -779,7 +779,10 @@ static int sparx5_handle_port_vlan_add(struct net_device *dev,
 	}
 
 	if (!sparx5_netdevice_check(dev))
-		return -EOPNOTSUPP;
+		return ctx ? 0 : -EOPNOTSUPP;
+
+	if (ctx && ctx != port)
+		return 0;
 
 	return sparx5_vlan_vid_add(port, v->vid,
 				  v->flags & BRIDGE_VLAN_INFO_PVID,
@@ -820,6 +823,7 @@ static int sparx5_handle_port_obj_add(struct net_device *dev,
 	case SWITCHDEV_OBJ_ID_PORT_VLAN:
 		err = sparx5_handle_port_vlan_add(dev, nb,
 						  SWITCHDEV_OBJ_PORT_VLAN(obj),
+						  info->info.ctx,
 						  info->info.extack);
 		break;
 	case SWITCHDEV_OBJ_ID_PORT_MDB:
@@ -861,6 +865,7 @@ static int sparx5_handle_port_obj_add(struct net_device *dev,
 static int sparx5_handle_port_vlan_del(struct net_device *dev,
 				       struct notifier_block *nb,
 				       u16 vid,
+				       const void *ctx,
 				       struct netlink_ext_ack *extack)
 {
 	struct sparx5_port *port = netdev_priv(dev);
@@ -881,6 +886,9 @@ static int sparx5_handle_port_vlan_del(struct net_device *dev,
 			container_of(nb, struct sparx5,
 				     switchdev_blocking_nb);
 
+		if (ctx)
+			return 0;
+
 		sparx5_mact_forget(sparx5, dev->broadcast, vid);
 		return 0;
 	}
@@ -900,6 +908,9 @@ static int sparx5_handle_port_vlan_del(struct net_device *dev,
 			if (port->lag_master != dev)
 				continue;
 
+			if (ctx && ctx != port)
+				continue;
+
 			ret = sparx5_vlan_vid_del(port, vid);
 			if (ret)
 				return ret;
@@ -909,7 +920,10 @@ static int sparx5_handle_port_vlan_del(struct net_device *dev,
 	}
 
 	if (!sparx5_netdevice_check(dev))
-		return -EOPNOTSUPP;
+		return ctx ? 0 : -EOPNOTSUPP;
+
+	if (ctx && ctx != port)
+		return 0;
 
 	ret = sparx5_vlan_vid_del(port, vid);
 	if (ret)
@@ -926,6 +940,9 @@ static int sparx5_handle_port_obj_del_mdb(struct net_device *dev,
 	int err;
 
 	if (ctx && ctx != port)
+		return 0;
+
+	if (ctx && obj->id == SWITCHDEV_OBJ_ID_HOST_MDB)
 		return 0;
 
 	switch (obj->id) {
@@ -952,6 +969,7 @@ static int sparx5_handle_port_obj_del(struct net_device *dev,
 	case SWITCHDEV_OBJ_ID_PORT_VLAN:
 		err = sparx5_handle_port_vlan_del(dev, nb,
 						  SWITCHDEV_OBJ_PORT_VLAN(obj)->vid,
+						  info->info.ctx,
 						  info->info.extack);
 		break;
 	case SWITCHDEV_OBJ_ID_PORT_MDB:
@@ -1030,11 +1048,13 @@ int sparx5_register_notifier_blocks(struct sparx5 *s5)
 	sparx5_owq = alloc_ordered_workqueue("sparx5_order", 0);
 	if (!sparx5_owq) {
 		err = -ENOMEM;
-		goto err_switchdev_blocking_nb;
+		goto err_alloc_workqueue;
 	}
 
 	return 0;
 
+err_alloc_workqueue:
+	unregister_switchdev_blocking_notifier(&s5->switchdev_blocking_nb);
 err_switchdev_blocking_nb:
 	unregister_switchdev_notifier(&s5->switchdev_nb);
 err_switchdev_nb:

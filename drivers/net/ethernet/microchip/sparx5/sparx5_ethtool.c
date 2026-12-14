@@ -1136,6 +1136,7 @@ static void sparx5_check_stats_work(struct work_struct *work)
 					     stats_work);
 
 	sparx5_update_stats(sparx5);
+	sparx5_netlink_frer_update_stats(sparx5);
 
 	queue_delayed_work(sparx5->stats_queue, &sparx5->stats_work,
 			   SPX5_STATS_CHECK_DELAY);

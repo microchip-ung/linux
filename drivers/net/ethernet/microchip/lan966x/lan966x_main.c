@@ -392,9 +392,9 @@ void lan966x_ifh_set_seq_num(void *ifh, u64 seq_num)
 	lan966x_ifh_set(ifh, seq_num, IFH_POS_SEQ_NUM, IFH_WID_SEQ_NUM);
 }
 
-netdev_tx_t lan966x_xmit(struct lan966x_port *port,
-			 struct sk_buff *skb,
-			 __be32 ifh[IFH_LEN])
+static netdev_tx_t __lan966x_xmit(struct lan966x_port *port,
+				  struct sk_buff *skb,
+				  __be32 ifh[IFH_LEN], bool more)
 {
 	struct lan966x *lan966x = port->lan966x;
 	const struct lan966x_ops *ops;
@@ -404,12 +404,19 @@ netdev_tx_t lan966x_xmit(struct lan966x_port *port,
 
 	spin_lock(&lan966x->tx_lock);
 	if (port->lan966x->fdma)
-		err = ops->fdma_xmit(skb, ifh, port->dev);
+		err = ops->fdma_xmit(skb, ifh, port->dev, more);
 	else
 		err = lan966x_port_ifh_xmit(skb, ifh, port->dev);
 	spin_unlock(&lan966x->tx_lock);
 
 	return err;
+}
+
+netdev_tx_t lan966x_xmit(struct lan966x_port *port,
+			 struct sk_buff *skb,
+			 __be32 ifh[IFH_LEN])
+{
+	return __lan966x_xmit(port, skb, ifh, false);
 }
 
 static netdev_tx_t lan966x_port_xmit(struct sk_buff *skb,
@@ -429,15 +436,18 @@ static netdev_tx_t lan966x_port_xmit(struct sk_buff *skb,
 
 	if (port->lan966x->ptp && skb_shinfo(skb)->tx_flags & SKBTX_HW_TSTAMP) {
 		err = lan966x_ptp_txtstamp_request(port, skb);
-		if (err)
+		if (err) {
+			if (port->lan966x->fdma_tx_napi && !netdev_xmit_more())
+				lan966x_fdma_tx_kick(port->lan966x);
 			return err;
+		}
 
 		lan966x_ifh_set_rew_op(ifh, LAN966X_SKB_CB(skb)->rew_op);
 		lan966x_ifh_set_oam_type(ifh, LAN966X_SKB_CB(skb)->pdu_type);
 		lan966x_ifh_set_timestamp(ifh, LAN966X_SKB_CB(skb)->ts_id);
 	}
 
-	return lan966x_xmit(port, skb, ifh);
+	return __lan966x_xmit(port, skb, ifh, netdev_xmit_more());
 }
 
 static int lan966x_port_change_mtu(struct net_device *dev, int new_mtu)
@@ -453,6 +463,7 @@ static int lan966x_port_change_mtu(struct net_device *dev, int new_mtu)
 	lan_wr(DEV_MAC_MAXLEN_CFG_MAX_LEN_SET(LAN966X_HW_MTU(new_mtu)),
 	       lan966x, DEV_MAC_MAXLEN_CFG(port->chip_port));
 	WRITE_ONCE(dev->mtu, new_mtu);
+	lan966x_port_mtu_wm_set(port);
 
 	if (!lan966x->fdma)
 		return 0;
@@ -461,7 +472,8 @@ static int lan966x_port_change_mtu(struct net_device *dev, int new_mtu)
 	if (err) {
 		lan_wr(DEV_MAC_MAXLEN_CFG_MAX_LEN_SET(LAN966X_HW_MTU(old_mtu)),
 		       lan966x, DEV_MAC_MAXLEN_CFG(port->chip_port));
-		dev->mtu = old_mtu;
+		WRITE_ONCE(dev->mtu, old_mtu);
+		lan966x_port_mtu_wm_set(port);
 	}
 
 	return err;
@@ -565,8 +577,10 @@ bool lan966x_netdevice_check(const struct net_device *dev)
 	return dev->netdev_ops == &lan966x_port_netdev_ops;
 }
 
-bool lan966x_hw_offload(struct lan966x *lan966x, u32 port, struct sk_buff *skb)
+bool __lan966x_hw_offload(struct lan966x *lan966x, u32 port,
+			  struct sk_buff **pskb)
 {
+	struct sk_buff *skb = *pskb;
 	u32 val;
 
 	if (is_link_local_ether_addr(eth_hdr(skb)->h_dest))
@@ -583,6 +597,7 @@ bool lan966x_hw_offload(struct lan966x *lan966x, u32 port, struct sk_buff *skb)
 
 	if (eth_type_vlan(skb->protocol)) {
 		skb = skb_vlan_untag(skb);
+		*pskb = skb;
 		if (unlikely(!skb))
 			return false;
 	}
@@ -657,21 +672,14 @@ static int lan966x_rx_frame_word(struct lan966x *lan966x, u8 grp, u32 *rval)
 
 static u64 lan966x_ifh_get(u8 *ifh, size_t pos, size_t length)
 {
-	u64 val = 0;
-	u8 v;
+	size_t w = pos / 32;
+	u64 val;
 
-	for (int i = 0; i < length ; i++) {
-		int j = pos + i;
-		int k = j % 8;
+	val = get_unaligned_be32(ifh + IFH_LEN_BYTES - 4 * (w + 1));
+	if (pos % 32 + length > 32)
+		val |= (u64)get_unaligned_be32(ifh + IFH_LEN_BYTES - 4 * (w + 2)) << 32;
 
-		if (i == 0 || k == 0)
-			v = ifh[IFH_LEN_BYTES - (j / 8) - 1];
-
-		if (v & (1 << k))
-			val |= (1ULL << i);
-	}
-
-	return val;
+	return (val >> (pos % 32)) & GENMASK_ULL(length - 1, 0);
 }
 
 void lan966x_ifh_get_src_port(void *ifh, u64 *src_port)
@@ -763,8 +771,14 @@ static irqreturn_t lan966x_xtr_irq_handler(int irq, void *args)
 			skb->offload_fwd_mark = 1;
 
 			skb_reset_network_header(skb);
-			if (!lan966x_hw_offload(lan966x, src_port, skb))
+			if (!__lan966x_hw_offload(lan966x, src_port, &skb)) {
+				if (unlikely(!skb)) {
+					dev->stats.rx_dropped++;
+					goto recover;
+				}
+
 				skb->offload_fwd_mark = 0;
+			}
 		}
 
 		if (!skb_defer_rx_timestamp(skb))
@@ -904,6 +918,7 @@ static int lan966x_probe_port(struct lan966x *lan966x, u32 p,
 	port->dev = dev;
 	port->lan966x = lan966x;
 	port->chip_port = p;
+	mutex_init(&port->wm_lock);
 	lan966x->ports[p] = port;
 
 	dev->max_mtu = 10000 - ETH_HLEN - ETH_FCS_LEN;
@@ -914,6 +929,11 @@ static int lan966x_probe_port(struct lan966x *lan966x, u32 p,
 			 NETIF_F_HW_VLAN_STAG_TX |
 			 NETIF_F_HW_TC;
 	dev->hw_features |= NETIF_F_HW_TC;
+	if (lan966x->fdma && lan966x->data->fdma_sg) {
+		dev->hw_features |= NETIF_F_SG;
+		dev->features |= NETIF_F_SG;
+		dev->vlan_features |= NETIF_F_SG;
+	}
 	dev->see_all_hwtstamp_requests = true;
 	dev->needed_headroom = IFH_LEN_BYTES;
 
@@ -1136,6 +1156,7 @@ static void lan966x_init(struct lan966x *lan966x)
 		lan966x, ANA_ANAINTR);
 
 	spin_lock_init(&lan966x->tx_lock);
+	spin_lock_init(&lan966x->fdma_intr_lock);
 
 	lan966x_taprio_init(lan966x);
 }
@@ -1356,8 +1377,6 @@ static int lan966x_probe(struct platform_device *pdev)
 	lan966x_qos_init(lan966x);
 	lan966x_pmac_init(lan966x);
 
-	lan966x_netlink_fp_init();
-	lan966x_netlink_frer_init(lan966x);
 	lan966x_netlink_qos_init(lan966x);
 	lan966x_netlink_pmac_init(lan966x);
 
@@ -1399,9 +1418,7 @@ static void lan966x_remove(struct platform_device *pdev)
 	lan966x_cfm_uninit(lan966x);
 	lan966x_mrp_uninit(lan966x);
 
-	lan966x_netlink_frer_uninit();
-	lan966x_netlink_fp_uninit();
-	lan966x_netlink_qos_uninit();
+	lan966x_netlink_qos_uninit(lan966x);
 	lan966x_netlink_pmac_uninit();
 
 	lan966x_pmac_deinit(lan966x);
@@ -1428,9 +1445,11 @@ static const struct lan966x_match_data lan966x_desc = {
 		.fdma_deinit = &lan966x_fdma_deinit,
 		.fdma_xmit = &lan966x_fdma_xmit,
 		.fdma_poll = &lan966x_fdma_napi_poll,
+		.fdma_tx_poll = &lan966x_fdma_tx_napi_poll,
 		.fdma_mtu = &lan966x_fdma_change_mtu,
 		.xdp_setup = &lan966x_xdp_setup,
 	},
+	.fdma_sg = true,
 };
 
 static const struct of_device_id lan966x_match[] = {

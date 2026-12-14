@@ -227,10 +227,12 @@ static void lan9645x_es0_read_esdx_counter(struct lan9645x *lan9645x,
 
 	id = id & 0xff; /* counter limit */
 
-	lan9645x_stats_view_idx_update(lan9645x, LAN9645X_STAT_ESDX, id);
+	esdx_cnt = lan9645x_stats_view_idx_update(lan9645x, LAN9645X_STAT_ESDX,
+						  id);
 
-	esdx_cnt = STAT_COUNTERS(lan9645x, LAN9645X_STAT_ESDX, id);
+	spin_lock(&lan9645x->stats->sw_lock);
 	counter = esdx_cnt[SCNT_ESDX_GREEN_PKT] + esdx_cnt[SCNT_ESDX_YELLOW_PKT];
+	spin_unlock(&lan9645x->stats->sw_lock);
 	if (counter)
 		admin->cache.counter = counter;
 }
@@ -238,6 +240,8 @@ static void lan9645x_es0_read_esdx_counter(struct lan9645x *lan9645x,
 static void lan9645x_es0_write_esdx_counter(struct lan9645x *lan9645x,
 					    struct vcap_admin *admin, u32 id)
 {
+	u64 *esdx_cnt;
+
 	id = id & 0xff; /* counter limit */
 
 	mutex_lock(&lan9645x->stats->hw_lock);
@@ -247,22 +251,24 @@ static void lan9645x_es0_write_esdx_counter(struct lan9645x *lan9645x,
 	       SYS_CNT(LAN9645X_STAT_ESDX_GRN_PKTS));
 	lan_wr(0, lan9645x, SYS_CNT(LAN9645X_STAT_ESDX_YEL_BYTES));
 	lan_wr(0, lan9645x, SYS_CNT(LAN9645X_STAT_ESDX_YEL_PKTS));
+
+	spin_lock(&lan9645x->stats->sw_lock);
+	esdx_cnt = STAT_COUNTERS(lan9645x, LAN9645X_STAT_ESDX, id);
+	esdx_cnt[SCNT_ESDX_GREEN_OCT] = 0;
+	esdx_cnt[SCNT_ESDX_GREEN_PKT] = admin->cache.counter;
+	esdx_cnt[SCNT_ESDX_YELLOW_OCT] = 0;
+	esdx_cnt[SCNT_ESDX_YELLOW_PKT] = 0;
+	spin_unlock(&lan9645x->stats->sw_lock);
+
 	mutex_unlock(&lan9645x->stats->hw_lock);
 }
 
-static void lan9645x_vcap_cache_write(struct net_device *dev,
-				      struct vcap_admin *admin,
+static void lan9645x_vcap_cache_write(struct vcap_admin *admin,
 				      enum vcap_selection sel, u32 start,
 				      u32 count)
 {
+	struct lan9645x *lan9645x = admin->vctrl->priv;
 	u32 *keystr, *mskstr, *actstr;
-	struct lan9645x *lan9645x;
-
-	lan9645x = lan9645x_from_netdev(dev);
-	if (IS_ERR_OR_NULL(lan9645x)) {
-		dev_err(&dev->dev, "net device is not a DSA port.\n");
-		return;
-	}
 
 	keystr = &admin->cache.keystream[start];
 	mskstr = &admin->cache.maskstream[start];
@@ -295,20 +301,13 @@ static void lan9645x_vcap_cache_write(struct net_device *dev,
 	}
 }
 
-static void lan9645x_vcap_cache_read(struct net_device *dev,
-				     struct vcap_admin *admin,
+static void lan9645x_vcap_cache_read(struct vcap_admin *admin,
 				     enum vcap_selection sel, u32 start,
 				     u32 count)
 {
+	struct lan9645x *lan9645x = admin->vctrl->priv;
 	int instance = admin->tgt_inst;
 	u32 *keystr, *mskstr, *actstr;
-	struct lan9645x *lan9645x;
-
-	lan9645x = lan9645x_from_netdev(dev);
-	if (IS_ERR_OR_NULL(lan9645x)) {
-		dev_err(&dev->dev, "net device is not a DSA port.\n");
-		return;
-	}
 
 	keystr = &admin->cache.keystream[start];
 	mskstr = &admin->cache.maskstream[start];
@@ -358,35 +357,20 @@ static void __lan9645x_vcap_range_init(struct lan9645x *lan9645x,
 	lan9645x_vcap_wait_update(lan9645x, admin->tgt_inst);
 }
 
-static void lan9645x_vcap_range_init(struct net_device *dev,
-				     struct vcap_admin *admin, u32 addr,
+static void lan9645x_vcap_range_init(struct vcap_admin *admin, u32 addr,
 				     u32 count)
 {
-	struct lan9645x *lan9645x;
-
-	lan9645x = lan9645x_from_netdev(dev);
-	if (IS_ERR_OR_NULL(lan9645x)) {
-		dev_err(&dev->dev, "net device is not a DSA port.\n");
-		return;
-	}
+	struct lan9645x *lan9645x = admin->vctrl->priv;
 
 	__lan9645x_vcap_range_init(lan9645x, admin, addr, count);
 }
 
-static void lan9645x_vcap_update(struct net_device *dev,
-				 struct vcap_admin *admin,
+static void lan9645x_vcap_update(struct vcap_admin *admin,
 				 enum vcap_command cmd,
-				 enum vcap_selection sel,
-				 u32 addr)
+				 enum vcap_selection sel, u32 addr)
 {
-	struct lan9645x *lan9645x;
+	struct lan9645x *lan9645x = admin->vctrl->priv;
 	bool clear;
-
-	lan9645x = lan9645x_from_netdev(dev);
-	if (IS_ERR_OR_NULL(lan9645x)) {
-		dev_err(&dev->dev, "net device is not a DSA port.\n");
-		return;
-	}
 
 	clear = (cmd == VCAP_CMD_INITIALIZE);
 
@@ -406,20 +390,13 @@ static void lan9645x_vcap_update(struct net_device *dev,
 	lan9645x_vcap_wait_update(lan9645x, admin->tgt_inst);
 }
 
-static void lan9645x_vcap_move(struct net_device *dev,
-			       struct vcap_admin *admin,
+static void lan9645x_vcap_move(struct vcap_admin *admin,
 			       u32 addr, int offset, int count)
 {
-	struct lan9645x *lan9645x;
+	struct lan9645x *lan9645x = admin->vctrl->priv;
 	enum vcap_command cmd;
 	u16 mv_num_pos;
 	u16 mv_size;
-
-	lan9645x = lan9645x_from_netdev(dev);
-	if (IS_ERR_OR_NULL(lan9645x)) {
-		dev_err(&dev->dev, "net device is not a DSA port.\n");
-		return;
-	}
 
 	/* The move.offset is applied uniformly for insertion/deletion with
 	 * elem.addr += move.offset. Therefore, we move down for negative
@@ -458,9 +435,11 @@ static int lan9645x_vcap_is1_get_port_keysets(struct net_device *ndev, int looku
 	struct lan9645x_port *port = lan9645x_port_from_netdev(ndev);
 	struct lan9645x *lan9645x = port->lan9645x;
 	u32 val, vcap_cfg;
+	bool dmac_dip;
 
 	val = lan_rd(lan9645x, ANA_VCAP_S1_CFG(port->chip_port, lookup));
 	vcap_cfg = lan_rd(lan9645x, ANA_VCAP_CFG(port->chip_port));
+	dmac_dip = ANA_VCAP_CFG_S1_DMAC_DIP_ENA_GET(vcap_cfg) & BIT(lookup);
 
 	/* Collect all keysets for the port in a list */
 	if (l3_proto == ETH_P_ALL || l3_proto == ETH_P_IP) {
@@ -472,8 +451,9 @@ static int lan9645x_vcap_is1_get_port_keysets(struct net_device *ndev, int looku
 			vcap_keyset_list_add(keysetlist, VCAP_KFS_5TUPLE_IP4);
 			break;
 		case VCAP_IS1_PS_IPV4_NORMAL:
-			vcap_keyset_list_add(keysetlist, VCAP_KFS_NORMAL);
-			vcap_keyset_list_add(keysetlist, VCAP_KFS_NORMAL_DMAC);
+			vcap_keyset_list_add(keysetlist, dmac_dip ?
+					     VCAP_KFS_NORMAL_DMAC :
+					     VCAP_KFS_NORMAL);
 			break;
 		case VCAP_IS1_PS_IPV4_DBL_VID:
 			vcap_keyset_list_add(keysetlist, VCAP_KFS_DBL_VID);
@@ -487,10 +467,14 @@ static int lan9645x_vcap_is1_get_port_keysets(struct net_device *ndev, int looku
 	if (l3_proto == ETH_P_ALL || l3_proto == ETH_P_IPV6) {
 		switch (ANA_VCAP_S1_CFG_KEY_IP6_CFG_GET(val)) {
 		case VCAP_IS1_PS_IPV6_NORMAL:
+			vcap_keyset_list_add(keysetlist, dmac_dip ?
+					     VCAP_KFS_NORMAL_DMAC :
+					     VCAP_KFS_NORMAL);
+			break;
 		case VCAP_IS1_PS_IPV6_NORMAL_IP6:
-			vcap_keyset_list_add(keysetlist, VCAP_KFS_NORMAL);
-			vcap_keyset_list_add(keysetlist, VCAP_KFS_NORMAL_IP6);
-			vcap_keyset_list_add(keysetlist, VCAP_KFS_NORMAL_IP6_DMAC);
+			vcap_keyset_list_add(keysetlist, dmac_dip ?
+					     VCAP_KFS_NORMAL_IP6_DMAC :
+					     VCAP_KFS_NORMAL_IP6);
 			break;
 		case VCAP_IS1_PS_IPV6_5TUPLE_IP6:
 			vcap_keyset_list_add(keysetlist, VCAP_KFS_5TUPLE_IP6);
@@ -510,15 +494,16 @@ static int lan9645x_vcap_is1_get_port_keysets(struct net_device *ndev, int looku
 		}
 	}
 
+	if (l3_proto == ETH_P_IP || l3_proto == ETH_P_IPV6)
+		return 0;
+
 	switch (ANA_VCAP_S1_CFG_KEY_OTHER_CFG_GET(val)) {
 	case VCAP_IS1_PS_OTHER_7TUPLE:
 		vcap_keyset_list_add(keysetlist, VCAP_KFS_7TUPLE);
 		break;
 	case VCAP_IS1_PS_OTHER_NORMAL:
-		if (ANA_VCAP_CFG_S1_DMAC_DIP_ENA_GET(vcap_cfg) & BIT(lookup))
-			vcap_keyset_list_add(keysetlist, VCAP_KFS_NORMAL_DMAC);
-		else
-			vcap_keyset_list_add(keysetlist, VCAP_KFS_NORMAL);
+		vcap_keyset_list_add(keysetlist, dmac_dip ?
+				     VCAP_KFS_NORMAL_DMAC : VCAP_KFS_NORMAL);
 		break;
 	case VCAP_IS1_PS_OTHER_DBL_VID:
 		vcap_keyset_list_add(keysetlist, VCAP_KFS_DBL_VID);
@@ -553,7 +538,8 @@ lan9645x_vcap_is2_get_port_keysets(struct net_device *dev, int lookup,
 		found = true;
 	}
 
-	if (l3_proto == ETH_P_ALL || l3_proto == ETH_P_SNAP) {
+	if (l3_proto == ETH_P_ALL || l3_proto == ETH_P_802_2 ||
+	    l3_proto == ETH_P_SNAP) {
 		if (ANA_VCAP_S2_CFG_SNAP_DIS_GET(val) & (BIT(0) << lookup))
 			vcap_keyset_list_add(keysetlist, VCAP_KFS_MAC_LLC);
 		else
@@ -563,7 +549,7 @@ lan9645x_vcap_is2_get_port_keysets(struct net_device *dev, int lookup,
 	}
 
 	if (l3_proto == ETH_P_ALL || l3_proto == ETH_P_CFM ||
-	    l3_proto == ETH_P_SLOW || l3_proto == 0x88ee) {
+	    l3_proto == ETH_P_SLOW || l3_proto == ETH_P_ELMI) {
 		if (ANA_VCAP_S2_CFG_OAM_DIS_GET(val) & (BIT(0) << lookup))
 			vcap_keyset_list_add(keysetlist, VCAP_KFS_MAC_ETYPE);
 		else
@@ -596,7 +582,7 @@ lan9645x_vcap_is2_get_port_keysets(struct net_device *dev, int lookup,
 	}
 
 	if (l3_proto == ETH_P_ALL || l3_proto == ETH_P_IPV6) {
-		switch (ANA_VCAP_S2_CFG_IP6_CFG_GET(val) & (0x3 << lookup)) {
+		switch (lan9645x_vcap_s2_ip6_cfg_get(val, lookup)) {
 		case VCAP_IS2_PS_IPV6_TCPUDP_OTHER:
 			vcap_keyset_list_add(keysetlist, VCAP_KFS_IP6_OTHER);
 			vcap_keyset_list_add(keysetlist, VCAP_KFS_IP6_TCP_UDP);
@@ -634,6 +620,9 @@ lan9645x_vcap_validate_keyset(struct net_device *dev, struct vcap_admin *admin,
 
 	if (!kslist || kslist->cnt == 0)
 		return -ENOENT;
+
+	if (rule->user == VCAP_USER_HSR_PRP && rule->keyset != VCAP_KFS_NO_VALUE)
+		return rule->keyset;
 
 	keysetlist.max = ARRAY_SIZE(keysets);
 	keysetlist.keysets = keysets;
@@ -691,7 +680,6 @@ static void lan9645x_vcap_admin_free(struct vcap_admin *admin)
 	kfree(admin->cache.keystream);
 	kfree(admin->cache.maskstream);
 	kfree(admin->cache.actionstream);
-	mutex_destroy(&admin->lock);
 	kfree(admin);
 }
 
@@ -705,7 +693,7 @@ lan9645x_vcap_admin_alloc(struct lan9645x *lan9645x, struct vcap_control *ctrl,
 	if (!admin)
 		return ERR_PTR(-ENOMEM);
 
-	mutex_init(&admin->lock);
+	admin->vctrl = ctrl;
 	INIT_LIST_HEAD(&admin->list);
 	INIT_LIST_HEAD(&admin->rules);
 	INIT_LIST_HEAD(&admin->enabled);
@@ -750,7 +738,7 @@ static void lan9645x_vcap_block_init(struct lan9645x *lan9645x,
 
 	__lan9645x_vcap_range_init(lan9645x, admin, admin->first_valid_addr,
 				   admin->last_valid_addr -
-				   admin->first_valid_addr);
+				   admin->first_valid_addr + 1);
 }
 
 static void lan9645x_vcap_port_key_init(struct lan9645x *lan9645x,
@@ -907,6 +895,7 @@ static u32 lan9645x_vcap_is1_keyset_to_ipv6_ps(enum vcap_keyfield_set keyset)
 {
 	switch (keyset) {
 	case VCAP_KFS_NORMAL:
+	case VCAP_KFS_NORMAL_DMAC:
 		return VCAP_IS1_PS_IPV6_NORMAL;
 	case VCAP_KFS_NORMAL_IP6:
 	case VCAP_KFS_NORMAL_IP6_DMAC:
@@ -973,6 +962,7 @@ static void lan9645x_vcap_is1_set_ipv6(struct lan9645x_port *port, int lookup,
 		ANA_VCAP_S1_CFG(port->chip_port, lookup));
 
 	lan9645x_vcap_is1_dmac_enable(port, lookup,
+				      keyset == VCAP_KFS_NORMAL_DMAC ||
 				      keyset == VCAP_KFS_NORMAL_IP6_DMAC);
 }
 
@@ -1071,6 +1061,14 @@ static void lan9645x_vcap_is2_set_port_keyset(struct net_device *ndev, int looku
 	case ETH_P_IPV6:
 		lan9645x_vcap_is2_set_ip6(lan9645x, portno, lookup,
 					  lan9645x_vcap_is2_keyset_to_ip6_ps(keyset));
+		break;
+	case ETH_P_CFM:
+	case ETH_P_SLOW:
+	case ETH_P_ELMI:
+		dis = keyset == VCAP_KFS_MAC_ETYPE ? lk_bit : 0;
+		lan_rmw(ANA_VCAP_S2_CFG_OAM_DIS_SET(dis),
+			ANA_VCAP_S2_CFG_OAM_DIS_SET(lk_bit),
+			lan9645x, ANA_VCAP_S2_CFG(portno));
 		break;
 	default:
 		/* ETH_P_ALL and unhandled protocols: classify everything as
@@ -1186,9 +1184,9 @@ static struct net_device *nl_to_ndev(void *priv)
 
 int lan9645x_vcap_init(struct lan9645x *lan9645x)
 {
+	struct vcap_admin *admin, *admin_next;
 	struct lan9645x_vcap_inst *cfg;
 	struct vcap_control *ctrl;
-	struct vcap_admin *admin;
 	struct dentry *dir;
 	int p, err;
 
@@ -1199,14 +1197,18 @@ int lan9645x_vcap_init(struct lan9645x *lan9645x)
 	ctrl->vcaps = lan9645x_vcaps;
 	ctrl->stats = &lan9645x_vcap_stats;
 	ctrl->ops = &lan9645x_vcap_ops;
+	ctrl->priv = lan9645x;
 
 	INIT_LIST_HEAD(&ctrl->list);
+	mutex_init(&ctrl->lock);
 	for (int i = 0; i < ARRAY_SIZE(lan9645x_vcap_inst_cfg); ++i) {
 		cfg = &lan9645x_vcap_inst_cfg[i];
 
 		admin = lan9645x_vcap_admin_alloc(lan9645x, ctrl, cfg);
-		if (IS_ERR(admin))
-			return PTR_ERR(admin);
+		if (IS_ERR(admin)) {
+			err = PTR_ERR(admin);
+			goto err_free;
+		}
 
 		lan9645x_vcap_block_init(lan9645x, admin, cfg);
 		lan9645x_vcap_port_key_init(lan9645x, admin);
@@ -1230,9 +1232,10 @@ int lan9645x_vcap_init(struct lan9645x *lan9645x)
 	}
 
 	/* Start the netlink service with any available port */
-	err = vcap_netlink_init_from_priv(lan9645x, nl_to_ndev, ctrl);
+	err = vcap_netlink_init_from_priv(lan9645x, nl_to_ndev, ctrl,
+					  dev_name(lan9645x->dev->parent));
 	if (err < 0)
-		return err;
+		goto err_free;
 
 	/* Statistics: Use ESDX from ES0 if hit, otherwise no counting */
 	lan_rmw(REW_STAT_CFG_STAT_MODE_SET(1),
@@ -1242,6 +1245,15 @@ int lan9645x_vcap_init(struct lan9645x *lan9645x)
 	lan9645x->vcap_ctrl = ctrl;
 
 	return 0;
+
+err_free:
+	list_for_each_entry_safe(admin, admin_next, &ctrl->list, list) {
+		list_del(&admin->list);
+		lan9645x_vcap_admin_free(admin);
+	}
+	mutex_destroy(&ctrl->lock);
+	kfree(ctrl);
+	return err;
 }
 
 void lan9645x_vcap_deinit(struct lan9645x *lan9645x)
@@ -1260,5 +1272,6 @@ void lan9645x_vcap_deinit(struct lan9645x *lan9645x)
 		list_del(&admin->list);
 		lan9645x_vcap_admin_free(admin);
 	}
+	mutex_destroy(&ctrl->lock);
 	kfree(ctrl);
 }

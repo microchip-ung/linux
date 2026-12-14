@@ -60,6 +60,31 @@ void sparx5_vcap_is2_port_ipv4_mac_etype(struct sparx5 *sparx5, int portno,
 enum vcap_keyfield_set;
 enum vcap_key_field;
 
+/* Super VCAP core owner. Encoded in VCAP_SUPER:VCAP_CORE_MAP:CORE_MAP. */
+enum sparx5_vcap_map_id {
+	SPARX5_VCAP_MAP_NONE, /* power-save mode, core disabled */
+	SPARX5_VCAP_MAP_CLM0, /* IS0 lookup 0 and 1 */
+	SPARX5_VCAP_MAP_CLM1, /* IS0 lookup 2 and 3 */
+	SPARX5_VCAP_MAP_CLM2, /* IS0 lookup 4 and 5 */
+	SPARX5_VCAP_MAP_IS2_0, /* IS2 lookup 0 and 1 */
+	SPARX5_VCAP_MAP_IS2_1, /* IS2 lookup 2 and 3 */
+	SPARX5_VCAP_MAP_LPM,
+};
+
+/* The CLM, IS2 and LPM VCAPs share a pool of super VCAP blocks/cores. */
+struct sparx5_vcap_pool {
+	u32 core_cnt;  /* number of cores in the pool */
+	u32 core_size; /* addresses per core */
+	/* Owner of each core, NULL when the core is free.
+	 *
+	 * Cores owned by the same VCAP are consecutive, as the hardware
+	 * requires. The owned cores are packed against the top of the pool
+	 * with no holes, so the free cores are always the lowest ones. Groups
+	 * appear in the order the VCAPs first needed a core.
+	 */
+	struct vcap_admin **core_owner;
+};
+
 struct sparx5_vcap_inst {
 	enum vcap_type vtype; /* type of vcap */
 	int vinst; /* instance number within the same type */
@@ -68,13 +93,13 @@ struct sparx5_vcap_inst {
 	int first_cid; /* first chain id in this vcap */
 	int last_cid; /* last chain id in this vcap */
 	int count; /* number of available addresses, not in super vcap */
-	int map_id; /* id in the super vcap block mapping (if applicable) */
-	int blockno; /* starting block in super vcap (if applicable) */
-	int blocks; /* number of blocks in super vcap (if applicable) */
+	enum sparx5_vcap_map_id map_id; /* owner in the super vcap core map */
 	bool ingress; /* is vcap in the ingress path */
 };
 
 extern const struct sparx5_vcap_inst sparx5_vcap_inst_cfg[];
+
+int sparx5_vcap_pool_free_cnt(struct sparx5_vcap_pool *pool);
 
 /* IS0 port keyset selection control */
 

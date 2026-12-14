@@ -314,12 +314,40 @@ enum sparx5_tas_link_speed {
 };
 
 #define TAS_NUM_GCL		10000 /* Total number of TAS GCL entries */
+#define TAS_NUM_PROFILES	100 /* sparx5 TAS profiles */
+
+/* HSCH_TAS_QMAXSDU_CFG.QMAXSDU_VAL, the guard band, counts 64 byte units */
+#define TAS_QMAXSDU_UNIT	64
+
+/* sparx5 only: a frame selected just before the guard band still waits
+ * behind earlier frames in the port's transmit buffer. Measured as up to
+ * about 950 bytes at 1G and 770 bytes at 10G, so add 1 KB (16 units) to
+ * the guard band. lan969x compensates in hardware.
+ */
+#define TAS_SPARX5_TX_LEAD	(1024 / TAS_QMAXSDU_UNIT)
+
+/* HSCH_TAS_GCL_CTRL_CFG.OP_TYPE (lan969x only).
+ *
+ * SetGateStates: queue states are updated according to GATE_STATE.
+ *
+ * Set-And-Release-MAC: as SetGateStates, and the MAC is signaled to release
+ * any hold of preemptible frames set by Set-And-Hold-MAC.
+ *
+ * Set-And-Hold-MAC: as SetGateStates, and the MAC is signaled to stop
+ * transmitting preemptible frames; a preemptible frame in flight is
+ * preempted if possible.
+ */
+enum sparx5_tas_op_type {
+	TAS_OP_SET_GATE_STATES = 0,
+	TAS_OP_SET_AND_RELEASE_MAC = 2,
+	TAS_OP_SET_AND_HOLD_MAC = 3,
+};
 
 /* We use 2 TAS list entries per port:
  * num_tas_lists = num_ports * SPX5_TAS_ENTRIES_PER_PORT;
  *
- * The index for the 2 entries per port is calculated as:
- * index_1 = portno * SPX5_TAS_ENTRIES_PER_PORT;
+ * The index for the 2 entries of the n'th present port is calculated as:
+ * index_1 = n * SPX5_TAS_ENTRIES_PER_PORT;
  * index_2 = index_1 + 1;
  *
  * GCL entries are allocated from a free list which is generated each time we
@@ -333,9 +361,12 @@ enum sparx5_tas_link_speed {
  *
  * We use 1 TAS profile per port:
  * index = portno;
+ * On sparx5 a TAS list whose schedule holds the MAC takes a normal and a
+ * hold profile of its own instead, see sparx5_tas_prof_get().
  *
- * We do not yet support frame preemption and the default guard band
- * of 1536 bytes is always used on all queues.
+ * Without frame preemption all queues are guard banded for a frame of the
+ * port MTU, plus the transmit lead on sparx5, see sparx5_tas_gb(). With frame
+ * preemption, see sparx5_tas_fp_update().
  *
  * These are the possible combinations of states for the two TAS list in a
  * running system (the temporary states ADVANCING and TERMINATING are not
@@ -384,6 +415,14 @@ enum sparx5_tas_link_speed {
  *
  */
 
+/* Traffic classes whose preemption is active: the mask committed to
+ * HSCH_L0_CFG.P_QUEUES by sparx5_fp_commit_pqueues().
+ */
+static u8 sparx5_fp_preemptible(struct sparx5_port *port)
+{
+	return port->fp_active_tcs;
+}
+
 static int sparx5_tas_scheduler_get(struct sparx5 *sparx5, int portno)
 {
 	if (is_sparx5(sparx5))
@@ -397,12 +436,15 @@ int sparx5_tas_list_index(struct sparx5_port *port, u8 tas_entry)
 	const struct sparx5_consts *consts = port->sparx5->data->consts;
 	int portno, pidx = 0;
 
-	/* Limit the index to available ports */
+	/* Limit the index to available ports: the n'th present port uses
+	 * lists 2n and 2n + 1, so the lists of all ports fit in
+	 * port_count * SPX5_TAS_ENTRIES_PER_PORT.
+	 */
 	for (portno = 0; portno < consts->n_ports; ++portno) {
-		if (port->sparx5->ports[portno])
-			pidx++;
 		if (portno == port->portno)
 			return (pidx * SPX5_TAS_ENTRIES_PER_PORT) + tas_entry;
+		if (port->sparx5->ports[portno])
+			pidx++;
 	}
 	return 0;
 }
@@ -641,8 +683,9 @@ static int sparx5_tas_list_find(struct sparx5_port *port, int *new,
  */
 static int sparx5_tas_gcl_free_get(struct sparx5_port *port, unsigned long *free_list)
 {
+	u32 n_tas_gcl = port->sparx5->data->consts->n_tas_gcl;
 	struct sparx5 *sparx5 = port->sparx5;
-	int num_free = TAS_NUM_GCL;
+	int num_free = n_tas_gcl;
 	u32 base, curr, length;
 	int num_tas_lists;
 	int state, list;
@@ -650,7 +693,12 @@ static int sparx5_tas_gcl_free_get(struct sparx5_port *port, unsigned long *free
 
 	num_tas_lists = sparx5->port_count * SPX5_TAS_ENTRIES_PER_PORT;
 
-	bitmap_fill(free_list, TAS_NUM_GCL); /* Start with all free */
+	/* Only entries below n_tas_gcl exist on this chip */
+	bitmap_zero(free_list, TAS_NUM_GCL);
+	bitmap_set(free_list, 0, n_tas_gcl);
+	/* Never allocate entry 0: an unwritten NEXT_GCL reads back as 0 */
+	clear_bit(0, free_list);
+	num_free--;
 
 	for (list = 0; list < num_tas_lists; list++) {
 		spx5_rmw(HSCH_TAS_CFG_CTRL_LIST_NUM_SET(list),
@@ -660,12 +708,18 @@ static int sparx5_tas_gcl_free_get(struct sparx5_port *port, unsigned long *free
 
 		val = spx5_rd(sparx5, HSCH_TAS_LIST_STATE);
 		state = HSCH_TAS_LIST_STATE_LIST_STATE_GET(val);
-		if (state == SPX5_TAS_STATE_ADMIN)
+		if (state == SPX5_TAS_STATE_ADMIN) {
+			sparx5->tas_gcl_count[list] = 0;
 			continue;
+		}
 
 		cfg = spx5_rd(sparx5, HSCH_TAS_LIST_CFG);
 		base = HSCH_TAS_LIST_CFG_LIST_BASE_ADDR_GET(cfg);
-		length = HSCH_TAS_LIST_CFG_LIST_LENGTH_GET(cfg);
+		/* LIST_LENGTH only exists on sparx5 */
+		if (is_sparx5(sparx5))
+			length = HSCH_TAS_LIST_CFG_LIST_LENGTH_GET(cfg);
+		else
+			length = sparx5->tas_gcl_count[list];
 
 		for (curr = base; curr < base + length; curr++) {
 			if (!test_bit(curr, free_list)) {
@@ -705,32 +759,497 @@ static int sparx5_tas_gcl_base_get(unsigned long *free_list, int num_entries)
 	return -1;
 }
 
-/* Setup GCLs for a specific list */
+/* sparx5 has no OP_TYPE: a gate operation opening a class marked in
+ * SCH_TRAFFIC_QUEUES holds the MAC, one opening only unmarked classes
+ * releases it. Mark the classes opened by entries that close every
+ * preemptible queue, minus those opened by entries that open one. An
+ * all-closed entry therefore releases (no preemption there, but the full
+ * guard band keeps it from overrunning).
+ */
+static void sparx5_tas_scheduled_acc(u8 gate_mask, u8 preemptible, u8 *hold,
+				     u8 *release)
+{
+	if (gate_mask & preemptible)
+		*release |= gate_mask;
+	else
+		*hold |= gate_mask;
+}
+
+static u8 sparx5_tas_scheduled_calc(struct tc_taprio_qopt_offload *qopt,
+				    u8 preemptible)
+{
+	u8 hold = 0, release = 0;
+	int i;
+
+	if (!preemptible)
+		return 0;
+
+	for (i = 0; i < qopt->num_entries; i++)
+		sparx5_tas_scheduled_acc(qopt->entries[i].gate_mask,
+					 preemptible,
+					 &hold,
+					 &release);
+
+	return hold & ~release;
+}
+
+static void sparx5_tas_prof_put(struct sparx5_port *port, int slot)
+{
+	int *prof = port->tas_prof[slot];
+	int i;
+
+	for (i = 0; i < SPX5_TAS_PROF_NUM; i++) {
+		if (prof[i] >= 0)
+			clear_bit(prof[i], port->sparx5->tas_profiles);
+		prof[i] = -1;
+	}
+}
+
+/* A list keeps its profiles until its slot is set up again or TAS is
+ * disabled, also after a newer list has replaced it and it is back in ADMIN.
+ * When the pool runs out, take back the profiles of the other ports' lists
+ * in ADMIN: nothing runs them, so nothing refers to their profiles. The
+ * port's own lists are left alone, one of them may be in ADMIN because it is
+ * being set up.
+ *
+ * Restores the list selection, and on sparx5 the list base GCL_ENTRY_NUM is
+ * relative to, so a caller in the middle of a list update can carry on.
+ */
+static bool sparx5_tas_prof_reclaim(struct sparx5_port *port)
+{
+	const struct sparx5_consts *consts = port->sparx5->data->consts;
+	struct sparx5 *sparx5 = port->sparx5;
+	struct sparx5_port *other;
+	int p, slot, list, state;
+	bool freed = false;
+	u32 ctrl, val;
+
+	ctrl = spx5_rd(sparx5, HSCH_TAS_CFG_CTRL);
+
+	for (p = 0; p < consts->n_ports; p++) {
+		other = sparx5->ports[p];
+		if (!other || other == port)
+			continue;
+
+		for (slot = 0; slot < SPX5_TAS_ENTRIES_PER_PORT; slot++) {
+			if (other->tas_prof[slot][SPX5_TAS_PROF_NORMAL] < 0)
+				continue;
+
+			list = sparx5_tas_list_index(other, slot);
+			spx5_rmw(HSCH_TAS_CFG_CTRL_LIST_NUM_SET(list),
+				 HSCH_TAS_CFG_CTRL_LIST_NUM,
+				 sparx5,
+				 HSCH_TAS_CFG_CTRL);
+			val = spx5_rd(sparx5, HSCH_TAS_LIST_STATE);
+			state = HSCH_TAS_LIST_STATE_LIST_STATE_GET(val);
+			if (state != SPX5_TAS_STATE_ADMIN)
+				continue;
+
+			sparx5_tas_prof_put(other, slot);
+			freed = true;
+		}
+	}
+
+	spx5_rmw(ctrl, HSCH_TAS_CFG_CTRL_LIST_NUM, sparx5, HSCH_TAS_CFG_CTRL);
+	spx5_rd(sparx5, HSCH_TAS_LIST_CFG);
+
+	return freed;
+}
+
+/* A sparx5 TAS list with marked classes cannot use the per port profile,
+ * which other lists of the port may use, so it takes a normal and a hold
+ * profile of its own. Profiles 0..n_ports-1 are the per port profiles, the
+ * rest are allocated here.
+ */
+static int sparx5_tas_prof_get(struct sparx5_port *port, int slot)
+{
+	struct sparx5 *sparx5 = port->sparx5;
+	int *prof = port->tas_prof[slot];
+	bool retry = true;
+	u32 first, idx;
+	int i;
+
+	if (prof[SPX5_TAS_PROF_NORMAL] >= 0)
+		return 0;
+
+	first = sparx5->data->consts->n_ports;
+
+again:
+	for (i = 0; i < SPX5_TAS_PROF_NUM; i++) {
+		idx = find_next_zero_bit(sparx5->tas_profiles, TAS_NUM_PROFILES,
+					 first);
+		if (idx >= TAS_NUM_PROFILES)
+			goto err_put;
+
+		set_bit(idx, sparx5->tas_profiles);
+		prof[i] = idx;
+	}
+
+	return 0;
+
+err_put:
+	sparx5_tas_prof_put(port, slot);
+	if (retry && sparx5_tas_prof_reclaim(port)) {
+		retry = false;
+		goto again;
+	}
+
+	return -ENOSPC;
+}
+
+/* Largest frame of a traffic class, in bytes: its taprio queueMaxSDU, or
+ * the port MTU, plus the Ethernet header, two VLAN tags and the FCS. At
+ * least one guard band unit, so a small queueMaxSDU keeps a guard band.
+ */
+static u32 sparx5_tas_frame_size(struct sparx5_port *port, int tc)
+{
+	u32 sdu = port->tas_max_sdu[tc] ?: READ_ONCE(port->ndev->mtu);
+
+	return max_t(u32,
+		     sdu + ETH_HLEN + 2 * VLAN_HLEN + ETH_FCS_LEN,
+		     TAS_QMAXSDU_UNIT);
+}
+
+/* Guard band of a traffic class, in units of 64 bytes. Rounded up, so the
+ * frame fits, plus the sparx5 transmit lead.
+ */
+static u32 sparx5_tas_gb(struct sparx5_port *port, int tc)
+{
+	u32 gb = DIV_ROUND_UP(sparx5_tas_frame_size(port, tc),
+			      TAS_QMAXSDU_UNIT);
+
+	if (is_sparx5(port->sparx5))
+		gb += TAS_SPARX5_TX_LEAD;
+
+	return min_t(u32, gb, HSCH_TAS_QMAXSDU_CFG_QMAXSDU_VAL_GET(U32_MAX));
+}
+
+/* Program a list profile: port and speed from the per port profile, the
+ * marked classes, and a one fragment guard band for short_tcs (the hold
+ * profile), the full guard band for the others.
+ */
+static void sparx5_tas_prof_config(struct sparx5_port *port, int prof,
+				   u8 scheduled, u8 short_tcs)
+{
+	struct sparx5 *sparx5 = port->sparx5;
+	u32 val;
+	int tc;
+
+	val = spx5_rd(sparx5, HSCH_TAS_PROFILE_CONFIG(port->portno));
+	val &= HSCH_TAS_PROFILE_CONFIG_PORT_NUM |
+	       HSCH_TAS_PROFILE_CONFIG_LINK_SPEED;
+	spx5_wr(val | HSCH_TAS_PROFILE_CONFIG_SCH_TRAFFIC_QUEUES_SET(scheduled),
+		sparx5, HSCH_TAS_PROFILE_CONFIG(prof));
+
+	for (tc = 0; tc < SPX5_PRIOS; tc++) {
+		if ((short_tcs & BIT(tc)) && !port->tas_max_sdu[tc])
+			val = port->fp.add_frag_size + 1;
+		else
+			val = sparx5_tas_gb(port, tc);
+		spx5_rmw(HSCH_TAS_QMAXSDU_CFG_QMAXSDU_VAL_SET(val),
+			 HSCH_TAS_QMAXSDU_CFG_QMAXSDU_VAL,
+			 sparx5,
+			 HSCH_TAS_QMAXSDU_CFG(prof, tc));
+	}
+}
+
+/* lan969x: hold the MAC on entries closing every preemptible queue, release
+ * it on entries opening one. Release everywhere while preemption is not
+ * active or the schedule is being removed: only a gate operation can clear
+ * a hold.
+ */
+static u32 sparx5_tas_op_type(struct sparx5_port *port, u8 gate_mask,
+			      u8 preemptible)
+{
+	if (!port->tas_active)
+		return TAS_OP_SET_AND_RELEASE_MAC;
+	if (!port->fp.admin_status)
+		return TAS_OP_SET_GATE_STATES;
+	if (!preemptible || (gate_mask & preemptible))
+		return TAS_OP_SET_AND_RELEASE_MAC;
+	return TAS_OP_SET_AND_HOLD_MAC;
+}
+
+/* Select GCL entry i of the selected list and return its gate state */
+static u8 sparx5_tas_gcl_gate_get(struct sparx5 *sparx5, u32 base, u32 i)
+{
+	u32 entry, val;
+
+	/* On sparx5 GCL_ENTRY_NUM is relative to the list's BASE_ADDR.
+	 * On lan969x the GCL is a linked list and GCL_ENTRY_NUM is an
+	 * absolute index into the shared pool, same as NEXT_GCL.
+	 */
+	entry = is_sparx5(sparx5) ? i : base + i;
+	spx5_rmw(HSCH_TAS_CFG_CTRL_GCL_ENTRY_NUM_SET(entry),
+		 HSCH_TAS_CFG_CTRL_GCL_ENTRY_NUM,
+		 sparx5,
+		 HSCH_TAS_CFG_CTRL);
+
+	val = spx5_rd(sparx5, HSCH_TAS_GCL_CTRL_CFG);
+
+	return HSCH_TAS_GCL_CTRL_CFG_GATE_STATE_GET(val);
+}
+
+/* Rewrite the selected TAS list for the preemptible traffic classes: the gate
+ * operations on lan969x, the profiles and profile references on sparx5. The
+ * gate states are read back from the list, so this works on running lists.
+ *
+ * Returns the preemptible classes (lan969x) that close at an entry that does
+ * not hold the MAC: nothing preempts their frame in flight there, so they
+ * need the full guard band.
+ */
+static u8 sparx5_tas_list_update(struct sparx5_port *port, int slot, int list,
+				 u8 preemptible)
+{
+	u8 gate, prev, hold = 0, release = 0, scheduled = 0, unsafe = 0;
+	struct sparx5 *sparx5 = port->sparx5;
+	int *prof = port->tas_prof[slot];
+	u32 cfg, base, length, i, op;
+	int profile;
+
+	cfg = spx5_rd(sparx5, HSCH_TAS_LIST_CFG);
+	base = HSCH_TAS_LIST_CFG_LIST_BASE_ADDR_GET(cfg);
+	length = is_sparx5(sparx5) ? HSCH_TAS_LIST_CFG_LIST_LENGTH_GET(cfg) :
+				     sparx5->tas_gcl_count[list];
+	if (!length)
+		return 0;
+
+	if (is_sparx5(sparx5) && preemptible) {
+		for (i = 0; i < length; i++) {
+			gate = sparx5_tas_gcl_gate_get(sparx5, base, i);
+
+			sparx5_tas_scheduled_acc(gate,
+						 preemptible,
+						 &hold,
+						 &release);
+		}
+		scheduled = hold & ~release;
+
+		/* Preemption was enabled after the schedule was installed,
+		 * so sparx5_tas_gcl_setup() could not reject the schedule if
+		 * the pool is empty. Without profiles the list keeps the full
+		 * guard bands and never holds the MAC, which is safe.
+		 */
+		if (scheduled && sparx5_tas_prof_get(port, slot)) {
+			netdev_warn(port->ndev,
+				    "TAS: No free TAS profile for MAC hold\n");
+			scheduled = 0;
+		}
+	}
+
+	if (is_sparx5(sparx5) && prof[SPX5_TAS_PROF_NORMAL] >= 0) {
+		sparx5_tas_prof_config(port, prof[SPX5_TAS_PROF_NORMAL],
+				       scheduled, 0);
+		sparx5_tas_prof_config(port, prof[SPX5_TAS_PROF_HOLD],
+				       scheduled, preemptible | scheduled);
+	}
+
+	/* The list is cyclic: the first entry follows the last one */
+	prev = sparx5_tas_gcl_gate_get(sparx5, base, length - 1);
+
+	for (i = 0; i < length; i++) {
+		gate = sparx5_tas_gcl_gate_get(sparx5, base, i);
+
+		if (is_sparx5(sparx5)) {
+			/* An entry opening a marked class holds the MAC; if
+			 * the previous entry did not, this starts the hold
+			 * and uses the hold profile guard band.
+			 */
+			profile = prof[SPX5_TAS_PROF_NORMAL] >= 0 ?
+				  prof[SPX5_TAS_PROF_NORMAL] : port->portno;
+			if ((gate & scheduled) && !(prev & scheduled))
+				profile = prof[SPX5_TAS_PROF_HOLD];
+
+			cfg = HSCH_TAS_GCL_CTRL_CFG_PORT_PROFILE_SET(profile);
+			spx5_rmw(cfg, HSCH_TAS_GCL_CTRL_CFG_PORT_PROFILE,
+				 sparx5, HSCH_TAS_GCL_CTRL_CFG);
+		} else {
+			op = sparx5_tas_op_type(port, gate, preemptible);
+			if (op != TAS_OP_SET_AND_HOLD_MAC)
+				unsafe |= prev & ~gate & preemptible;
+
+			spx5_rmw(HSCH_TAS_GCL_CTRL_CFG_OP_TYPE_SET(op),
+				 HSCH_TAS_GCL_CTRL_CFG_OP_TYPE, sparx5,
+				 HSCH_TAS_GCL_CTRL_CFG);
+		}
+		prev = gate;
+	}
+
+	return unsafe;
+}
+
+/* Program the per traffic class guard band of the per port profile. QMAXSDU
+ * is how long before a gate closes the scheduler stops selecting the class.
+ * lan969x: a preemptible class must not be guard banded where the gate close
+ * holds the MAC, the Set-And-Hold-MAC preempts its in-flight frame instead.
+ * With a full frame guard band nothing is left in flight to preempt. A class
+ * with a queueMaxSDU is always guard banded for it.
+ *
+ * lan969x also discards frames larger than a class's queueMaxSDU while a
+ * schedule is installed. The discard limit shares QMAXSDU_VAL, so that guard
+ * band is rounded down. sparx5 has no such discard, so it does not advertise
+ * queueMaxSDU.
+ */
+static void sparx5_tas_qmaxsdu_set(struct sparx5_port *port, u8 zero_tcs)
+{
+	struct sparx5 *sparx5 = port->sparx5;
+	u32 val, size, lsb;
+	bool disc;
+	int tc;
+
+	for (tc = 0; tc < SPX5_PRIOS; tc++) {
+		size = sparx5_tas_frame_size(port, tc);
+		lsb = size % TAS_QMAXSDU_UNIT;
+		disc = !is_sparx5(sparx5) && port->tas_active &&
+		       port->tas_max_sdu[tc];
+
+		if (disc)
+			val = size / TAS_QMAXSDU_UNIT;
+		else if ((zero_tcs & BIT(tc)) && !port->tas_max_sdu[tc])
+			val = 0;
+		else
+			val = sparx5_tas_gb(port, tc);
+
+		/* lan969x: VAL and LSB form one limit, keep the discard off
+		 * while they change.
+		 */
+		if (!is_sparx5(sparx5))
+			spx5_rmw(HSCH_QMAXSDU_DISC_CFG_QMAXSDU_DISC_ENA_SET(0),
+				 HSCH_QMAXSDU_DISC_CFG_QMAXSDU_DISC_ENA,
+				 sparx5,
+				 HSCH_QMAXSDU_DISC_CFG(port->portno, tc));
+
+		spx5_rmw(HSCH_TAS_QMAXSDU_CFG_QMAXSDU_VAL_SET(val),
+			 HSCH_TAS_QMAXSDU_CFG_QMAXSDU_VAL,
+			 sparx5,
+			 HSCH_TAS_QMAXSDU_CFG(port->portno, tc));
+
+		if (is_sparx5(sparx5))
+			continue;
+
+		spx5_rmw(HSCH_QMAXSDU_DISC_CFG_QMAXSDU_LSB_SET(disc ? lsb : 0) |
+			 HSCH_QMAXSDU_DISC_CFG_QMAXSDU_DISC_ENA_SET(disc),
+			 HSCH_QMAXSDU_DISC_CFG_QMAXSDU_LSB |
+			 HSCH_QMAXSDU_DISC_CFG_QMAXSDU_DISC_ENA,
+			 sparx5,
+			 HSCH_QMAXSDU_DISC_CFG(port->portno, tc));
+	}
+}
+
+/* Rewrite the port's running lists (and new_list) for the active preemptible
+ * set, then set the guard bands and the lan969x HOLDADVANCE (one minimum
+ * fragment). Full guard bands during the rewrite, as entries change one by
+ * one. Called with tas_lock held.
+ */
+static void __sparx5_tas_fp_update(struct sparx5_port *port, int new_list)
+{
+	struct sparx5 *sparx5 = port->sparx5;
+	u8 preemptible, unsafe = 0;
+	int slot, list, state;
+	u32 holdadv, val;
+
+	lockdep_assert_held(&sparx5->tas_lock);
+
+	preemptible = port->tas_active ? sparx5_fp_preemptible(port) : 0;
+
+	sparx5_tas_qmaxsdu_set(port, 0);
+
+	for (slot = 0; slot < SPX5_TAS_ENTRIES_PER_PORT; slot++) {
+		list = sparx5_tas_list_index(port, slot);
+		spx5_rmw(HSCH_TAS_CFG_CTRL_LIST_NUM_SET(list),
+			 HSCH_TAS_CFG_CTRL_LIST_NUM,
+			 sparx5,
+			 HSCH_TAS_CFG_CTRL);
+
+		val = spx5_rd(sparx5, HSCH_TAS_LIST_STATE);
+		state = HSCH_TAS_LIST_STATE_LIST_STATE_GET(val);
+		if (state == SPX5_TAS_STATE_ADMIN && list != new_list)
+			continue;
+
+		unsafe |= sparx5_tas_list_update(port, slot, list, preemptible);
+	}
+
+	if (is_sparx5(sparx5))
+		return;
+
+	sparx5_tas_qmaxsdu_set(port, preemptible & ~unsafe);
+
+	holdadv = preemptible ? port->fp.add_frag_size + 1 : 0;
+
+	spx5_rmw(HSCH_TAS_PROFILE_CONFIG_HOLDADVANCE_SET(holdadv),
+		 HSCH_TAS_PROFILE_CONFIG_HOLDADVANCE,
+		 sparx5,
+		 HSCH_TAS_PROFILE_CONFIG(port->portno));
+}
+
+static void sparx5_tas_fp_update(struct sparx5_port *port)
+{
+	__sparx5_tas_fp_update(port, -1);
+}
+
+void sparx5_tas_mtu_update(struct sparx5_port *port)
+{
+	mutex_lock(&port->sparx5->tas_lock);
+	__sparx5_tas_fp_update(port, -1);
+	mutex_unlock(&port->sparx5->tas_lock);
+}
+
+/* Setup GCLs for a specific list. The gate operations and profile references
+ * are written by __sparx5_tas_fp_update().
+ */
 static int sparx5_tas_gcl_setup(struct sparx5_port *port, int list,
 				struct tc_taprio_qopt_offload *qopt)
 {
 	DECLARE_BITMAP(free_list, TAS_NUM_GCL);
 	struct sparx5 *sparx5 = port->sparx5;
-	int i, num_free, base;
+	int i, num_free, base, slot;
 	u32 sched;
+
+	/* Validate before anything is written to the hardware */
+	for (i = 0; i < qopt->num_entries; i++) {
+		if (qopt->entries[i].command != TC_TAPRIO_CMD_SET_GATES) {
+			netdev_err(port->ndev,
+				   "TAS: Unsupported GCL command: %d\n",
+				   qopt->entries[i].command);
+			return -EOPNOTSUPP;
+		}
+	}
 
 	sched = sparx5_tas_scheduler_get(sparx5, port->portno);
 
 	num_free = sparx5_tas_gcl_free_get(port, free_list);
+	if (num_free < 0)
+		return num_free;
 	if (num_free < (int)qopt->num_entries) {
 		netdev_info(port->ndev, "Not enough free GCL entries!\n");
-		return -1;
+		return -ENOSPC;
 	}
 
 	base = sparx5_tas_gcl_base_get(free_list, qopt->num_entries);
 	if (base < 0) {
 		netdev_err(port->ndev, "Can't find %lu continuous GCL entries\n",
 			   qopt->num_entries);
-		return -1;
+		return -ENOSPC;
 	}
 
 	netdev_dbg(port->ndev, "gcl setup list %d, base %d num_free %d\n",
 		   list, base, num_free);
+
+	if (is_sparx5(sparx5)) {
+		/* The list is in ADMIN, nothing refers to its old profiles.
+		 * Take the profiles now, from the administrative preemptible
+		 * set, so a schedule that cannot hold the MAC is rejected here
+		 * rather than when preemption becomes active.
+		 */
+		slot = list - sparx5_tas_list_index(port, 0);
+		sparx5_tas_prof_put(port, slot);
+		if (sparx5_tas_scheduled_calc(qopt, port->fp.admin_status) &&
+		    sparx5_tas_prof_get(port, slot)) {
+			netdev_err(port->ndev,
+				   "TAS: No free TAS profile for MAC hold\n");
+			return -ENOSPC;
+		}
+	}
 
 	/* Program only the chosen list; the sibling slot stays in ADMIN. */
 	spx5_rmw(HSCH_TAS_CFG_CTRL_LIST_NUM_SET(list),
@@ -763,41 +1282,28 @@ static int sparx5_tas_gcl_setup(struct sparx5_port *port, int list,
 	for (i = 0; i < qopt->num_entries; i++) {
 		u32 gcl_next = (i >= qopt->num_entries - 1) ? base :
 							      base + i + 1;
-		/* GCL index is relative to BASE_ADDR */
-		spx5_rmw(HSCH_TAS_CFG_CTRL_GCL_ENTRY_NUM_SET(i),
+		u8 gate_mask = qopt->entries[i].gate_mask;
+		u32 entry;
+
+		/* On sparx5 GCL_ENTRY_NUM is relative to the list's BASE_ADDR.
+		 * On lan969x the GCL is a linked list and GCL_ENTRY_NUM is an
+		 * absolute index into the shared pool, same as NEXT_GCL.
+		 */
+		entry = is_sparx5(sparx5) ? i : base + i;
+		spx5_rmw(HSCH_TAS_CFG_CTRL_GCL_ENTRY_NUM_SET(entry),
 			 HSCH_TAS_CFG_CTRL_GCL_ENTRY_NUM,
 			 sparx5,
 			 HSCH_TAS_CFG_CTRL);
 
-		/* These are configured through TAS Profiles */
-		switch (qopt->entries[i].command) {
-		case TC_TAPRIO_CMD_SET_GATES:
-			/*cmd = TAS_GCL_CMD_SET_GATE_STATES;*/
-			break;
-		/*case TC_TAPRIO_CMD_SET_AND_HOLD:*/
-			/*cmd = TAS_GCL_CMD_SET_AND_HOLD_MAC;*/
-			/*break;*/
-		/*case TC_TAPRIO_CMD_SET_AND_RELEASE:*/
-			/*cmd = TAS_GCL_CMD_SET_AND_RELEASE_MAC;*/
-			/*break;*/
-		default:
-			netdev_err(port->ndev,
-				   "TAS: Unsupported GCL command: %d\n",
-				   qopt->entries[i].command);
-			return -1;
-		}
-
 		/* Set gate states for this GCL */
-		spx5_rmw(HSCH_TAS_GCL_CTRL_CFG_GATE_STATE_SET(qopt->entries[i].gate_mask),
+		spx5_rmw(HSCH_TAS_GCL_CTRL_CFG_GATE_STATE_SET(gate_mask),
 			 HSCH_TAS_GCL_CTRL_CFG_GATE_STATE, sparx5,
 			 HSCH_TAS_GCL_CTRL_CFG);
 
 		if (is_sparx5(sparx5)) {
-			spx5_rmw(HSCH_TAS_GCL_CTRL_CFG_HSCH_POS_SET(sched) |
-				HSCH_TAS_GCL_CTRL_CFG_PORT_PROFILE_SET(port->portno),
-				HSCH_TAS_GCL_CTRL_CFG_HSCH_POS |
-				HSCH_TAS_GCL_CTRL_CFG_PORT_PROFILE, sparx5,
-				HSCH_TAS_GCL_CTRL_CFG);
+			spx5_rmw(HSCH_TAS_GCL_CTRL_CFG_HSCH_POS_SET(sched),
+				 HSCH_TAS_GCL_CTRL_CFG_HSCH_POS, sparx5,
+				 HSCH_TAS_GCL_CTRL_CFG);
 		} else {
 			/* The GCL list is a linked list on lan969x */
 			spx5_wr(HSCH_TAS_GCL_CTRL_CFG2_NEXT_GCL_SET(gcl_next),
@@ -808,6 +1314,12 @@ static int sparx5_tas_gcl_setup(struct sparx5_port *port, int list,
 			sparx5,
 			HSCH_TAS_GCL_TIME_CFG);
 	}
+
+	/* Record the length for sparx5_tas_gcl_free_get()'s lan969x path,
+	 * since LIST_LENGTH doesn't exist on that chip.
+	 */
+	sparx5->tas_gcl_count[list] = qopt->num_entries;
+
 	return 0;
 }
 
@@ -869,10 +1381,20 @@ int sparx5_tas_enable(struct sparx5_port *port,
 
 	/* Setup GCL entries */
 	err = sparx5_tas_gcl_setup(port, new_list, qopt);
-	if (err) {
-		err = -EINVAL;
+	if (err)
 		goto out;
-	}
+
+	for (i = 0; i < SPX5_PRIOS; i++)
+		port->tas_max_sdu[i] = qopt->max_sdu[i];
+
+	port->tas_active = true;
+	__sparx5_tas_fp_update(port, new_list);
+
+	/* The update walks the lists of the port, select the new one again */
+	spx5_rmw(HSCH_TAS_CFG_CTRL_LIST_NUM_SET(new_list),
+		 HSCH_TAS_CFG_CTRL_LIST_NUM,
+		 sparx5,
+		 HSCH_TAS_CFG_CTRL);
 
 	/* Setup TAS list */
 	ts = ktime_to_timespec64(base_time);
@@ -910,14 +1432,31 @@ out:
 
 int sparx5_tas_disable(struct sparx5_port *port)
 {
-	int err;
+	int err, slot;
 
 	mutex_lock(&port->sparx5->tas_lock);
+
+	/* A stopped list keeps the state of its last gate operation, and only
+	 * a gate operation of another list clears a MAC hold. Release the MAC
+	 * on every entry and restore the guard bands before stopping; a list
+	 * ends its cycle before it stops, so its last operation releases.
+	 */
+	port->tas_active = false;
+	memset(port->tas_max_sdu, 0, sizeof(port->tas_max_sdu));
+	__sparx5_tas_fp_update(port, -1);
+
 	err = sparx5_tas_shutdown_pending(port);
 	if (err)
 		goto out;
 
 	err = sparx5_tas_shutdown_operating(port);
+	if (err)
+		goto out;
+
+	/* Both lists are back in ADMIN, nothing refers to their profiles */
+	if (is_sparx5(port->sparx5))
+		for (slot = 0; slot < SPX5_TAS_ENTRIES_PER_PORT; slot++)
+			sparx5_tas_prof_put(port, slot);
 out:
 	mutex_unlock(&port->sparx5->tas_lock);
 	return err;
@@ -932,13 +1471,35 @@ static int sparx5_tas_init(struct sparx5 *sparx5)
 	num_ports = consts->n_ports;
 	num_tas_lists = sparx5->port_count * SPX5_TAS_ENTRIES_PER_PORT;
 
+	sparx5->tas_gcl_count = devm_kcalloc(sparx5->dev, num_tas_lists,
+					     sizeof(*sparx5->tas_gcl_count),
+					     GFP_KERNEL);
+	if (!sparx5->tas_gcl_count)
+		return -ENOMEM;
+
+	if (is_sparx5(sparx5)) {
+		sparx5->tas_profiles = devm_bitmap_zalloc(sparx5->dev,
+							  TAS_NUM_PROFILES,
+							  GFP_KERNEL);
+		if (!sparx5->tas_profiles)
+			return -ENOMEM;
+	}
+
+	for (i = 0; i < num_ports; i++)
+		if (sparx5->ports[i])
+			memset(sparx5->ports[i]->tas_prof, -1,
+			       sizeof(sparx5->ports[i]->tas_prof));
+
 	mutex_init(&sparx5->tas_lock);
 	spx5_wr(HSCH_TAS_STATEMACHINE_CFG_REVISIT_DLY_SET((256 * 1000) /
 					    sparx5_clk_period(sparx5->coreclock)),
 		sparx5,
 		HSCH_TAS_STATEMACHINE_CFG);
 
-	/* For now we always use guard band on all queues */
+	/* Guard band on all queues; lan969x preemptible traffic classes get a
+	 * zero length one while preemption is active, see
+	 * sparx5_tas_fp_update()
+	 */
 	spx5_rmw(HSCH_TAS_CFG_CTRL_LIST_NUM_MAX_SET(num_tas_lists) |
 		 HSCH_TAS_CFG_CTRL_ALWAYS_GUARD_BAND_SCH_Q_SET(1),
 		 HSCH_TAS_CFG_CTRL_LIST_NUM_MAX |
@@ -965,6 +1526,7 @@ static int sparx5_tas_init(struct sparx5 *sparx5)
 void sparx5_tas_speed(struct sparx5_port *port, int speed)
 {
 	struct sparx5 *sparx5 = port->sparx5;
+	int slot, i, prof;
 	u8 spd;
 
 	netdev_dbg(port->ndev, "speed %d\n", speed);
@@ -997,10 +1559,26 @@ void sparx5_tas_speed(struct sparx5_port *port, int speed)
 		return;
 	}
 
+	/* The TAS profile is also written by taprio offload */
+	mutex_lock(&sparx5->tas_lock);
 	spx5_rmw(HSCH_TAS_PROFILE_CONFIG_LINK_SPEED_SET(spd),
 		 HSCH_TAS_PROFILE_CONFIG_LINK_SPEED,
 		 sparx5,
 		 HSCH_TAS_PROFILE_CONFIG(port->portno));
+
+	/* And by the TAS list profiles of the port */
+	for (slot = 0; slot < SPX5_TAS_ENTRIES_PER_PORT; slot++) {
+		for (i = 0; i < SPX5_TAS_PROF_NUM; i++) {
+			prof = port->tas_prof[slot][i];
+			if (prof < 0)
+				continue;
+			spx5_rmw(HSCH_TAS_PROFILE_CONFIG_LINK_SPEED_SET(spd),
+				 HSCH_TAS_PROFILE_CONFIG_LINK_SPEED,
+				 sparx5,
+				 HSCH_TAS_PROFILE_CONFIG(prof));
+		}
+	}
+	mutex_unlock(&sparx5->tas_lock);
 }
 
 int sparx5_hsch_l0_get_idx(struct sparx5 *sparx5, int port, int queue)
@@ -1522,7 +2100,7 @@ void sparx5_qos_port_setup(struct sparx5 *sparx5, int portno)
  ******************************************************************************/
 static void sparx5_fp_enable(struct sparx5_port *port, struct sparx5_fp_port_conf *c, bool enable_tx)
 {
-	u32 unit, val, i;
+	u32 unit;
 
 	switch (port->conf.speed) {
 	case SPEED_10:
@@ -1549,11 +2127,30 @@ static void sparx5_fp_enable(struct sparx5_port *port, struct sparx5_fp_port_con
 	spx5_wr(DSM_IPG_SHRINK_CFG_IPG_SHRINK_ENA_SET(enable_tx),
 			port->sparx5,
 			DSM_IPG_SHRINK_CFG(port->portno));
+}
+
+/* Commit admin_status to P_QUEUES only while PRMPT_ACTIVE_STATUS is set;
+ * before that the MAC sends preemptible frames as express. Returns true if
+ * the committed mask changed.
+ */
+static bool sparx5_fp_commit_pqueues(struct sparx5_port *port, bool enable_tx)
+{
+	bool active = false;
+	u32 status, val, i;
+	u8 mask = 0;
+
+	if (enable_tx) {
+		SPX5_DEV_RD(status, port, MM_STATUS);
+		active = !!DEV2G5_MM_STATUS_PRMPT_ACTIVE_STATUS_GET(status);
+	}
+	if (active)
+		mask = port->fp.admin_status;
+	port->fp_active = active;
 
 	for (i = 0; i < 8; i++) {
 		int idx = sparx5_hsch_l0_get_idx(port->sparx5, port->portno, i);
 		/* Set queue to be express (0) or preemtable (1) */
-		val = (enable_tx && (c->admin_status & BIT(i))) ? 0xff : 0;
+		val = (mask & BIT(i)) ? 0xff : 0;
 		spx5_rmw(HSCH_HSCH_L0_CFG_P_QUEUES_SET(val),
 			HSCH_HSCH_L0_CFG_P_QUEUES,
 			port->sparx5,
@@ -1565,29 +2162,63 @@ static void sparx5_fp_enable(struct sparx5_port *port, struct sparx5_fp_port_con
 			HSCH_HSCH_FORCE_CTRL_HFORCE_1SHOT_SET(1), port->sparx5,
 			HSCH_HSCH_FORCE_CTRL);
 	}
+
+	if (port->fp_active_tcs == mask)
+		return false;
+
+	port->fp_active_tcs = mask;
+	return true;
+}
+
+/* Preemption can be enabled: administratively on and the link supports it */
+static bool sparx5_fp_ena(struct sparx5_port *port,
+			  struct sparx5_fp_port_conf *c)
+{
+	return c->enable_tx &&
+	       netif_carrier_ok(port->ndev) &&
+	       port->conf.speed >= SPEED_100 &&
+	       port->conf.duplex == DUPLEX_FULL;
+}
+
+#define SPX5_FP_CHECK_DELAY	(2 * HZ)
+/* Poll period while a port waits for preemption to become active */
+#define SPX5_FP_CHECK_DELAY_FAST	(HZ / 10)
+/* Verification restarts after a failure, one per SPX5_FP_CHECK_DELAY, before
+ * giving up until the next reconfiguration or link change. The link partner
+ * may take a few seconds to enable preemption.
+ */
+#define SPX5_FP_VERIFY_RESTARTS	5
+
+/* Run the check now, activation follows verification */
+static void sparx5_fp_kick(struct sparx5_port *port)
+{
+	if (port->fp.enable_tx)
+		mod_delayed_work(system_wq, &port->sparx5->fp_work, 0);
 }
 
 static void sparx5_fp_update(struct sparx5_port *port, struct sparx5_fp_port_conf *c)
 {
 	const struct sparx5_ops *ops = port->sparx5->data->ops;
+	bool enable_tx;
+
+	lockdep_assert_held(&port->sparx5->tas_lock);
 
 	if (ops->is_port_rgmii(port->portno))
  		return;
 
-	if (c->enable_tx &&
-		netif_carrier_ok(port->ndev) &&
-		(port->conf.speed >= SPEED_100) &&
-		(port->conf.duplex == DUPLEX_FULL))
-		sparx5_fp_enable(port, c, true);
-	else
-		sparx5_fp_enable(port, c, false);
+	enable_tx = sparx5_fp_ena(port, c);
+	sparx5_fp_enable(port, c, enable_tx);
+	sparx5_fp_commit_pqueues(port, enable_tx);
+	port->fp_verify_restarts = 0;
+	/* Let the first check restart a failed verification right away */
+	port->fp_verify_restart_time = jiffies - SPX5_FP_CHECK_DELAY;
+
+	sparx5_tas_fp_update(port);
 }
 
 int sparx5_fp_set(struct sparx5_port *port,
 		   struct sparx5_fp_port_conf *c)
 {
-	bool unlock = false;
-
 	netdev_dbg(port->ndev,
 		   "sparx5_fp_set() as %u et %d vdt %d vt %u afs %u\n",
 		   c->admin_status,
@@ -1608,69 +2239,163 @@ int sparx5_fp_set(struct sparx5_port *port,
 		return -EINVAL;
 	}
 
-	/* Manually take rtnl_lock() if it isn't locked.
-	 * This can be removed later when frame preemption is controlled by
-	 * a standard user space tool such as ethtool, which aquires the lock.
-	 */
-	if (!rtnl_is_locked()) {
-		unlock = true;
-		rtnl_lock();
-	}
+	ASSERT_RTNL();
 
-	sparx5_fp_update(port, c);
+	mutex_lock(&port->sparx5->tas_lock);
 	port->fp = *c;
-	if (unlock)
-		rtnl_unlock();
+	sparx5_fp_update(port, &port->fp);
+
+	/* Activation follows verification, do not wait a full poll period */
+	sparx5_fp_kick(port);
+	mutex_unlock(&port->sparx5->tas_lock);
 	return 0;
 }
 
 int sparx5_fp_get(struct sparx5_port *port,
 		   struct sparx5_fp_port_conf *c)
 {
-	bool unlock = false;
+	ASSERT_RTNL();
 
-	if (!rtnl_is_locked()) {
-		unlock = true;
-		rtnl_lock();
-	}
-
+	mutex_lock(&port->sparx5->tas_lock);
 	*c = port->fp;
-
-	if (unlock)
-		rtnl_unlock();
+	mutex_unlock(&port->sparx5->tas_lock);
 	return 0;
+}
+
+/* DEV2G5 reports a reduced verify state set: 0 initial, 1 verifying, 2
+ * verified, 3 failed and 4 disabled. The offset maps 1-4 onto
+ * WAIT_FOR_RESPONSE..DISABLED of enum mchp_mm_status_verify.
+ */
+#define SPX5_FP_DEV2G5_VERIFY_STATE_OFFSET	2
+
+/* PRMPT_VERIFY_STATE of MM_STATUS as enum mchp_mm_status_verify */
+static u32 sparx5_fp_verify_state(struct sparx5_port *port, u32 status)
+{
+	u32 val = DEV2G5_MM_STATUS_PRMPT_VERIFY_STATE_GET(status);
+
+	if (val && !sparx5_port_is_high_speed(port->sparx5, port->portno,
+					      port->conf.portmode))
+		val += SPX5_FP_DEV2G5_VERIFY_STATE_OFFSET;
+
+	return val;
 }
 
 int sparx5_fp_status(struct sparx5_port *port,
 			struct mchp_qos_fp_port_status *s)
 {
-	bool unlock = false;
-	u32 status, v;
+	u32 status, val;
 
-	if (!rtnl_is_locked()) {
-		unlock = true;
-		rtnl_lock();
-	}
+	ASSERT_RTNL();
 
+	mutex_lock(&port->sparx5->tas_lock);
 	SPX5_DEV_RD(status, port, MM_STATUS);
-	s->preemption_active = !!DEV2G5_MM_STATUS_PRMPT_ACTIVE_STATUS_GET(status);
+	/* PRMPT_ACTIVE_STATUS is set on any port with verification disabled;
+	 * report the state P_QUEUES was committed with
+	 */
+	s->preemption_active = port->fp_active;
 
 	if (port->fp.verify_disable_tx) {
-		v = MCHP_MM_STATUS_VERIFY_DISABLED;
+		val = MCHP_MM_STATUS_VERIFY_DISABLED;
 	} else {
-		v = DEV2G5_MM_STATUS_PRMPT_VERIFY_STATE_GET(status);
-		/* DEV2G5 does not support full state */
-		v = sparx5_port_is_high_speed(port->sparx5, port->portno,
-					      port->conf.portmode) ||
-			v == 0 ? v : (v + 2);
+		val = sparx5_fp_verify_state(port, status);
 	}
 
-	s->status_verify = v;
-
-	if (unlock)
-		rtnl_unlock();
+	s->status_verify = val;
+	mutex_unlock(&port->sparx5->tas_lock);
 
 	return 0;
+}
+
+enum sparx5_fp_poll {
+	SPX5_FP_POLL_NONE,	/* Preemption not enabled */
+	SPX5_FP_POLL_SLOW,	/* Follow changes of the active state */
+	SPX5_FP_POLL_FAST,	/* Waiting for activation */
+};
+
+/* Follow PRMPT_ACTIVE_STATUS: re-commit the preemptible queues (and the TAS
+ * guard bands derived from them) when PRMPT_ACTIVE_STICKY reports a change,
+ * and restart verification after it failed, a few times at the slow pace.
+ */
+static enum sparx5_fp_poll sparx5_fp_check_port(struct sparx5_port *port)
+{
+	const struct sparx5_ops *ops = port->sparx5->data->ops;
+	u32 status, verify_state;
+	bool enable_tx;
+
+	lockdep_assert_held(&port->sparx5->tas_lock);
+
+	if (ops->is_port_rgmii(port->portno) || !port->fp.enable_tx)
+		return SPX5_FP_POLL_NONE;
+
+	enable_tx = sparx5_fp_ena(port, &port->fp);
+	if (!enable_tx)
+		return SPX5_FP_POLL_SLOW;
+
+	SPX5_DEV_RD(status, port, MM_STATUS);
+
+	if (DEV2G5_MM_STATUS_PRMPT_ACTIVE_STICKY_GET(status)) {
+		/* Write one to clear */
+		SPX5_DEV_WR(DEV2G5_MM_STATUS_PRMPT_ACTIVE_STICKY_SET(1), port,
+			    MM_STATUS);
+		if (sparx5_fp_commit_pqueues(port, enable_tx))
+			sparx5_tas_fp_update(port);
+	}
+
+	if (DEV2G5_MM_STATUS_PRMPT_ACTIVE_STATUS_GET(status))
+		return SPX5_FP_POLL_SLOW;
+
+	if (port->fp.verify_disable_tx)
+		return SPX5_FP_POLL_FAST;
+
+	verify_state = sparx5_fp_verify_state(port, status);
+	if (verify_state != MCHP_MM_STATUS_VERIFY_FAILED)
+		return SPX5_FP_POLL_FAST;
+
+	/* Give the restarted verification a full slow period */
+	if (port->fp_verify_restarts >= SPX5_FP_VERIFY_RESTARTS ||
+	    time_before(jiffies,
+			port->fp_verify_restart_time + SPX5_FP_CHECK_DELAY))
+		return SPX5_FP_POLL_SLOW;
+
+	port->fp_verify_restarts++;
+	port->fp_verify_restart_time = jiffies;
+	netdev_dbg(port->ndev, "Restart frame preemption verification\n");
+	SPX5_DEV_RMW(DEV2G5_VERIF_CONFIG_PRM_VERIFY_DIS_SET(1),
+		     DEV2G5_VERIF_CONFIG_PRM_VERIFY_DIS, port, VERIF_CONFIG);
+	SPX5_DEV_RMW(DEV2G5_VERIF_CONFIG_PRM_VERIFY_DIS_SET(0),
+		     DEV2G5_VERIF_CONFIG_PRM_VERIFY_DIS, port, VERIF_CONFIG);
+
+	return SPX5_FP_POLL_FAST;
+}
+
+/* Runs only while some port has preemption enabled; sparx5_fp_kick()
+ * starts it again.
+ */
+static void sparx5_fp_check(struct work_struct *work)
+{
+	struct sparx5 *sparx5 = container_of(to_delayed_work(work),
+					     struct sparx5, fp_work);
+	const struct sparx5_consts *consts = sparx5->data->consts;
+	enum sparx5_fp_poll poll = SPX5_FP_POLL_NONE;
+	int p;
+
+	mutex_lock(&sparx5->tas_lock);
+	for (p = 0; p < consts->n_ports; p++)
+		if (sparx5->ports[p])
+			poll = max(poll,
+				   sparx5_fp_check_port(sparx5->ports[p]));
+
+	if (poll != SPX5_FP_POLL_NONE)
+		queue_delayed_work(system_wq, &sparx5->fp_work,
+				   poll == SPX5_FP_POLL_FAST ?
+				   SPX5_FP_CHECK_DELAY_FAST :
+				   SPX5_FP_CHECK_DELAY);
+	mutex_unlock(&sparx5->tas_lock);
+}
+
+void sparx5_fp_deinit(struct sparx5 *sparx5)
+{
+	cancel_delayed_work_sync(&sparx5->fp_work);
 }
 
 static void sparx5_fp_init(struct sparx5 *sparx5)
@@ -1728,6 +2453,8 @@ static void sparx5_fp_init(struct sparx5 *sparx5)
 		val = spx5_rd(port->sparx5, DSM_PREEMPT_CFG(port->portno));
 		port->fp.add_frag_size = DSM_PREEMPT_CFG_P_MIN_SIZE_GET(val);
 	}
+
+	INIT_DELAYED_WORK(&sparx5->fp_work, sparx5_fp_check);
 }
 
 int sparx5_qos_port_event(struct net_device *dev, unsigned long event)
@@ -1739,7 +2466,10 @@ int sparx5_qos_port_event(struct net_device *dev, unsigned long event)
 		switch (event) {
 		case NETDEV_DOWN:
 		case NETDEV_CHANGE:
+			mutex_lock(&port->sparx5->tas_lock);
 			sparx5_fp_update(port, &port->fp);
+			sparx5_fp_kick(port);
+			mutex_unlock(&port->sparx5->tas_lock);
 			break;
 		default:
 			/* Nothing */

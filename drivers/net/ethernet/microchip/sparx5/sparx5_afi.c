@@ -135,31 +135,28 @@ static int sparx5_afi_frm_set_rm(struct sparx5 *sparx5, s32 frm_idx)
 	return 0;
 }
 
-static void sparx5_afi_frm_gone_get(struct sparx5 *sparx5,
-				    u8 *const frm_gone, s32 frm_idx)
+static u32 sparx5_afi_frm_part1_get(struct sparx5 *sparx5, s32 frm_idx)
 {
-	u32 frm_tbl_part1;
-
-	frm_tbl_part1 = spx5_rd(sparx5, AFI_FRM_ENTRY_PART1(frm_idx));
-	*frm_gone = FIELD_GET(SPARX5_AFI_FRM_TBL_PART1_GONE_MASK,
-			      frm_tbl_part1);
+	return spx5_rd(sparx5, AFI_FRM_ENTRY_PART1(frm_idx));
 }
 
-static bool sparx5_afi_frm_gone_wait(struct sparx5 *sparx5, u32 idx,
-				     u32 port_no, s32 frm_idx, bool is_dti)
+static int sparx5_afi_frm_gone_wait(struct sparx5 *sparx5, u32 idx,
+				    u32 port_no, s32 frm_idx, bool is_dti)
 {
-	u32 poll_cnt, poll_cnt_max;
-	u8 frm_gone = 0;
+	u32 val;
+	int err;
 
-	poll_cnt_max = (sparx5->afi_ctrl->consts->slow_inj_cnt * 4) / 50;
+	err = read_poll_timeout(sparx5_afi_frm_part1_get, val,
+				FIELD_GET(SPARX5_AFI_FRM_TBL_PART1_GONE_MASK, val),
+				SPARX5_WAIT_AFI_SLEEP_US,
+				SPARX5_WAIT_AFI_TIMEOUT_US, false,
+				sparx5, frm_idx);
+	if (err)
+		dev_warn(sparx5->dev,
+			 "%s %u port %u: frame %d not removed\n",
+			 is_dti ? "DTI" : "TTI", idx, port_no, frm_idx);
 
-	/* Poll for FRM_GONE == 1 for last frame */
-	/* Replace with a readx_poll_timeout */
-	poll_cnt = 0;
-	while (!frm_gone && poll_cnt++ < poll_cnt_max)
-		sparx5_afi_frm_gone_get(sparx5, &frm_gone, frm_idx);
-
-	return frm_gone != 0;
+	return err;
 }
 
 static void sparx5_afi_tti_pause_resume(struct sparx5 *sparx5,
@@ -291,11 +288,11 @@ static inline int sparx5_afi_frm_get_ctrl(struct sparx5 *sparx5)
 	return spx5_rd(sparx5, AFI_NEW_FRM_CTRL);
 }
 
-static bool sparx5_afi_frm_hijack(struct sparx5 *sparx5,
-				  s32 frm_idx)
+static int sparx5_afi_frm_hijack(struct sparx5 *sparx5, s32 frm_idx)
 {
 	struct afi_frm *frm = &sparx5->afi_ctrl->frm_tbl[frm_idx];
-	u32 frm_info, ret, val;
+	u32 frm_info, val;
+	int ret;
 
 	/* Wait for frame to be hijacked. This can take up to an unspecified
 	 * amount of time, because it depends on the time between the
@@ -305,7 +302,7 @@ static bool sparx5_afi_frm_hijack(struct sparx5 *sparx5,
 	 * before invoking the hijack function. The problem is that this
 	 * acknowledgment may come way before the frame has actually hit the
 	 * hardware (under Linux). Let's compensate for that and allow up to
-	 * ten seconds to elapse here.
+	 * one second to elapse here.
 	 */
 	ret = readx_poll_timeout(sparx5_afi_frm_get_ctrl, sparx5, val,
 				 (AFI_NEW_FRM_CTRL_VLD_GET(val) == 1),
@@ -387,6 +384,15 @@ static int sparx5_afi_tti_frm_rm_inj(struct afi_control *afi, u32 tti_idx)
 			tti_idx);
 		return -EINVAL;
 	}
+
+	/* A TTI that has not been started holds the frame pointer and queue
+	 * from reset or from a previous user of the index. Set them before
+	 * injecting the frame for removal, otherwise the AFI injects the
+	 * wrong frame table entry and this frame is never removed.
+	 */
+	sparx5_afi_tti_qu_ref_update(sparx5, tti_idx);
+	spx5_wr(AFI_TTI_FRM_FRM_PTR_SET(tti->frm_idx),
+		sparx5, AFI_TTI_FRM(tti_idx));
 
 	sparx5_afi_frm_set_rm(sparx5, tti->frm_idx);
 

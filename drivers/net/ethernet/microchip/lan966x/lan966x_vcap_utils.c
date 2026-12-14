@@ -29,9 +29,8 @@ static int lan966x_is1_add_ether(struct lan966x_port *port,
 	}
 
 	/* Try first to match with ether type */
-	err = vcap_rule_add_key_bit(vrule, VCAP_KF_LOOKUP_INDEX, 0);
-	err |= vcap_rule_add_key_u32(vrule, VCAP_KF_IF_IGR_PORT_MASK, 0,
-				     ~BIT(port->chip_port));
+	err = vcap_rule_add_key_u32(vrule, VCAP_KF_IF_IGR_PORT_MASK, 0,
+				    ~BIT(port->chip_port));
 	err |= vcap_rule_add_key_u32(vrule, VCAP_KF_ETYPE, ethertype, ~0);
 	err |= vcap_set_rule_set_actionset(vrule, VCAP_AFS_S1);
 	err |= vcap_rule_add_action_bit(vrule, VCAP_AF_QOS_ENA, VCAP_BIT_1);
@@ -73,9 +72,8 @@ static int lan966x_is1_add_dmac(struct lan966x_port *port,
 	memcpy(dmac.mask, prio_oui_mask, ETH_ALEN);
 
 	/* Try first to match with ether type */
-	err = vcap_rule_add_key_bit(vrule, VCAP_KF_LOOKUP_INDEX, 0);
-	err |= vcap_rule_add_key_u32(vrule, VCAP_KF_IF_IGR_PORT_MASK, 0,
-				     ~BIT(port->chip_port));
+	err = vcap_rule_add_key_u32(vrule, VCAP_KF_IF_IGR_PORT_MASK, 0,
+				    ~BIT(port->chip_port));
 	err |= vcap_rule_add_key_u48(vrule, VCAP_KF_L2_DMAC, &dmac);
 	err |= vcap_set_rule_set_actionset(vrule, VCAP_AFS_S1);
 	err |= vcap_rule_add_action_bit(vrule, VCAP_AF_QOS_ENA, VCAP_BIT_1);

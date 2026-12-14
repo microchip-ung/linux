@@ -41,10 +41,10 @@ void lan9645x_npi_port_init(struct lan9645x *lan9645x,
 	 */
 	disable_conduit_ipv6(lan9645x, cpu_port->conduit);
 
-	/* Any CPU extraction queue frames, are sent to external CPU on given port.
-	 * Never send injected frames back to cpu.
+	/* Never send injected frames back to the CPU. CPU queues are redirected
+	 * to the NPI port on link up, see lan9645x_npi_cpuq_redirect().
 	 */
-	lan_wr(QSYS_EXT_CPU_CFG_EXT_CPUQ_MSK |
+	lan_wr(QSYS_EXT_CPU_CFG_EXT_CPUQ_MSK_SET(0) |
 	       QSYS_EXT_CPU_CFG_EXT_CPU_PORT_SET(p->chip_port) |
 	       QSYS_EXT_CPU_CFG_EXT_CPU_KILL_ENA_SET(1) |
 	       QSYS_EXT_CPU_CFG_INT_CPU_KILL_ENA_SET(1),
@@ -74,6 +74,29 @@ void lan9645x_npi_port_init(struct lan9645x *lan9645x,
 	 * output due to a CPU forwarding decision such as trapping or cpu copy.
 	 */
 	lan_rmw(0, BIT(port), lan9645x, ANA_PGID(PGID_SRC + CPU_PORT));
+}
+
+/* Toggle CPU queue redirect to the NPI port, flushing CPU port 9 on enable */
+void lan9645x_npi_cpuq_redirect(struct lan9645x *lan9645x, bool enable)
+{
+	u32 val;
+	int err;
+
+	lan_rmw(QSYS_EXT_CPU_CFG_EXT_CPUQ_MSK_SET(enable ? GENMASK(7, 0) : 0),
+		QSYS_EXT_CPU_CFG_EXT_CPUQ_MSK,
+		lan9645x, QSYS_EXT_CPU_CFG);
+
+	if (!enable)
+		return;
+
+	lan_wr(QS_XTR_FLUSH_FLUSH_SET(BIT(0)), lan9645x, QS_XTR_FLUSH);
+
+	err = lan9645x_rd_poll_timeout(lan9645x, QSYS_SW_STATUS(CPU_PORT), val,
+				       !QSYS_SW_STATUS_EQ_AVAIL_GET(val));
+	if (err)
+		dev_err(lan9645x->dev, "CPU port %d flush timeout\n", CPU_PORT);
+
+	lan_wr(QS_XTR_FLUSH_FLUSH_SET(0), lan9645x, QS_XTR_FLUSH);
 }
 
 void lan9645x_npi_port_deinit(struct lan9645x *lan9645x, int port)

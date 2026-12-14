@@ -133,16 +133,24 @@ static void lan9645x_offload_fwd_mark(struct sk_buff *skb, u32 rtagd,
 		dsa_default_offload_fwd_mark(skb);
 }
 
+static u32 lan9645x_xmit_ts_id(void *ifh, struct sk_buff *skb)
+{
+	u32 shift = LAN9645X_IFH_GET(ifh, IFH_BYPASS) ?
+		    LAN9645X_TS_ID_SHIFT : LAN9645X_TS_ID_ANA_SHIFT;
+
+	return LAN9645X_SKB_CB(skb)->ts_id << shift;
+}
+
 static void lan9645x_xmit_ptp(struct sk_buff *skb, void *ifh)
 {
-	struct sk_buff *clone = LAN9645X_SKB_CB(skb)->clone;
+	u8 rew_op = LAN9645X_SKB_CB(skb)->rew_op;
 
-	if (LAN9645X_SKB_CB(skb)->rew_op != IFH_REW_OP_NOOP) {
-		LAN9645X_IFH_SET(ifh, IFH_REW_CMD, LAN9645X_SKB_CB(skb)->rew_op);
+	if (rew_op != IFH_REW_OP_NOOP) {
+		LAN9645X_IFH_SET(ifh, IFH_REW_CMD, rew_op);
 		LAN9645X_IFH_SET(ifh, IFH_PDU_TYPE, LAN9645X_SKB_CB(skb)->pdu_type);
-		if (clone)
+		if (rew_op == IFH_REW_OP_TWO_STEP_PTP)
 			LAN9645X_IFH_SET(ifh, IFH_INJ_TIMESTAMP,
-					 LAN9645X_SKB_CB(clone)->ts_id << 2);
+					 lan9645x_xmit_ts_id(ifh, skb));
 	}
 }
 
@@ -158,6 +166,45 @@ static bool lan9645x_is_prp_dev(struct net_device *hsr)
 	return v == PRP_V1;
 }
 
+static bool lan9645x_has_rct(struct sk_buff *skb, unsigned int offset)
+{
+	__be16 _rct[3], *rct, _proto, *protop;
+	unsigned int lsdu;
+
+	if (skb->len < offset + ETH_ZLEN + sizeof(_rct))
+		return false;
+
+	rct = skb_header_pointer(skb, skb->len - sizeof(_rct), sizeof(_rct),
+				 _rct);
+	if (!rct || rct[2] != htons(ETH_P_PRP))
+		return false;
+
+	protop = skb_header_pointer(skb, offset + 2 * ETH_ALEN, sizeof(_proto),
+				    &_proto);
+	if (!protop)
+		return false;
+
+	lsdu = skb->len - offset - ETH_HLEN;
+	if (*protop == htons(ETH_P_8021Q))
+		lsdu -= VLAN_HLEN;
+
+	return (ntohs(rct[1]) & 0x0fff) == (lsdu & 0x0fff);
+}
+
+static bool lan9645x_xmit_rct_inj(struct dsa_port *dp, struct sk_buff *skb)
+{
+	if (lan9645x_is_prp_dev(dp->hsr_dev))
+		return true;
+
+	return dsa_port_xmit_redundancy_ports(dp, skb) == BIT(1);
+}
+
+static bool lan9645x_is_prp_direct(struct dsa_port *dp, struct sk_buff *skb)
+{
+	return lan9645x_is_prp_dev(dp->hsr_dev) &&
+	       !lan9645x_has_rct(skb, LAN9645X_IFH_LEN);
+}
+
 static struct sk_buff *lan9645x_xmit(struct sk_buff *skb, struct net_device *ndev)
 {
 	struct dsa_port *dp = dsa_user_to_port(ndev);
@@ -165,18 +212,19 @@ static struct sk_buff *lan9645x_xmit(struct sk_buff *skb, struct net_device *nde
 	u32 cpu_port = ds->num_ports;
 	u64 vlan_tci, tag_type;
 	u64 qos_class;
-	int src_port;
 	void *ifh;
 
-	lan9645x_xmit_get_vlan_info(skb, dsa_port_bridge_dev_get(dp), &vlan_tci,
-				    &tag_type);
+	skb = lan9645x_xmit_get_vlan_info(skb, dsa_port_bridge_dev_get(dp),
+					  &vlan_tci, &tag_type);
+	if (!skb)
+		return NULL;
 
 	if (__skb_put_padto(skb, ETH_ZLEN, false))
 		return NULL;
 
 	qos_class = netdev_get_num_tc(ndev) ?
 		netdev_get_prio_tc_map(ndev, skb->priority) :
-		skb->priority;
+		min_t(u32, skb->priority, 7);
 
 	/* Make room for IFH */
 	ifh = skb_push(skb, LAN9645X_IFH_LEN);
@@ -189,10 +237,11 @@ static struct sk_buff *lan9645x_xmit(struct sk_buff *skb, struct net_device *nde
 		LAN9645X_IFH_SET(ifh, IFH_BYPASS, 1);
 		LAN9645X_IFH_SET(ifh, IFH_SRCPORT, cpu_port);
 		LAN9645X_IFH_SET(ifh, IFH_QOS_CLASS, qos_class);
+		LAN9645X_IFH_SET(ifh, IFH_IPV, qos_class);
 		LAN9645X_IFH_SET(ifh, IFH_TCI, vlan_tci);
 		LAN9645X_IFH_SET(ifh, IFH_TAG_TYPE, tag_type);
 		LAN9645X_IFH_SET(ifh, IFH_DSTS, BIT_ULL(dp->index));
-	} else if (dp->hsr_dev) {
+	} else if (dp->hsr_dev && !lan9645x_is_prp_direct(dp, skb)) {
 		/* At the moment the HSR driver does not implement special
 		 * handling of PRP San nodes. The standard suggests that DANP
 		 * nodes which maintain a nodetable should:
@@ -212,39 +261,26 @@ static struct sk_buff *lan9645x_xmit(struct sk_buff *skb, struct net_device *nde
 		 * duplication, but only for PRP frames with RCT, not SAN nodes,
 		 * since lan9645x can not offload the node table.
 		 *
-		 * If an skb is meant for a SAN, and hsr driver did not prepare
-		 * the RCT, then we want the BYPASS=1 logic below.
-		 *
-		 * At the moment we will get two kinds of bugs:
-		 *
-		 * 1) This branch is taken, and we set BYPASS=0 and RCT_INJ=1.
-		 * This tells lan9645x that the tail of the frame is a prepared
-		 * RCT, so it will insert seq number and lanid, leading to a
-		 * potentially corrupted frame, unless padding bytes were
-		 * modified.
-		 *
-		 * 2) The HSR driver will only xmit the frame on one interface,
-		 * since we set the DUP flag. But for these SAN frames the HW
-		 * does not offload duplication.
-		 *
-		 * Handling this in the tag driver is a bit delicate, since we
-		 * only get the SKB, and does not have access to the decisions
-		 * made in the HSR driver.
+		 * A PRP frame without an RCT, such as one meant for a SAN, takes
+		 * the BYPASS=1 path below and leaves on this port only. The HSR
+		 * driver sends it on one interface only, since we set the DUP
+		 * flag, so it would not reach the other LAN.
 		 */
 		LAN9645X_IFH_SET(ifh, IFH_BYPASS, 0);
 		/* When bypass=0 the IFH is just thrown away by the port.
 		 * However, a few fields get speciel treatment by the port, and
 		 * are passed to the IFH created in the analyzer.
 		 */
-		src_port = dsa_port_xmit_redundancy_src(dp, skb);
 		LAN9645X_IFH_SET(ifh, IFH_MASQ, 1);
-		LAN9645X_IFH_SET(ifh, IFH_MASQ_PORT, src_port);
-		LAN9645X_IFH_SET(ifh, IFH_SRCPORT, src_port);
-		LAN9645X_IFH_SET(ifh, IFH_RCT_INJ, lan9645x_is_prp_dev(dp->hsr_dev));
+		LAN9645X_IFH_SET(ifh, IFH_MASQ_PORT, cpu_port);
+		LAN9645X_IFH_SET(ifh, IFH_SRCPORT, cpu_port);
+		LAN9645X_IFH_SET(ifh, IFH_RCT_INJ,
+				 lan9645x_xmit_rct_inj(dp, skb));
 	} else {
 		LAN9645X_IFH_SET(ifh, IFH_BYPASS, 1);
 		LAN9645X_IFH_SET(ifh, IFH_SRCPORT, cpu_port);
 		LAN9645X_IFH_SET(ifh, IFH_QOS_CLASS, qos_class);
+		LAN9645X_IFH_SET(ifh, IFH_IPV, qos_class);
 		LAN9645X_IFH_SET(ifh, IFH_TCI, vlan_tci);
 		LAN9645X_IFH_SET(ifh, IFH_TAG_TYPE, tag_type);
 		LAN9645X_IFH_SET(ifh, IFH_DSTS, BIT_ULL(dp->index));
@@ -260,7 +296,6 @@ static struct sk_buff *lan9645x_rcv(struct sk_buff *skb, struct net_device *ndev
 	u64 vlan_tci, tag_type, popcnt, etype_ofs, acl_id, acl_hit, cpuq;
 	u64 src_port, qos_class, rtagd, rct, rx_ts;
 	u8 *orig_skb_data = skb->data;
-	struct dsa_port *dp;
 	u32 ifh_gap_len = 0;
 	u16 vlan_tpid;
 	u8 *ifh;
@@ -348,20 +383,13 @@ static struct sk_buff *lan9645x_rcv(struct sk_buff *skb, struct net_device *ndev
 	/* While we have REW_PORT_NO_REWRITE=0 on the NPI port, we still disable
 	 * port VLAN tagging with REW_TAG_CFG. Any classified VID, different
 	 * from a VID in the frame, will not be written to the frame, but is
-	 * only communicated via the IFH. So for VLAN-aware ports we add the IFH
+	 * only communicated via the IFH. So when a tag was popped we add the IFH
 	 * vlan to the skb.
 	 */
-	dp = dsa_user_to_port(skb->dev);
 	vlan_tpid = tag_type ? ETH_P_8021AD : ETH_P_8021Q;
 
-	if (dsa_port_is_vlan_filtering(dp) && vlan_tci) {
-		u16 port_pvid = 0;
-
-		br_vlan_get_pvid_rcu(skb->dev, &port_pvid);
-
-		if ((vlan_tci & VLAN_VID_MASK) != port_pvid)
-			__vlan_hwaccel_put_tag(skb, htons(vlan_tpid), vlan_tci);
-	}
+	if (ifh_gap_len)
+		__vlan_hwaccel_put_tag(skb, htons(vlan_tpid), vlan_tci);
 
 	return skb;
 }

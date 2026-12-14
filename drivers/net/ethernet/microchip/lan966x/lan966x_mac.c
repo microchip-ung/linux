@@ -37,7 +37,7 @@ static int lan966x_mac_get_status(struct lan966x *lan966x)
 	return lan_rd(lan966x, ANA_MACACCESS);
 }
 
-static int lan966x_mac_wait_for_completion(struct lan966x *lan966x)
+int lan966x_mac_wait_for_completion(struct lan966x *lan966x)
 {
 	u32 val;
 
@@ -49,9 +49,9 @@ static int lan966x_mac_wait_for_completion(struct lan966x *lan966x)
 					 TABLE_UPDATE_TIMEOUT_US);
 }
 
-static void lan966x_mac_select(struct lan966x *lan966x,
-			       const unsigned char mac[ETH_ALEN],
-			       unsigned int vid)
+void lan966x_mac_select(struct lan966x *lan966x,
+			const unsigned char mac[ETH_ALEN],
+			unsigned int vid)
 {
 	u32 macl = 0, mach = 0;
 
@@ -105,6 +105,15 @@ static int __lan966x_mac_learn(struct lan966x *lan966x, int pgid,
 	spin_unlock_bh(&lan966x->mac_lock);
 
 	return ret;
+}
+
+int lan966x_mac_learn_cpu_copy(struct lan966x *lan966x, int pgid,
+			       bool cpu_copy,
+			       const unsigned char mac[ETH_ALEN],
+			       unsigned int vid,
+			       enum macaccess_entry_type type)
+{
+	return __lan966x_mac_learn(lan966x, pgid, cpu_copy, mac, vid, type);
 }
 
 /* The mask of the front ports is encoded inside the mac parameter via a call
@@ -200,6 +209,8 @@ void lan966x_mac_init(struct lan966x *lan966x)
 
 	spin_lock_init(&lan966x->mac_lock);
 	INIT_LIST_HEAD(&lan966x->mac_entries);
+
+	lan966x_mac_debugfs_init(lan966x);
 }
 
 static struct lan966x_mac_entry *lan966x_mac_alloc_entry(struct lan966x_port *port,
@@ -449,7 +460,7 @@ static void lan966x_mac_irq_process(struct lan966x *lan966x, u32 row,
 
 			lan966x_mac_process_raw_entry(&raw_entries[column],
 						      mac, &vid, &dest_idx);
-			if (WARN_ON(dest_idx >= lan966x->num_phys_ports))
+			if (dest_idx >= lan966x->num_phys_ports)
 				continue;
 
 			/* If the entry in SW is found, then there is nothing
@@ -503,7 +514,7 @@ static void lan966x_mac_irq_process(struct lan966x *lan966x, u32 row,
 
 		lan966x_mac_process_raw_entry(&raw_entries[column],
 					      mac, &vid, &dest_idx);
-		if (WARN_ON(dest_idx >= lan966x->num_phys_ports))
+		if (dest_idx >= lan966x->num_phys_ports)
 			continue;
 
 		spin_lock_bh(&lan966x->mac_lock);

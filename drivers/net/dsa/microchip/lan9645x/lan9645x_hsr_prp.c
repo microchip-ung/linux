@@ -52,8 +52,9 @@
  *   generation.
  * - LAN9645X_VCAP_CID_IS1_L2 (lookup 2), DMAC_VID keyset: pair/local-ring rules.
  * - Per-port S1 keyset selection is done in apply_*_port_cfg() via
- *   ANA_VCAP_CFG.S1_SMAC_ENA and ANA_VCAP_S1_CFG. The user can not currently
- *   reconfigure these (no tc template support yet), so the driver owns them.
+ *   ANA_VCAP_CFG.S1_SMAC_ENA and ANA_VCAP_S1_CFG. The driver claims the
+ *   lookups it reprograms on the ring and interlink ports, so tc chain
+ *   templates and filters on them are refused while HSR/PRP uses them.
  *
  * IS2 (ingress stage 2):
  * - VCAP_CID_INGRESS_STAGE2_L1 (lookup 1), MAC_ETYPE keyset: the SMAC-kill rule
@@ -519,12 +520,14 @@ static void lan9645x_hsr_prp_proxy_refresh_work(struct work_struct *work)
 		goto unlock;
 
 	list_for_each_entry(n, &h->proxy_nodes, list) {
-		mutex_lock(&lan9645x->stats->hw_lock);
-		isdx_cnt = STAT_COUNTERS(lan9645x, LAN9645X_STAT_ISDX, n->isdx);
+		isdx_cnt = lan9645x_stats_view_idx_update(lan9645x,
+							  LAN9645X_STAT_ISDX,
+							  n->isdx);
+		spin_lock(&lan9645x->stats->sw_lock);
 		pkts = isdx_cnt[SCNT_ISDX_GREEN_PKT] +
 		       isdx_cnt[SCNT_ISDX_YELLOW_PKT] +
 		       isdx_cnt[SCNT_ISDX_RED_PKT];
-		mutex_unlock(&lan9645x->stats->hw_lock);
+		spin_unlock(&lan9645x->stats->sw_lock);
 
 		if (pkts != n->last_rx_pkts) {
 			n->last_rx_pkts = pkts;
@@ -829,21 +832,6 @@ int lan9645x_hsr_prp_prepare(struct lan9645x *lan9645x, int port,
 	return 0;
 }
 
-static u32 lan9645x_hsr_shadow_mask(struct lan9645x *lan9645x)
-{
-	struct lan9645x_hsr_prp *h = &lan9645x->hsr;
-	u32 mask = 0;
-
-	if (h->type != LAN9645X_HSR)
-		return mask;
-
-	for (int i = 0; i < 2; i++)
-		if (h->shadow_ports[i] >= 0)
-			mask |= BIT(h->shadow_ports[i]);
-
-	return mask;
-}
-
 /* HSR/PRP reprograms the per-port VCAP keyset selection on each ring port:
  *
  * node-table classification: IS1 lookup 2 (S1_DMAC_VID)
@@ -916,6 +904,64 @@ void lan9645x_hsr_keyset_release(struct lan9645x_port *port,
 					     LAN9645X_KEYSET_OWNER_HSR);
 }
 
+static int lan9645x_hsr_tc_rule_check(void *arg, struct vcap_rule *vrule)
+{
+	int min_cid = *(int *)arg;
+
+	if ((vrule->user == VCAP_USER_TC || vrule->user == VCAP_USER_TC_EXTRA) &&
+	    vrule->vcap_chain_id >= min_cid &&
+	    vrule->vcap_chain_id < min_cid + VCAP_CID_LOOKUP_SIZE)
+		return -EBUSY;
+
+	return 0;
+}
+
+static int lan9645x_hsr_interlink_claim(struct lan9645x_port *port,
+					enum vcap_type vtype, int lookup,
+					int cid, struct netlink_ext_ack *extack)
+{
+	struct lan9645x *lan9645x = port->lan9645x;
+
+	if (vcap_rule_iter(lan9645x->vcap_ctrl, lan9645x_hsr_tc_rule_check,
+			   &cid)) {
+		NL_SET_ERR_MSG_FMT_MOD(extack,
+				       "VCAP %s lookup %d has tc filters, remove them first",
+				       vcap_type_name(lan9645x->vcap_ctrl, vtype),
+				       lookup);
+		return -EBUSY;
+	}
+
+	return lan9645x_vcap_keyset_claim(port, vtype, lookup,
+					  LAN9645X_KEYSET_OWNER_HSR, extack);
+}
+
+static int lan9645x_hsr_interlink_keyset_claim(struct lan9645x_port *port,
+					       struct netlink_ext_ack *extack)
+{
+	int err;
+
+	err = lan9645x_hsr_interlink_claim(port, VCAP_TYPE_IS1, 1,
+					   LAN9645X_VCAP_CID_IS1_L1, extack);
+	if (err)
+		return err;
+
+	err = lan9645x_hsr_interlink_claim(port, VCAP_TYPE_IS2, 1,
+					   LAN9645X_VCAP_CID_IS2_L1, extack);
+	if (err)
+		lan9645x_vcap_keyset_release(port, VCAP_TYPE_IS1, 1,
+					     LAN9645X_KEYSET_OWNER_HSR);
+
+	return err;
+}
+
+static void lan9645x_hsr_interlink_keyset_release(struct lan9645x_port *port)
+{
+	lan9645x_vcap_keyset_release(port, VCAP_TYPE_IS1, 1,
+				     LAN9645X_KEYSET_OWNER_HSR);
+	lan9645x_vcap_keyset_release(port, VCAP_TYPE_IS2, 1,
+				     LAN9645X_KEYSET_OWNER_HSR);
+}
+
 static void apply_ring_port_cfg(struct lan9645x *lan9645x, int port, int lan_id,
 				int lrea_port, u32 port_ab_mask, int net_id,
 				enum lan9645x_hsr_type type)
@@ -954,7 +1000,7 @@ static void apply_ring_port_cfg(struct lan9645x *lan9645x, int port, int lan_id,
 	/* Ingress redundancy-tag awareness: PRP or HSR, plus LAN-id / NET-id. */
 	lan_rmw(ANA_RED_CFG_PRP_AWARE_ENA_SET(type == LAN9645X_PRP) |
 		ANA_RED_CFG_HSR_AWARE_ENA_SET(type == LAN9645X_HSR) |
-		ANA_RED_CFG_LANID_SET(!lan_id) |
+		ANA_RED_CFG_LANID_SET(type == LAN9645X_HSR ? !lan_id : lan_id) |
 		ANA_RED_CFG_NETID_SET(net_id),
 		ANA_RED_CFG_PRP_AWARE_ENA |
 		ANA_RED_CFG_HSR_AWARE_ENA |
@@ -1127,7 +1173,6 @@ static void revert_interlink_port_cfg(struct lan9645x *lan9645x, int port)
 
 	/* Restore the default IS2 keyset on this port. */
 	lan9645x_is2_default_conf(lan9645x, S2_LOOKUP2, port);
-	lan9645x_hsr_keyset_release(lan9645x->ports[port], LAN9645X_HSR);
 
 	/* Clear all redundancy-tag awareness. */
 	lan_wr(0, lan9645x, ANA_RED_CFG(port));
@@ -1253,6 +1298,10 @@ int lan9645x_hsr_prp_interlink_add(struct lan9645x *lan9645x,
 		goto unlock;
 	}
 
+	err = lan9645x_hsr_interlink_keyset_claim(interlink, extack);
+	if (err)
+		goto unlock;
+
 	port_c = interlink->chip_port;
 	dev = lan9645x_chipport_to_ndev(lan9645x, port_c);
 
@@ -1330,7 +1379,6 @@ int lan9645x_hsr_prp_interlink_add(struct lan9645x *lan9645x,
 				    lan9645x->vlans[VLAN_HSR_PRP].portmask |
 				    BIT(port_c));
 	lan9645x->mc_flood_mask |= BIT(port_c);
-	lan9645x->mrouter_mask |= BIT(port_c);
 	__lan9645x_pgid_mc_update(lan9645x);
 	lan9645x_update_fwd_mask(lan9645x, true);
 	mutex_unlock(&lan9645x->fwd_domain_lock);
@@ -1350,6 +1398,7 @@ free_isdx:
 	lan9645x_stream_isdx_free(lan9645x, catch_all_isdx);
 fail:
 	h->port_c = -1;
+	lan9645x_hsr_interlink_keyset_release(interlink);
 unlock:
 	mutex_unlock(&h->lock);
 	return err;
@@ -1387,7 +1436,6 @@ int lan9645x_hsr_prp_interlink_del(struct lan9645x *lan9645x, int port,
 	mutex_lock(&lan9645x->fwd_domain_lock);
 	p->hsr = NULL;
 	lan9645x->mc_flood_mask &= ~BIT(port);
-	lan9645x->mrouter_mask &= ~BIT(port);
 	lan9645x_vlan_set_port_mask(lan9645x, VLAN_HSR_PRP,
 				    lan9645x->vlans[VLAN_HSR_PRP].portmask &
 				    ~BIT(port));
@@ -1399,6 +1447,7 @@ int lan9645x_hsr_prp_interlink_del(struct lan9645x *lan9645x, int port,
 	vcap_del_rule(lan9645x->vcap_ctrl, dev, h->catch_all_vrule_id);
 
 	revert_interlink_port_cfg(lan9645x, port);
+	lan9645x_hsr_interlink_keyset_release(p);
 
 	lan9645x_npi_red_tag_ena(lan9645x, true);
 
@@ -1412,6 +1461,18 @@ int lan9645x_hsr_prp_interlink_del(struct lan9645x *lan9645x, int port,
 unlock:
 	mutex_unlock(&h->lock);
 	return err;
+}
+
+static void lan9645x_prp_ptp_update(struct lan9645x *lan9645x,
+				    struct lan9645x_port *p)
+{
+	int err;
+
+	err = lan9645x_ptp_traps_update(p);
+	if (err)
+		dev_warn(lan9645x->dev,
+			 "port %d: failed to update the PTP trap: %d, re-issue SIOCSHWTSTAMP\n",
+			 p->chip_port, err);
 }
 
 int lan9645x_hsr_prp_pair_add(struct lan9645x *lan9645x, struct lan9645x_port *lrea,
@@ -1458,11 +1519,11 @@ int lan9645x_hsr_prp_pair_add(struct lan9645x *lan9645x, struct lan9645x_port *l
 	h->ptp_ports = 0;
 	h->enabled = true;
 
-	if (lrea->ptp_rx_cmd || lreb->ptp_rx_cmd)
+	if (type == LAN9645X_HSR && (lrea->ptp_rx_cmd || lreb->ptp_rx_cmd))
 		dev_warn(lan9645x->dev,
 			 "hardware timestamping was enabled before the HSR ring; re-issue SIOCSHWTSTAMP on the ring ports to get PTP over HSR\n");
 
-	entry.input_port_mask = BIT(CPU_PORT) | lan9645x_hsr_shadow_mask(lan9645x);
+	entry.input_port_mask = BIT(CPU_PORT);
 	entry.seq_gen_ena = true;
 
 	err = lan9645x_streamt_write(lan9645x, isdx, &entry);
@@ -1567,17 +1628,20 @@ int lan9645x_hsr_prp_pair_add(struct lan9645x *lan9645x, struct lan9645x_port *l
 				    ~BIT(lrea->chip_port) &
 				    ~BIT(lreb->chip_port));
 	lan9645x_vlan_set_port_mask(lan9645x, VLAN_HSR_PRP,
-				    port_ab_mask | BIT(CPU_PORT) |
-				    lan9645x_hsr_shadow_mask(lan9645x));
+				    port_ab_mask | BIT(CPU_PORT));
 	lrea->hsr = hsr;
 	lreb->hsr = hsr;
 	lan9645x->mc_flood_mask |= port_ab_mask;
-	lan9645x->mrouter_mask |= port_ab_mask;
 	__lan9645x_pgid_mc_update(lan9645x);
 	lan9645x_update_fwd_mask(lan9645x, true);
 	mutex_unlock(&lan9645x->fwd_domain_lock);
 
 	mutex_unlock(&h->lock);
+
+	if (type == LAN9645X_PRP) {
+		lan9645x_prp_ptp_update(lan9645x, lrea);
+		lan9645x_prp_ptp_update(lan9645x, lreb);
+	}
 
 	return 0;
 
@@ -1587,6 +1651,7 @@ s1_normal_del:
 	vcap_del_rule(lan9645x->vcap_ctrl, lrea_dev, h->isdx_vrule_id);
 free_isdx:
 	lan9645x_stream_isdx_free(lan9645x, isdx);
+	h->enabled = false;
 mutex_unlock:
 	mutex_unlock(&h->lock);
 	return err;
@@ -1692,7 +1757,6 @@ int lan9645x_hsr_prp_pair_del(struct lan9645x *lan9645x, int port,
 	lrea->hsr = NULL;
 	lreb->hsr = NULL;
 	lan9645x->mc_flood_mask &= ~(BIT(lrea_port) | BIT(lreb_port));
-	lan9645x->mrouter_mask &= ~(BIT(lrea_port) | BIT(lreb_port));
 	__lan9645x_pgid_mc_update(lan9645x);
 	lan9645x_update_fwd_mask(lan9645x, false);
 	lan9645x_vlan_set_hostmode(lrea);
@@ -1757,6 +1821,14 @@ int lan9645x_hsr_prp_pair_del(struct lan9645x *lan9645x, int port,
 	mutex_unlock(&lan9645x->mdb_lock);
 
 	h->enabled = false;
+	mutex_unlock(&h->lock);
+
+	if (type == LAN9645X_PRP) {
+		lan9645x_prp_ptp_update(lan9645x, lrea);
+		lan9645x_prp_ptp_update(lan9645x, lreb);
+	}
+
+	return err;
 unlock:
 	mutex_unlock(&h->lock);
 	return err;
@@ -1772,6 +1844,8 @@ lan9645x_hsr_prp_dan_update(struct lan9645x *lan9645x,
 
 	lockdep_assert_held(&lan9645x->hsr.lock);
 
+	spin_lock(&lan9645x->stats->sw_lock);
+
 	isdx_cnt = STAT_COUNTERS(lan9645x, LAN9645X_STAT_ISDX, node->isdx_a);
 	ncnt->cnt_rcv_a = isdx_cnt[SCNT_ISDX_GREEN_PKT] +
 			  isdx_cnt[SCNT_ISDX_YELLOW_PKT] +
@@ -1781,6 +1855,8 @@ lan9645x_hsr_prp_dan_update(struct lan9645x *lan9645x,
 	ncnt->cnt_rcv_b = isdx_cnt[SCNT_ISDX_GREEN_PKT] +
 			  isdx_cnt[SCNT_ISDX_YELLOW_PKT] +
 			  isdx_cnt[SCNT_ISDX_RED_PKT];
+
+	spin_unlock(&lan9645x->stats->sw_lock);
 
 	lan9645x_streamt_read(lan9645x, node->isdx_a, &entry);
 	ncnt->cnt_err_wrng_lan_a = entry.lanid_err;
@@ -1829,10 +1905,12 @@ static int lan9645x_hsr_prp_nodestable_show(struct seq_file *m,
 
 	mutex_lock(&h->lock);
 	list_for_each_entry(p, &h->proxy_nodes, list) {
+		spin_lock(&lan9645x->stats->sw_lock);
 		isdx_cnt = STAT_COUNTERS(lan9645x, LAN9645X_STAT_ISDX, p->isdx);
 		rx = isdx_cnt[SCNT_ISDX_GREEN_PKT] +
 		     isdx_cnt[SCNT_ISDX_YELLOW_PKT] +
 		     isdx_cnt[SCNT_ISDX_RED_PKT];
+		spin_unlock(&lan9645x->stats->sw_lock);
 
 		seq_printf(m, "%4u %pM %-11s %10u %10s %10s %10s %10s %10s\n",
 			   i, p->smac, "PROXY",
@@ -1855,7 +1933,6 @@ DEFINE_SHOW_ATTRIBUTE(lan9645x_hsr_prp_nodestable);
 int lan9645x_hsr_prp_init(struct lan9645x *lan9645x)
 {
 	struct dentry *dir;
-	int err;
 
 	mutex_init(&lan9645x->hsr.lock);
 	INIT_LIST_HEAD(&lan9645x->hsr.nodes);
@@ -1864,10 +1941,6 @@ int lan9645x_hsr_prp_init(struct lan9645x *lan9645x)
 	INIT_DELAYED_WORK(&lan9645x->hsr.proxy_refresh_work,
 			  lan9645x_hsr_prp_proxy_refresh_work);
 	lan9645x->hsr.port_c = -1;
-
-	err = lan9645x_ptp_hsr_init(lan9645x);
-	if (err)
-		return err;
 
 	dir = debugfs_create_dir("hsr", lan9645x->debugfs_root);
 	if (PTR_ERR_OR_ZERO(dir))

@@ -172,6 +172,7 @@
 
 struct lan9645x_stat_layout {
 	u32 offset;
+	bool fast;
 	char name[ETH_GSTRING_LEN];
 };
 
@@ -208,7 +209,8 @@ struct lan9645x_view_stats {
 	/* Individual counter descriptions in this view */
 	const struct lan9645x_stat_layout *layout;
 	/* Region description for this view, used for bulk reading */
-	const struct lan9645x_stat_region *regions;
+	struct lan9645x_stat_region *regions;
+	struct lan9645x_stat_region *fast_regions;
 	struct lan9645x_stats *stats;
 	char name[16];
 	/* 64bit software counters with the same addr layout hw */
@@ -221,14 +223,18 @@ struct lan9645x_view_stats {
 	u32 num_indexes;
 	/* Number of counter regions with counters at sequential addresses */
 	size_t num_regions;
+	size_t num_fast_regions;
+	u64 *updated;
 	enum lan9645x_view_stat_type type;
 };
 
 struct lan9645x_stats {
 	struct lan9645x *lan9645x;
-	struct mutex hw_lock; /* lock r/w to stat registers */
+	struct mutex hw_lock; /* lock r/w to stat registers and u32 buf */
+	spinlock_t sw_lock; /* lock access to u64 software counters */
 	struct delayed_work work;
 	struct delayed_work vcap_work;
+	struct work_struct refresh_work;
 	struct workqueue_struct *queue;
 
 	struct lan9645x_view_stats view[LAN9645X_STAT_NUM];
@@ -246,11 +252,12 @@ lan9645x_get_vstats(struct lan9645x *lan9645x,
 
 void lan9645x_stats_clear_counters(struct lan9645x *lan9645x,
 				   enum lan9645x_view_stat_type type, int idx);
-int lan9645x_stats_init(struct lan9645x *lan9645x);
+int lan9645x_stats_alloc(struct lan9645x *lan9645x);
+void lan9645x_stats_free(struct lan9645x *lan9645x);
+void lan9645x_stats_init(struct lan9645x *lan9645x);
 void lan9645x_stats_deinit(struct lan9645x *lan9645x);
 void lan9645x_stats_get_strings(struct lan9645x *lan9645x, int port,
 				u32 stringset, u8 *data);
-void lan9645x_stats_add_cnt(u64 *cnt, u32 val);
 int lan9645x_stats_get_sset_count(struct lan9645x *lan9645x, int port,
 				  int sset);
 void lan9645x_stats_get_ethtool_stats(struct lan9645x *lan9645x, int port,
@@ -272,7 +279,7 @@ void lan9645x_stats_get_eth_phy_stats(struct lan9645x *lan9645x, int port,
 				      struct ethtool_eth_phy_stats *phy_stats);
 void lan9645x_stats_view_update(struct lan9645x *lan9645x,
 				enum lan9645x_view_stat_type view_type);
-void lan9645x_stats_view_idx_update(struct lan9645x *lan9645x,
+u64 *lan9645x_stats_view_idx_update(struct lan9645x *lan9645x,
 				    enum lan9645x_view_stat_type vtype,
 				    int idx);
 
