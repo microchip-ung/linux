@@ -962,7 +962,7 @@ static int lan9645x_port_setup(struct dsa_switch *ds, int port)
 	if (port >= LAN9645X_NUM_CUPHY)
 		return 0;
 
-	coma = !dsa_port_is_user(dp) ||
+	coma = dsa_port_is_unused(dp) ||
 	       lan9645x->ports[port]->phy_mode != PHY_INTERFACE_MODE_GMII;
 
 	lan_rmw(CHIP_TOP_CUPHY_PORT_CFG_COMA_MODE_SET(coma),
